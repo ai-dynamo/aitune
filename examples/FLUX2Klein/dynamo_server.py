@@ -4,7 +4,7 @@
 
 from io import BytesIO
 
-from model import CHECKPOINT_PATH, generate, get_pipeline
+from model import CHECKPOINT_PATH, MODEL_NAME, generate, get_pipeline
 
 import aitune.dynamo as dyn
 import aitune.torch as ait
@@ -29,7 +29,7 @@ def generate_image(prompt):
 def main():
     config = dyn.DynamoWorkerConfig(
         type="image",
-        model_path="black-forest-labs/FLUX.2-klein-4B",
+        model_path=MODEL_NAME,
         mapping=lambda request: {"prompt": request.prompt},
     )
     dyn.dynamo_worker(generate_image, config, setup=setup)

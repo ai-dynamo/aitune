@@ -9,6 +9,7 @@ from diffusers import Flux2KleinPipeline
 
 OUTPUT_DIR = Path(__file__).resolve().parents[2] / "tuning" / "flux2-klein"
 CHECKPOINT_PATH = OUTPUT_DIR / "model.ait"
+MODEL_NAME = "black-forest-labs/FLUX.2-klein-4B"
 
 
 def get_pipeline():
@@ -16,7 +17,7 @@ def get_pipeline():
         raise RuntimeError("This example requires an NVIDIA GPU with CUDA available.")
 
     pipeline = Flux2KleinPipeline.from_pretrained(
-        "black-forest-labs/FLUX.2-klein-4B",
+        MODEL_NAME,
         torch_dtype=torch.bfloat16,
     ).to("cuda:0")
     pipeline.set_progress_bar_config(disable=True)
