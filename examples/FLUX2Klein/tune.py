@@ -53,7 +53,14 @@ def main():
     modules_info.describe()
 
     strategy = ait.OneBackendStrategy(
-        TorchInductorJitBackend(TorchInductorJitBackendConfig(fullgraph=True, dynamic=False))
+        TorchInductorJitBackend(
+            TorchInductorJitBackendConfig(
+                fullgraph=True,
+                dynamic=False,
+                # Preserve eager BF16 rounding between fused operations.
+                options={"emulate_precision_casts": True},
+            )
+        )
     )
     # Establish compiled execution without benchmarking or an eager performance fallback.
     strategy.enable_find_max_batch_size(False)
