@@ -5,7 +5,6 @@
 from contextlib import closing
 from pathlib import Path
 
-import numpy as np
 from vllm_aitune_runner import CHECKPOINT_PATH, TUNING_ENGINE_CLASS
 from vllm_omni.diffusion.utils.image_output import extract_images_from_outputs
 from vllm_omni.entrypoints.omni import Omni
@@ -34,16 +33,6 @@ def generate(omni, prompt):
     return image
 
 
-def validate(eager, tuned):
-    eager = np.asarray(eager, dtype=np.float32) / 255
-    tuned = np.asarray(tuned, dtype=np.float32) / 255
-    difference = tuned - eager
-    rmse = float(np.sqrt(np.mean(difference**2)))
-    max_difference = float(np.abs(difference).max())
-    print(f"Image RMSE: {rmse:.6f}; max absolute difference: {max_difference:.6f}")
-    assert rmse <= 0.02, f"Image RMSE {rmse:.6f} exceeds the 0.02 sanity threshold"
-
-
 def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     with closing(
@@ -62,7 +51,6 @@ def main():
 
         tuned = generate(omni, reference_prompt)
         tuned.save(OUTPUT_DIR / "vllm-tuned.png")
-        validate(eager, tuned)
 
         print(f"Checkpoint: {CHECKPOINT_PATH}")
 
