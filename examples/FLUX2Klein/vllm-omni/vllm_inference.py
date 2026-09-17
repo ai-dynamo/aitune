@@ -1,31 +1,41 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Generate an image with the AITune-optimized native vLLM-Omni transformer."""
+"""Generate an image with native vLLM-Omni, with or without AITune."""
 
+import argparse
 from contextlib import closing
 from pathlib import Path
 
-from vllm_aitune_runner import CHECKPOINT_PATH, ENGINE_CLASS
 from vllm_omni.diffusion.utils.image_output import extract_images_from_outputs
 from vllm_omni.entrypoints.omni import Omni
 from vllm_omni.inputs.data import OmniDiffusionSamplingParams
 
 
-def main():
-    output_dir = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
-    if not CHECKPOINT_PATH.is_file():
-        raise FileNotFoundError(f"Run vllm_tune.py first to create {CHECKPOINT_PATH}")
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=("baseline", "aitune"), required=True)
+    return parser.parse_args()
 
-    with closing(
-        Omni(
-            model="black-forest-labs/FLUX.2-klein-4B",
-            diffusion_load_format="default",
-            dtype="bfloat16",
-            num_gpus=1,
-            enforce_eager=True,
-            engine_backend=ENGINE_CLASS,
-        )
-    ) as omni:
+
+def main():
+    args = parse_args()
+    output_dir = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
+
+    omni_args = {
+        "model": "black-forest-labs/FLUX.2-klein-4B",
+        "diffusion_load_format": "default",  # Native implementation, not the Diffusers adapter.
+        "dtype": "bfloat16",
+        "num_gpus": 1,
+        "enforce_eager": True,
+    }
+    if args.mode == "aitune":
+        from vllm_aitune_runner import CHECKPOINT_PATH, ENGINE_CLASS
+
+        if not CHECKPOINT_PATH.is_file():
+            raise FileNotFoundError(f"Run vllm_tune.py first to create {CHECKPOINT_PATH}")
+        omni_args["engine_backend"] = ENGINE_CLASS
+
+    with closing(Omni(**omni_args)) as omni:
         outputs = omni.generate(
             {"prompt": "A cat holding a sign that says hello world", "modalities": ["image"]},
             sampling_params_list=[
@@ -42,7 +52,9 @@ def main():
             use_tqdm=False,
         )
         (image,) = extract_images_from_outputs(outputs)
-        output_path = output_dir / "vllm-reloaded.png"
+        output_name = "vllm-eager.png" if args.mode == "baseline" else "vllm-reloaded.png"
+        output_path = output_dir / output_name
+        output_path.parent.mkdir(parents=True, exist_ok=True)
         image.save(output_path)
         print(f"Image: {output_path}")
 
