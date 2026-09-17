@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 from vllm.config import set_current_vllm_config
-from vllm_inference import CHECKPOINT_PATH, PROMPT, generate
+from vllm_inference import CHECKPOINT_PATH, NUM_GPUS, PARALLEL_CONFIG, PROMPT, generate
 from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
 from vllm_omni.diffusion.forward_context import set_forward_context
 from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunner
@@ -81,7 +81,8 @@ def main():
             model="black-forest-labs/FLUX.2-klein-4B",
             diffusion_load_format="default",
             dtype="bfloat16",
-            num_gpus=1,
+            num_gpus=NUM_GPUS,
+            parallel_config=PARALLEL_CONFIG,
             enforce_eager=True,
             engine_backend=Flux2KleinAITuneTuningEngine,
         )

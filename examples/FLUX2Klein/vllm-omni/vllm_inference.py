@@ -13,8 +13,11 @@ from vllm_omni.entrypoints.omni import Omni
 from vllm_omni.inputs.data import OmniDiffusionSamplingParams
 
 import aitune.torch as ait
+from aitune.torch.distributed import distributed_output_path
 
 CHECKPOINT_PATH = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein" / "vllm-transformer.ait"
+NUM_GPUS = 2
+PARALLEL_CONFIG = {"tensor_parallel_size": NUM_GPUS}
 PROMPT = "A cat holding a sign that says hello world"
 
 
@@ -32,7 +35,7 @@ class Flux2KleinAITuneModelRunner(DiffusionModelRunner):
         # An individually saved wrapper is the checkpoint's top-level module, represented by the empty device-map key.
         self.pipeline.transformer = ait.load(
             self.pipeline.transformer,
-            CHECKPOINT_PATH,
+            distributed_output_path(CHECKPOINT_PATH),
             device_map={"": self.device},
         )
 
@@ -71,12 +74,11 @@ def main():
         "model": "black-forest-labs/FLUX.2-klein-4B",
         "diffusion_load_format": "default",  # Native implementation, not the Diffusers adapter.
         "dtype": "bfloat16",
-        "num_gpus": 1,
+        "num_gpus": NUM_GPUS,
+        "parallel_config": PARALLEL_CONFIG,
         "enforce_eager": True,
     }
     if args.mode == "aitune":
-        if not CHECKPOINT_PATH.is_file():
-            raise FileNotFoundError(f"Run vllm_tune.py first to create {CHECKPOINT_PATH}")
         omni_args["engine_backend"] = Flux2KleinAITuneEngine
 
     with closing(Omni(**omni_args)) as omni:
