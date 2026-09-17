@@ -5,7 +5,7 @@
 from contextlib import closing
 from pathlib import Path
 
-from vllm_aitune_runner import CHECKPOINT_PATH, MODEL_RUNNER_CLASS
+from vllm_aitune_runner import CHECKPOINT_PATH, ENGINE_CLASS
 from vllm_omni.diffusion.utils.image_output import extract_images_from_outputs
 from vllm_omni.entrypoints.omni import Omni
 from vllm_omni.inputs.data import OmniDiffusionSamplingParams
@@ -23,7 +23,7 @@ def main():
             dtype="bfloat16",
             num_gpus=1,
             enforce_eager=True,
-            diffusion_model_runner_cls=MODEL_RUNNER_CLASS,
+            engine_backend=ENGINE_CLASS,
         )
     ) as omni:
         outputs = omni.generate(

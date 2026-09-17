@@ -4,12 +4,20 @@
 
 from pathlib import Path
 
+from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
 from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunner
 
 import aitune.torch as ait
 
 CHECKPOINT_PATH = Path(__file__).resolve().parents[2] / "tuning" / "flux2-klein" / "vllm-transformer.ait"
 MODEL_RUNNER_CLASS = "vllm_aitune_runner.Flux2KleinAITuneModelRunner"
+ENGINE_CLASS = "vllm_aitune_runner.Flux2KleinAITuneEngine"
+
+
+class Flux2KleinAITuneEngine(DiffusionEngine):
+    """Select the AITune model runner for vLLM-Omni workers."""
+
+    default_diffusion_model_runner_cls = MODEL_RUNNER_CLASS
 
 
 class Flux2KleinAITuneModelRunner(DiffusionModelRunner):
