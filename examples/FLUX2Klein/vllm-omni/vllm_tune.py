@@ -3,22 +3,15 @@
 """Tune the native vLLM-Omni FLUX.2 Klein transformer with AITune."""
 
 from contextlib import closing
-from functools import partial
 from pathlib import Path
 
 import numpy as np
-from vllm.config import set_current_vllm_config
-from vllm_omni.diffusion.forward_context import set_forward_context
+from vllm_aitune_runner import CHECKPOINT_PATH, TUNING_ENGINE_CLASS
 from vllm_omni.diffusion.utils.image_output import extract_images_from_outputs
 from vllm_omni.entrypoints.omni import Omni
 from vllm_omni.inputs.data import OmniDiffusionSamplingParams
 
-import aitune.torch as ait
-from aitune.torch.backend import TorchInductorJitBackend, TorchInductorJitBackendConfig
-from aitune.torch.module.wrapper_module import ModuleState
-
 OUTPUT_DIR = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
-CHECKPOINT_PATH = OUTPUT_DIR / "vllm-transformer.ait"
 
 
 def generate(omni, prompt):
@@ -60,51 +53,17 @@ def main():
             dtype="bfloat16",
             num_gpus=1,
             enforce_eager=True,
+            engine_backend=TUNING_ENGINE_CLASS,
         )
     ) as omni:
-        stage_client = omni.engine.stage_pools[0].stage_client
-        worker = stage_client._engine.executor.driver_worker.worker
-        pipeline = worker.model_runner.pipeline
-        run_pipeline = partial(generate, omni)
-
         reference_prompt = "A cat holding a sign that says hello world"
-        eager = run_pipeline(reference_prompt)
+        eager = generate(omni, reference_prompt)
         eager.save(OUTPUT_DIR / "vllm-eager.png")
 
-        strategy = ait.OneBackendStrategy(
-            TorchInductorJitBackend(
-                TorchInductorJitBackendConfig(
-                    dynamic=False,
-                    options={"emulate_precision_casts": True},
-                )
-            )
-        )
-        strategy.enable_find_max_batch_size(False)
-        strategy.enable_performance_validation(False)
-        pipeline.transformer = ait.Module(pipeline.transformer, name="vllm_transformer", strategy=strategy)
-
-        with (
-            set_forward_context(vllm_config=worker.vllm_config, omni_diffusion_config=worker.od_config),
-            set_current_vllm_config(worker.vllm_config),
-        ):
-            ait.tune(
-                run_pipeline,
-                [{"prompt": "A small red robot reading a book in a sunlit garden"}],
-                batch_sizes=[1],
-                device="cuda:0",
-                ignore_failing_modules=False,
-            )
-
-        assert pipeline.transformer.state == ModuleState.TUNED
-        (backend,) = pipeline.transformer.module.backends.values()
-        assert isinstance(backend, TorchInductorJitBackend)
-
-        tuned = run_pipeline(reference_prompt)
+        tuned = generate(omni, reference_prompt)
         tuned.save(OUTPUT_DIR / "vllm-tuned.png")
         validate(eager, tuned)
-        ait.save(pipeline.transformer, CHECKPOINT_PATH)
 
-        print(f"Backend: {backend.describe()}")
         print(f"Checkpoint: {CHECKPOINT_PATH}")
 
 
