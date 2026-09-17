@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 from vllm_aitune_runner import TUNING_MODEL_RUNNER_CLASS
-from vllm_inference import generate
+from vllm_inference import PROMPT, generate
 from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
 from vllm_omni.entrypoints.omni import Omni
 
@@ -31,10 +31,9 @@ def main():
             engine_backend=Flux2KleinAITuneTuningEngine,
         )
     ) as omni:
-        reference_prompt = "A cat holding a sign that says hello world"
-        generate(omni, reference_prompt)
+        generate(omni, PROMPT)
 
-        tuned = generate(omni, reference_prompt)
+        tuned = generate(omni, PROMPT)
         tuned.save(OUTPUT_DIR / "vllm-tuned.png")
 
 

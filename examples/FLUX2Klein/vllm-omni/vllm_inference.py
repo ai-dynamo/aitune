@@ -10,10 +10,12 @@ from vllm_omni.diffusion.utils.image_output import extract_images_from_outputs
 from vllm_omni.entrypoints.omni import Omni
 from vllm_omni.inputs.data import OmniDiffusionSamplingParams
 
+PROMPT = "A cat holding a sign that says hello world"
+
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("baseline", "aitune"), required=True)
+    parser.add_argument("--mode", choices=("baseline", "aitune"), default="aitune")
     return parser.parse_args()
 
 
@@ -56,7 +58,7 @@ def main():
         omni_args["engine_backend"] = ENGINE_CLASS
 
     with closing(Omni(**omni_args)) as omni:
-        image = generate(omni, "A cat holding a sign that says hello world")
+        image = generate(omni, PROMPT)
         output_name = "vllm-eager.png" if args.mode == "baseline" else "vllm-reloaded.png"
         output_path = output_dir / output_name
         output_path.parent.mkdir(parents=True, exist_ok=True)
