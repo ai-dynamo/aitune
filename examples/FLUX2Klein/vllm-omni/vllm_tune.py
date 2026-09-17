@@ -5,10 +5,18 @@
 from contextlib import closing
 from pathlib import Path
 
-from vllm_aitune_runner import TUNING_MODEL_RUNNER_CLASS
+from vllm.config import set_current_vllm_config
+from vllm_aitune_runner import CHECKPOINT_PATH
 from vllm_inference import PROMPT, generate
 from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
+from vllm_omni.diffusion.forward_context import set_forward_context
+from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunner
 from vllm_omni.entrypoints.omni import Omni
+
+import aitune.torch as ait
+from aitune.torch.backend import TorchInductorAotBackend
+from aitune.torch.distributed import coordinator, distributed_output_path
+from aitune.torch.module.wrapper_module import ModuleState
 
 OUTPUT_DIR = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
 
@@ -16,7 +24,55 @@ OUTPUT_DIR = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
 class Flux2KleinAITuneTuningEngine(DiffusionEngine):
     """Select the AITune tuning runner for vLLM-Omni workers."""
 
-    default_diffusion_model_runner_cls = TUNING_MODEL_RUNNER_CLASS
+    default_diffusion_model_runner_cls = "vllm_tune.Flux2KleinAITuneTuningModelRunner"
+
+
+class Flux2KleinAITuneTuningModelRunner(DiffusionModelRunner):
+    """Record and tune the rank-local transformer inside each vLLM worker."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._aitune_transformer = None
+
+    def execute_model(self, *args, **kwargs):
+        request = args[0] if args else kwargs["req"]
+        if not request.is_dummy_run() and self._aitune_transformer is None:
+            self._wrap_transformer()
+
+        output = super().execute_model(*args, **kwargs)
+        if self._aitune_transformer is not None and self._aitune_transformer.state == ModuleState.RECORDING:
+            self._tune_transformer()
+        return output
+
+    def _wrap_transformer(self):
+        strategy = ait.OneBackendStrategy(TorchInductorAotBackend())
+        strategy.enable_find_max_batch_size(False)
+        strategy.enable_performance_validation(False)
+        self._aitune_transformer = ait.Module(
+            self.pipeline.transformer,
+            name="vllm_transformer",
+            strategy=strategy,
+        )
+        self.pipeline.transformer = self._aitune_transformer
+
+    def _tune_transformer(self):
+        with (
+            set_forward_context(vllm_config=self.vllm_config, omni_diffusion_config=self.od_config),
+            set_current_vllm_config(self.vllm_config),
+        ):
+            self._aitune_transformer.tune(device=None)
+            self._aitune_transformer.activate()
+
+        if self._aitune_transformer.state != ModuleState.TUNED:
+            raise RuntimeError("AITune did not tune the vLLM transformer")
+        backends = tuple(self._aitune_transformer.module.backends.values())
+        if not backends or not all(isinstance(backend, TorchInductorAotBackend) for backend in backends):
+            raise RuntimeError("AITune did not select TorchInductorAotBackend for every transformer graph")
+
+        checkpoint_path = distributed_output_path(CHECKPOINT_PATH)
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        with coordinator.raise_if_any_rank_fails("Saving the tuned vLLM transformer"):
+            ait.save(self._aitune_transformer, checkpoint_path)
 
 
 def main():
