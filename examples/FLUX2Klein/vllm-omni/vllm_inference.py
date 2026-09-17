@@ -17,6 +17,26 @@ def parse_args():
     return parser.parse_args()
 
 
+def generate(omni, prompt):
+    outputs = omni.generate(
+        {"prompt": prompt, "modalities": ["image"]},
+        sampling_params_list=[
+            OmniDiffusionSamplingParams(
+                height=1024,
+                width=1024,
+                num_inference_steps=4,
+                guidance_scale=1.0,
+                max_sequence_length=512,
+                seed=0,
+                generator_device="cpu",
+            )
+        ],
+        use_tqdm=False,
+    )
+    (image,) = extract_images_from_outputs(outputs)
+    return image
+
+
 def main():
     args = parse_args()
     output_dir = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
@@ -36,22 +56,7 @@ def main():
         omni_args["engine_backend"] = ENGINE_CLASS
 
     with closing(Omni(**omni_args)) as omni:
-        outputs = omni.generate(
-            {"prompt": "A cat holding a sign that says hello world", "modalities": ["image"]},
-            sampling_params_list=[
-                OmniDiffusionSamplingParams(
-                    height=1024,
-                    width=1024,
-                    num_inference_steps=4,
-                    guidance_scale=1.0,
-                    max_sequence_length=512,
-                    seed=0,
-                    generator_device="cpu",
-                )
-            ],
-            use_tqdm=False,
-        )
-        (image,) = extract_images_from_outputs(outputs)
+        image = generate(omni, "A cat holding a sign that says hello world")
         output_name = "vllm-eager.png" if args.mode == "baseline" else "vllm-reloaded.png"
         output_path = output_dir / output_name
         output_path.parent.mkdir(parents=True, exist_ok=True)
