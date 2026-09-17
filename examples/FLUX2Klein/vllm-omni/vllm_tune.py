@@ -5,11 +5,18 @@
 from contextlib import closing
 from pathlib import Path
 
-from vllm_aitune_runner import CHECKPOINT_PATH, TUNING_ENGINE_CLASS
+from vllm_aitune_runner import TUNING_MODEL_RUNNER_CLASS
 from vllm_inference import generate
+from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
 from vllm_omni.entrypoints.omni import Omni
 
 OUTPUT_DIR = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
+
+
+class Flux2KleinAITuneTuningEngine(DiffusionEngine):
+    """Select the AITune tuning runner for vLLM-Omni workers."""
+
+    default_diffusion_model_runner_cls = TUNING_MODEL_RUNNER_CLASS
 
 
 def main():
@@ -21,17 +28,14 @@ def main():
             dtype="bfloat16",
             num_gpus=1,
             enforce_eager=True,
-            engine_backend=TUNING_ENGINE_CLASS,
+            engine_backend=Flux2KleinAITuneTuningEngine,
         )
     ) as omni:
         reference_prompt = "A cat holding a sign that says hello world"
-        eager = generate(omni, reference_prompt)
-        eager.save(OUTPUT_DIR / "vllm-eager.png")
+        generate(omni, reference_prompt)
 
         tuned = generate(omni, reference_prompt)
         tuned.save(OUTPUT_DIR / "vllm-tuned.png")
-
-        print(f"Checkpoint: {CHECKPOINT_PATH}")
 
 
 if __name__ == "__main__":
