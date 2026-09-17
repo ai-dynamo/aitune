@@ -9,7 +9,7 @@ from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunn
 
 import aitune.torch as ait
 
-CHECKPOINT_PATH = Path(__file__).resolve().parents[2] / "tuning" / "flux2-klein" / "vllm-transformer.ait"
+CHECKPOINT_PATH = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein" / "vllm-transformer.ait"
 MODEL_RUNNER_CLASS = "vllm_aitune_runner.Flux2KleinAITuneModelRunner"
 ENGINE_CLASS = "vllm_aitune_runner.Flux2KleinAITuneEngine"
 

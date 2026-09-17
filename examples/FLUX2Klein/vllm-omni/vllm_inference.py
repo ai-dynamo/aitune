@@ -12,7 +12,7 @@ from vllm_omni.inputs.data import OmniDiffusionSamplingParams
 
 
 def main():
-    output_dir = Path(__file__).resolve().parents[2] / "tuning" / "flux2-klein"
+    output_dir = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
     if not CHECKPOINT_PATH.is_file():
         raise FileNotFoundError(f"Run vllm_tune.py first to create {CHECKPOINT_PATH}")
 

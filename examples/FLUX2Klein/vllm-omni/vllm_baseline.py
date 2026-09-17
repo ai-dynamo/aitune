@@ -36,7 +36,7 @@ def main():
             use_tqdm=False,
         )
         (image,) = extract_images_from_outputs(outputs)
-        output_path = Path(__file__).resolve().parents[2] / "tuning" / "flux2-klein" / "vllm-eager.png"
+        output_path = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein" / "vllm-eager.png"
         output_path.parent.mkdir(parents=True, exist_ok=True)
         image.save(output_path)
         print(f"Image: {output_path}")

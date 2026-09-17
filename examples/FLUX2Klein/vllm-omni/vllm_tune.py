@@ -17,7 +17,7 @@ import aitune.torch as ait
 from aitune.torch.backend import TorchInductorJitBackend, TorchInductorJitBackendConfig
 from aitune.torch.module.wrapper_module import ModuleState
 
-OUTPUT_DIR = Path(__file__).resolve().parents[2] / "tuning" / "flux2-klein"
+OUTPUT_DIR = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
 CHECKPOINT_PATH = OUTPUT_DIR / "vllm-transformer.ait"
 
 
