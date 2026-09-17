@@ -70,3 +70,5 @@ if config.enable_diffusers_integration:
 
 if config.enable_transformers_integration:
     import aitune.torch.integrations.transformers  # noqa: F401
+
+import aitune.torch.integrations.vllm_omni  # noqa: F401
