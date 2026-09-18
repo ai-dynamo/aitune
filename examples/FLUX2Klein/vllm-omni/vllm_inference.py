@@ -83,12 +83,7 @@ def main():
 
     with closing(Omni(**omni_args)) as omni:
         image = generate(omni, PROMPT)
-        output_name = {
-            "baseline": "vllm-eager.png",
-            "compile": "vllm-compiled.png",
-            "aitune": "vllm-aitune.png",
-        }[args.mode]
-        output_path = output_dir / output_name
+        output_path = output_dir / f"vllm-{args.mode}.png"
         output_path.parent.mkdir(parents=True, exist_ok=True)
         image.save(output_path)
         print(f"Image: {output_path}")
