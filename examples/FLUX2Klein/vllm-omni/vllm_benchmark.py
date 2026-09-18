@@ -51,7 +51,6 @@ def main():
         with closing(create_omni(mode)) as omni:
             results[mode] = benchmark(lambda prompt: generate(omni, prompt))
         results[mode].update(mode=mode, num_gpus=NUM_GPUS, parallel_config=PARALLEL_CONFIG)
-        print(f"{mode}: {results[mode]['mean_latency_s']:.3f} s/image", flush=True)
 
     speedups = {
         mode: results[mode]["mean_latency_s"] / results["aitune"]["mean_latency_s"] for mode in ("baseline", "compile")
@@ -60,8 +59,8 @@ def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
     path = args.output_dir / "vllm-benchmark.json"
     path.write_text(json.dumps(summary, indent=2) + "\n")
-    for mode, speedup in speedups.items():
-        print(f"AITune speedup vs {mode}: {speedup:.2f}x")
+    print(json.dumps(results, indent=2), flush=True)
+    print(json.dumps(speedups, indent=2))
     print(f"Results: {path}")
 
 
