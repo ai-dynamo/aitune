@@ -2,15 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare end-to-end image generation with eager, compiled, and AITune vLLM-Omni."""
 
+import argparse
 import json
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from statistics import mean, median
-from tempfile import mkdtemp
 from time import perf_counter
 
-PROMPT = "A cat holding a sign that says hello world"
+from vllm_inference import MODES, NUM_GPUS, OUTPUT_DIR, PARALLEL_CONFIG, PROMPT, create_omni, generate
+
 WARMUP_RUNS = 5
 RUNS = 50
 
@@ -38,19 +40,34 @@ def benchmark(generate_image):
     }
 
 
+def benchmark_mode(mode):
+    with closing(create_omni(mode)) as omni:
+        results = benchmark(lambda prompt: generate(omni, prompt))
+    results.update(mode=mode, num_gpus=NUM_GPUS, parallel_config=PARALLEL_CONFIG)
+    return results
+
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=MODES)
+    return parser.parse_args()
+
+
 def main():
-    script = Path(__file__).with_name("vllm_inference.py")
-    results_root = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
-    results_root.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(mkdtemp(prefix="benchmark-", dir=results_root))
-    print(f"Results: {run_dir}", flush=True)
+    args = parse_args()
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    if args.mode:
+        output_path = OUTPUT_DIR / f"vllm-{args.mode}.json"
+        output_path.write_text(json.dumps(benchmark_mode(args.mode), indent=2) + "\n")
+        print(f"Benchmark: {output_path}")
+        return
 
     results = {}
     # Separate processes release model memory and compiler state between modes.
-    for mode in ("baseline", "compile", "aitune"):
-        path = run_dir / f"vllm-{mode}.json"
+    for mode in MODES:
+        path = OUTPUT_DIR / f"vllm-{mode}.json"
         subprocess.run(
-            [sys.executable, str(script), "--mode", mode, "--benchmark", str(path)],
+            [sys.executable, str(Path(__file__).resolve()), "--mode", mode],
             check=True,
         )
         results[mode] = json.loads(path.read_text())
@@ -60,7 +77,7 @@ def main():
         mode: results[mode]["total_time_s"] / results["aitune"]["total_time_s"] for mode in ("baseline", "compile")
     }
     summary = {"results": results, "aitune_speedup": speedups}
-    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (OUTPUT_DIR / "vllm-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     for mode, speedup in speedups.items():
         print(f"AITune speedup vs {mode}: {speedup:.2f}x")
 

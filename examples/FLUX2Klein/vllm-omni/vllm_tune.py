@@ -3,10 +3,9 @@
 """Tune the native vLLM-Omni FLUX.2 Klein transformer with AITune."""
 
 from contextlib import closing
-from pathlib import Path
 
 from vllm.config import set_current_vllm_config
-from vllm_inference import CHECKPOINT_PATH, NUM_GPUS, PARALLEL_CONFIG, PROMPT, generate
+from vllm_inference import CHECKPOINT_PATH, NUM_GPUS, OUTPUT_DIR, PARALLEL_CONFIG, PROMPT, generate
 from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
 from vllm_omni.diffusion.forward_context import set_forward_context
 from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunner
@@ -16,8 +15,6 @@ import aitune.torch as ait
 from aitune.torch.backend import TorchInductorAotBackend
 from aitune.torch.distributed import coordinator, distributed_output_path
 from aitune.torch.module.wrapper_module import ModuleState
-
-OUTPUT_DIR = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
 
 
 class Flux2KleinAITuneTuningEngine(DiffusionEngine):

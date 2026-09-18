@@ -3,11 +3,10 @@
 """Generate an image with eager, torch.compile, or AITune-optimized vLLM-Omni."""
 
 import argparse
-import json
+import os
 from contextlib import closing
 from pathlib import Path
 
-from vllm_benchmark import PROMPT, benchmark
 from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
 from vllm_omni.diffusion.utils.image_output import extract_images_from_outputs
 from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunner
@@ -17,9 +16,12 @@ from vllm_omni.inputs.data import OmniDiffusionSamplingParams
 import aitune.torch as ait
 from aitune.torch.distributed import distributed_output_path
 
-CHECKPOINT_PATH = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein" / "vllm-transformer.ait"
+OUTPUT_DIR = Path(os.environ.get("AITUNE_OUTPUT_DIR", Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"))
+CHECKPOINT_PATH = OUTPUT_DIR / "vllm-transformer.ait"
 NUM_GPUS = 2
 PARALLEL_CONFIG = {"tensor_parallel_size": NUM_GPUS}
+PROMPT = "A cat holding a sign that says hello world"
+MODES = ("baseline", "compile", "aitune")
 
 
 class Flux2KleinAITuneEngine(DiffusionEngine):
@@ -43,10 +45,7 @@ class Flux2KleinAITuneModelRunner(DiffusionModelRunner):
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("baseline", "compile", "aitune"), default="aitune")
-    parser.add_argument(
-        "--benchmark", type=Path, help="Benchmark the fixed workload and write results to this JSON file."
-    )
+    parser.add_argument("--mode", choices=MODES, default="aitune")
     return parser.parse_args()
 
 
@@ -70,33 +69,26 @@ def generate(omni, prompt):
     return image
 
 
-def main():
-    args = parse_args()
-    output_dir = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
-
+def create_omni(mode):
     omni_args = {
         "model": "black-forest-labs/FLUX.2-klein-4B",
         "diffusion_load_format": "default",  # Native implementation, not the Diffusers adapter.
         "dtype": "bfloat16",
         "num_gpus": NUM_GPUS,
         "parallel_config": PARALLEL_CONFIG,
-        "enforce_eager": args.mode != "compile",
+        "enforce_eager": mode != "compile",
     }
-    if args.mode == "aitune":
+    if mode == "aitune":
         omni_args["engine_backend"] = Flux2KleinAITuneEngine
+    return Omni(**omni_args)
 
-    with closing(Omni(**omni_args)) as omni:
-        if args.benchmark:
-            results = benchmark(lambda prompt: generate(omni, prompt))
-            results.update(mode=args.mode, num_gpus=NUM_GPUS, parallel_config=PARALLEL_CONFIG)
-            args.benchmark.parent.mkdir(parents=True, exist_ok=True)
-            args.benchmark.write_text(json.dumps(results, indent=2) + "\n")
-            print(f"Benchmark: {args.benchmark}")
-            return
 
+def main():
+    args = parse_args()
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    with closing(create_omni(args.mode)) as omni:
         image = generate(omni, PROMPT)
-        output_path = output_dir / f"vllm-{args.mode}.png"
-        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path = OUTPUT_DIR / f"vllm-{args.mode}.png"
         image.save(output_path)
         print(f"Image: {output_path}")
 
