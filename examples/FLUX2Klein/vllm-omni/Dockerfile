@@ -31,6 +31,10 @@ print("\n" + "\n".join(sorted( \
     if dist.metadata["Name"].lower().replace("_", "-").startswith(prefixes) \
 )))' >> "${PIP_CONSTRAINT}"
 
+# vLLM 0.28 requires CUTLASS DSL 4.6.2; NGC 26.07 bundles 4.5.2.
+# Allow its companion packages to resolve together without unpinning the CUDA runtime or PyTorch.
+RUN sed -i -E '/^nvidia[-_]cutlass[-_]dsl/d' "${PIP_CONSTRAINT}"
+
 # Build vLLM against the PyTorch and CUDA stack provided by the NGC image.
 RUN git clone --branch "v${VLLM_VERSION}" --depth 1 https://github.com/vllm-project/vllm.git /tmp/vllm && \
     cd /tmp/vllm && \
