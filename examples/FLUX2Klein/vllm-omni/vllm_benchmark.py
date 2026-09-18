@@ -59,8 +59,7 @@ def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
     path = args.output_dir / "vllm-benchmark.json"
     path.write_text(json.dumps(summary, indent=2) + "\n")
-    print(json.dumps(results, indent=2), flush=True)
-    print(json.dumps(speedups, indent=2))
+    print(json.dumps(summary, indent=2), flush=True)
     print(f"Results: {path}")
 
 
