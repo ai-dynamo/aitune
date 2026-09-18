@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# vLLM 0.28 targets PyTorch 2.13, which is provided by the 26.07 NGC PyTorch image.
+ARG FROM_IMAGE_NAME=nvcr.io/nvidia/pytorch:26.07-py3
+FROM ${FROM_IMAGE_NAME}
+
+ARG AITUNE_VERSION=0.0.0
+ARG VLLM_VERSION=0.28.0
+ARG VLLM_OMNI_VERSION=0.28.0
+
+ENV UV_BREAK_SYSTEM_PACKAGES=1
+ENV UV_LINK_MODE=copy
+ENV UV_SYSTEM_PYTHON=1
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+# Build vLLM against the PyTorch and CUDA stack provided by the NGC image.
+RUN git clone --branch "v${VLLM_VERSION}" --depth 1 https://github.com/vllm-project/vllm.git /tmp/vllm && \
+    cd /tmp/vllm && \
+    python use_existing_torch.py && \
+    uv pip install -r requirements/build/cuda.txt && \
+    uv pip install --no-build-isolation . && \
+    rm -rf /tmp/vllm
+
+RUN uv pip install "vllm-omni==${VLLM_OMNI_VERSION}"
+
+WORKDIR /workspace/aitune
+COPY . .
+
+RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE="${AITUNE_VERSION}" uv pip install . && \
+    python -c "import aitune.torch, modelopt, tensorrt, torch_tensorrt, vllm, vllm_omni"
