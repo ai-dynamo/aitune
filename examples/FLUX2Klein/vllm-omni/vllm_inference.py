@@ -3,7 +3,6 @@
 """Generate an image with eager, torch.compile, or AITune-optimized vLLM-Omni."""
 
 import argparse
-import os
 from contextlib import closing
 from pathlib import Path
 
@@ -16,7 +15,7 @@ from vllm_omni.inputs.data import OmniDiffusionSamplingParams
 import aitune.torch as ait
 from aitune.torch.distributed import distributed_output_path
 
-OUTPUT_DIR = Path(os.environ.get("AITUNE_OUTPUT_DIR", Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"))
+OUTPUT_DIR = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
 CHECKPOINT_PATH = OUTPUT_DIR / "vllm-transformer.ait"
 NUM_GPUS = 2
 PARALLEL_CONFIG = {"tensor_parallel_size": NUM_GPUS}
@@ -46,6 +45,7 @@ class Flux2KleinAITuneModelRunner(DiffusionModelRunner):
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=MODES, default="aitune")
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
     return parser.parse_args()
 
 
@@ -85,12 +85,13 @@ def create_omni(mode):
 
 def main():
     args = parse_args()
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     with closing(create_omni(args.mode)) as omni:
         image = generate(omni, PROMPT)
-        output_path = OUTPUT_DIR / f"vllm-{args.mode}.png"
-        image.save(output_path)
-        print(f"Image: {output_path}")
+
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = args.output_dir / f"vllm-{args.mode}.png"
+    image.save(output_path)
+    print(f"Image: {output_path}")
 
 
 if __name__ == "__main__":

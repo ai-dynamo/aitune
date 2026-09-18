@@ -4,8 +4,6 @@
 
 import argparse
 import json
-import subprocess
-import sys
 from contextlib import closing
 from pathlib import Path
 from statistics import mean, median
@@ -40,46 +38,31 @@ def benchmark(generate_image):
     }
 
 
-def benchmark_mode(mode):
-    with closing(create_omni(mode)) as omni:
-        results = benchmark(lambda prompt: generate(omni, prompt))
-    results.update(mode=mode, num_gpus=NUM_GPUS, parallel_config=PARALLEL_CONFIG)
-    return results
-
-
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=MODES)
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    if args.mode:
-        output_path = OUTPUT_DIR / f"vllm-{args.mode}.json"
-        output_path.write_text(json.dumps(benchmark_mode(args.mode), indent=2) + "\n")
-        print(f"Benchmark: {output_path}")
-        return
-
     results = {}
-    # Separate processes release model memory and compiler state between modes.
     for mode in MODES:
-        path = OUTPUT_DIR / f"vllm-{mode}.json"
-        subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), "--mode", mode],
-            check=True,
-        )
-        results[mode] = json.loads(path.read_text())
+        with closing(create_omni(mode)) as omni:
+            results[mode] = benchmark(lambda prompt: generate(omni, prompt))
+        results[mode].update(mode=mode, num_gpus=NUM_GPUS, parallel_config=PARALLEL_CONFIG)
         print(f"{mode}: {results[mode]['mean_latency_s']:.3f} s/image", flush=True)
 
     speedups = {
-        mode: results[mode]["total_time_s"] / results["aitune"]["total_time_s"] for mode in ("baseline", "compile")
+        mode: results[mode]["mean_latency_s"] / results["aitune"]["mean_latency_s"] for mode in ("baseline", "compile")
     }
     summary = {"results": results, "aitune_speedup": speedups}
-    (OUTPUT_DIR / "vllm-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    path = args.output_dir / "vllm-benchmark.json"
+    path.write_text(json.dumps(summary, indent=2) + "\n")
     for mode, speedup in speedups.items():
         print(f"AITune speedup vs {mode}: {speedup:.2f}x")
+    print(f"Results: {path}")
 
 
 if __name__ == "__main__":
