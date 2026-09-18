@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Generate an image with native vLLM-Omni, with or without AITune."""
+"""Generate an image with eager, torch.compile, or AITune-optimized vLLM-Omni."""
 
 import argparse
 from contextlib import closing
@@ -42,7 +42,7 @@ class Flux2KleinAITuneModelRunner(DiffusionModelRunner):
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("baseline", "aitune"), default="aitune")
+    parser.add_argument("--mode", choices=("baseline", "compile", "aitune"), default="aitune")
     return parser.parse_args()
 
 
@@ -76,14 +76,18 @@ def main():
         "dtype": "bfloat16",
         "num_gpus": NUM_GPUS,
         "parallel_config": PARALLEL_CONFIG,
-        "enforce_eager": True,
+        "enforce_eager": args.mode != "compile",
     }
     if args.mode == "aitune":
         omni_args["engine_backend"] = Flux2KleinAITuneEngine
 
     with closing(Omni(**omni_args)) as omni:
         image = generate(omni, PROMPT)
-        output_name = "vllm-eager.png" if args.mode == "baseline" else "vllm-reloaded.png"
+        output_name = {
+            "baseline": "vllm-eager.png",
+            "compile": "vllm-compiled.png",
+            "aitune": "vllm-aitune.png",
+        }[args.mode]
         output_path = output_dir / output_name
         output_path.parent.mkdir(parents=True, exist_ok=True)
         image.save(output_path)
