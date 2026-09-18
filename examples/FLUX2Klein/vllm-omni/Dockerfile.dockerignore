@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Only send AITune, its packaging files, and the example scripts to the builder.
+**
+!aitune/**
+!pyproject.toml
+!LICENSE
+!docs/pypi.rst
+!examples/FLUX2Klein/vllm-omni/*.py
+
+**/__pycache__
+**/*.pyc
+**/*.egg-info
