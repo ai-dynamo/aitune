@@ -22,7 +22,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 # Preserve the bundled GPU/backend packages, including those NGC leaves unpinned.
 # Incompatible dependencies must fail resolution rather than replace this stack.
-RUN test -s "${PIP_CONSTRAINT}" && \
+RUN mkdir -p "$(dirname "${PIP_CONSTRAINT}")" && \
     python -c '\
 from importlib.metadata import distributions; \
 prefixes = ("torch", "triton", "pytorch-triton", "tensorrt", "nvidia-", "cuda-"); \
