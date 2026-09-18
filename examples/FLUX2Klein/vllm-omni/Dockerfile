@@ -8,12 +8,28 @@ FROM ${FROM_IMAGE_NAME}
 ARG AITUNE_VERSION=0.0.0
 ARG VLLM_VERSION=0.28.0
 ARG VLLM_OMNI_VERSION=0.28.0
+ARG MAX_JOBS=2
 
 ENV UV_BREAK_SYSTEM_PACKAGES=1
 ENV UV_LINK_MODE=copy
 ENV UV_SYSTEM_PYTHON=1
+ENV UV_CONSTRAINT=${PIP_CONSTRAINT}
+ENV UV_BUILD_CONSTRAINT=${PIP_CONSTRAINT}
+ENV MAX_JOBS=${MAX_JOBS}
+ENV NVCC_THREADS=1
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+# Preserve the bundled GPU/backend packages, including those NGC leaves unpinned.
+# Incompatible dependencies must fail resolution rather than replace this stack.
+RUN test -s "${PIP_CONSTRAINT}" && \
+    python -c '\
+from importlib.metadata import distributions; \
+prefixes = ("torch", "triton", "pytorch-triton", "tensorrt", "nvidia-", "cuda-"); \
+print("\n" + "\n".join(sorted( \
+    "{}=={}".format(dist.metadata["Name"], dist.version) for dist in distributions() \
+    if dist.metadata["Name"].lower().replace("_", "-").startswith(prefixes) \
+)))' >> "${PIP_CONSTRAINT}"
 
 # Build vLLM against the PyTorch and CUDA stack provided by the NGC image.
 RUN git clone --branch "v${VLLM_VERSION}" --depth 1 https://github.com/vllm-project/vllm.git /tmp/vllm && \
