@@ -7,7 +7,7 @@ import json
 from contextlib import closing
 from pathlib import Path
 
-from vllm_benchmark import benchmark
+from vllm_benchmark import PROMPT, benchmark
 from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
 from vllm_omni.diffusion.utils.image_output import extract_images_from_outputs
 from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunner
@@ -20,7 +20,6 @@ from aitune.torch.distributed import distributed_output_path
 CHECKPOINT_PATH = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein" / "vllm-transformer.ait"
 NUM_GPUS = 2
 PARALLEL_CONFIG = {"tensor_parallel_size": NUM_GPUS}
-PROMPT = "A cat holding a sign that says hello world"
 
 
 class Flux2KleinAITuneEngine(DiffusionEngine):
