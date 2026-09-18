@@ -3,9 +3,11 @@
 """Generate an image with eager, torch.compile, or AITune-optimized vLLM-Omni."""
 
 import argparse
+import json
 from contextlib import closing
 from pathlib import Path
 
+from vllm_benchmark import benchmark
 from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
 from vllm_omni.diffusion.utils.image_output import extract_images_from_outputs
 from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunner
@@ -43,6 +45,9 @@ class Flux2KleinAITuneModelRunner(DiffusionModelRunner):
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=("baseline", "compile", "aitune"), default="aitune")
+    parser.add_argument(
+        "--benchmark", type=Path, help="Benchmark the fixed workload and write results to this JSON file."
+    )
     return parser.parse_args()
 
 
@@ -82,6 +87,14 @@ def main():
         omni_args["engine_backend"] = Flux2KleinAITuneEngine
 
     with closing(Omni(**omni_args)) as omni:
+        if args.benchmark:
+            results = benchmark(lambda prompt: generate(omni, prompt))
+            results.update(mode=args.mode, num_gpus=NUM_GPUS, parallel_config=PARALLEL_CONFIG)
+            args.benchmark.parent.mkdir(parents=True, exist_ok=True)
+            args.benchmark.write_text(json.dumps(results, indent=2) + "\n")
+            print(f"Benchmark: {args.benchmark}")
+            return
+
         image = generate(omni, PROMPT)
         output_path = output_dir / f"vllm-{args.mode}.png"
         output_path.parent.mkdir(parents=True, exist_ok=True)
