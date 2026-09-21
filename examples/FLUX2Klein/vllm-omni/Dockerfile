@@ -18,7 +18,8 @@ ENV UV_BUILD_CONSTRAINT=${PIP_CONSTRAINT}
 ENV MAX_JOBS=${MAX_JOBS}
 ENV NVCC_THREADS=1
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+# Pin the uv image so a new release does not invalidate the vLLM compilation cache.
+COPY --from=ghcr.io/astral-sh/uv@sha256:adc68cd785ca65ea25c0611043b0a00b4ea3a22e1b54102fc084406d888082ee /uv /usr/local/bin/uv
 
 # Preserve the bundled GPU/backend packages, including those NGC leaves unpinned.
 # Incompatible dependencies must fail resolution rather than replace this stack.
