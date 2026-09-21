@@ -12,7 +12,17 @@ from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunn
 from vllm_omni.entrypoints.omni import Omni
 
 import aitune.torch as ait
-from aitune.torch.backend import TorchInductorAotBackend
+from aitune.torch.backend import (
+    TorchAOBackend,
+    TorchAOBackendConfig,
+    TorchInductorAotBackend,
+    TorchInductorJitBackend,
+    TorchTensorRTAotBackend,
+    TorchTensorRTAotBackendConfig,
+    TorchTensorRTConfig,
+    TorchTensorRTJitBackend,
+    TorchTensorRTJitBackendConfig,
+)
 from aitune.torch.distributed import coordinator, distributed_output_path
 from aitune.torch.module.wrapper_module import ModuleState
 
@@ -41,9 +51,26 @@ class Flux2KleinAITuneTuningModelRunner(DiffusionModelRunner):
         return output
 
     def _wrap_transformer(self):
-        strategy = ait.OneBackendStrategy(TorchInductorAotBackend())
+        strategy = ait.MaxThroughputStrategy(
+            backends=[
+                # Native FLUX2 RoPE uses float64 constants, which TensorRT does not support.
+                TorchTensorRTAotBackend(
+                    TorchTensorRTAotBackendConfig(
+                        compile_config=TorchTensorRTConfig(
+                            truncate_double=True,
+                            use_distributed_mode_trace=NUM_GPUS > 1,
+                        )
+                    )
+                ),
+                TorchTensorRTJitBackend(
+                    TorchTensorRTJitBackendConfig(compile_config=TorchTensorRTConfig(truncate_double=True))
+                ),
+                TorchInductorAotBackend(),
+                TorchInductorJitBackend(),
+                TorchAOBackend(TorchAOBackendConfig(quantization="int8wo")),
+            ]
+        )
         strategy.enable_find_max_batch_size(False)
-        strategy.enable_performance_validation(False)
         self._aitune_transformer = ait.Module(
             self.pipeline.transformer,
             name="vllm_transformer",
@@ -61,9 +88,6 @@ class Flux2KleinAITuneTuningModelRunner(DiffusionModelRunner):
 
         if self._aitune_transformer.state != ModuleState.TUNED:
             raise RuntimeError("AITune did not tune the vLLM transformer")
-        backends = tuple(self._aitune_transformer.module.backends.values())
-        if not backends or not all(isinstance(backend, TorchInductorAotBackend) for backend in backends):
-            raise RuntimeError("AITune did not select TorchInductorAotBackend for every transformer graph")
 
         checkpoint_path = distributed_output_path(CHECKPOINT_PATH)
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
