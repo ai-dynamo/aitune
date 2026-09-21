@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Reproduce native FLUX2 AOT tuning on one GPU without an Omni engine or model download."""
+"""Try AITune backends on a small native FLUX2 transformer without an Omni engine or model download."""
 
+import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,10 +19,31 @@ from vllm_omni.diffusion.models.flux2.flux2_transformer import Flux2Transformer2
 from vllm_omni.diffusion.vllm_config import create_diffusion_vllm_config
 
 import aitune.torch as ait
-from aitune.torch.backend import TorchInductorAotBackend
+from aitune.torch.backend import (
+    TorchAOBackend,
+    TorchAOBackendConfig,
+    TorchInductorAotBackend,
+    TorchInductorJitBackend,
+    TorchTensorRTAotBackend,
+    TorchTensorRTConfig,
+    TorchTensorRTJitBackend,
+    TorchTensorRTJitBackendConfig,
+)
+from aitune.torch.module.wrapper_module import ModuleState
+
+BACKENDS = {
+    "inductor-aot": TorchInductorAotBackend,
+    "inductor-jit": TorchInductorJitBackend,
+    "torch-trt-aot": TorchTensorRTAotBackend,
+    # Native FLUX2 RoPE computes frequencies in float64, which TensorRT does not support.
+    "torch-trt-jit": lambda: TorchTensorRTJitBackend(
+        TorchTensorRTJitBackendConfig(compile_config=TorchTensorRTConfig(truncate_double=True))
+    ),
+    "torchao-int8": lambda: TorchAOBackend(TorchAOBackendConfig(quantization="int8wo")),
+}
 
 
-def reproduce(od_config):
+def reproduce(od_config, backend_name):
     transformer = (
         Flux2Transformer2DModel(
             in_channels=16,
@@ -46,7 +68,7 @@ def reproduce(od_config):
             else:
                 parameter.fill_(0 if name.endswith("bias") else 1)
 
-    strategy = ait.OneBackendStrategy(TorchInductorAotBackend())
+    strategy = ait.OneBackendStrategy(BACKENDS[backend_name]())
     strategy.enable_find_max_batch_size(False)
     strategy.enable_performance_validation(False)
     model = ait.Module(transformer, name="native_flux2_repro", strategy=strategy)
@@ -61,22 +83,34 @@ def reproduce(od_config):
             "txt_ids": torch.zeros(8, 4, device="cuda:0"),
             "return_dict": False,
         }
-        eager = model(**inputs)[0]
-        assert torch.isfinite(eager).all()
+        recorded = model(**inputs)[0]
+        assert torch.isfinite(recorded).all()
+        validation_inputs = {
+            **inputs,
+            "hidden_states": torch.randn_like(inputs["hidden_states"]),
+            "encoder_hidden_states": torch.randn_like(inputs["encoder_hidden_states"]),
+        }
+        eager = transformer(**validation_inputs)[0]
     print("Eager forward and recording succeeded", flush=True)
 
     model.tune(device=None)
     model.activate()
+    assert model.state == ModuleState.TUNED, model.state
     with torch.inference_mode():
-        tuned = model(**inputs)[0]
+        tuned = model(**validation_inputs)[0]
+    print(f"Held-out max absolute error: {(tuned - eager).abs().max().item()}", flush=True)
     torch.testing.assert_close(tuned, eager, atol=0.02, rtol=0.02)
-    print(f"AOT tuning and inference succeeded: {model.state}", flush=True)
+    print(f"{backend_name}: tuning and held-out inference succeeded ({model.state})", flush=True)
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=BACKENDS, default="inductor-aot")
+    args = parser.parse_args()
     torch.cuda.set_device(0)
     torch.manual_seed(0)
     print(f"PyTorch {torch.__version__}; GPU: {torch.cuda.get_device_name(0)}", flush=True)
+    print(f"Backend: {args.backend}", flush=True)
     od_config = OmniDiffusionConfig(num_gpus=1, enforce_eager=True)
     vllm_config = create_diffusion_vllm_config(torch.device("cuda:0"), od_config)
     with (
@@ -93,7 +127,7 @@ def main():
                 distributed_init_method=f"file://{Path(directory) / 'rendezvous'}",
             )
             initialize_model_parallel(tensor_parallel_size=1)
-            reproduce(od_config)
+            reproduce(od_config, args.backend)
         finally:
             destroy_distributed_env()
 
