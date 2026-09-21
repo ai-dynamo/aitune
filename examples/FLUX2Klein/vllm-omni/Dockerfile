@@ -48,5 +48,5 @@ RUN uv pip install "vllm-omni==${VLLM_OMNI_VERSION}"
 WORKDIR /workspace/aitune
 COPY . .
 
-RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE="${AITUNE_VERSION}" uv pip install . && \
-    python -c "import aitune.torch, modelopt, tensorrt, torch_tensorrt, vllm, vllm_omni"
+# Check GPU-dependent imports at runtime, where the host NVIDIA driver is available.
+RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE="${AITUNE_VERSION}" uv pip install .
