@@ -51,3 +51,8 @@ COPY . .
 
 # Check GPU-dependent imports at runtime, where the host NVIDIA driver is available.
 RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE="${AITUNE_VERSION}" uv pip install .
+
+# OpenCV requires these system libraries even when no GUI is used.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libxcb1 libgl1 && \
+    rm -rf /var/lib/apt/lists/*
