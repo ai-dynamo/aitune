@@ -66,6 +66,7 @@ def setup_profile(tmp_path, latencies, *, static=False, stop=None, warmup=False)
     )
     backend = Mock(spec=Backend)
     backend.describe.return_value = "backend"
+    backend.key.return_value = "backend"
     return backend, graph, make_sample_store([first], tmp_path), config, timings
 
 
@@ -267,6 +268,29 @@ def test_batch_discovery_keeps_min_shape_policy_while_strategy_uses_both_shapes(
     assert throughput == pytest.approx(500)
     assert result.selected_batch_size == 2
     assert result.throughput == pytest.approx(2000 / 6)
+
+
+@pytest.mark.parametrize("recorded_max_batch_size", [2, 8])
+def test_boundary_selection_keeps_candidates_above_discovery_winner(tmp_path, recorded_max_batch_size):
+    _, _, samples, config, _ = setup_profile(tmp_path, {1: (2, 18), 2: (6, 20), 4: (12, 16)})
+    model = torch.nn.Identity()
+    first = ((torch.ones(1, 4),), {})
+    graph = make_graph_spec(model.forward, first, batch_size=1)
+    update_input_spec(graph, ((torch.ones(recorded_max_batch_size, 8),), {}), batch_size=recorded_max_batch_size)
+    strategy = MaxThroughputStrategy(backends=[TorchEagerBackend()], profiling_config=config)
+    strategy.enable_correctness_check(False)
+    strategy.enable_performance_validation(False)
+
+    # Discovery prefers batch 1 (500 samples/s), but batch 4 has the best boundary score.
+    # Keep discovery enabled so this covers the ceiling applied by the full tuning path.
+    strategy.tune(model, "model", graph, samples, torch.device("cpu"), tmp_path)
+
+    assert graph.get_max_batch_size() >= recorded_max_batch_size
+    measurements = strategy.backend_results
+    assert measurements is not None
+    assert measurements[0]["selected_batch_size"] == 4
+    assert measurements[0]["throughput"] == pytest.approx(4000 / 12)
+    assert measurements[0]["latency"] == pytest.approx(12)
 
 
 def test_min_latency_score_and_report_are_separate(tmp_path):
