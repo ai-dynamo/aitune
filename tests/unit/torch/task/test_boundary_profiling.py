@@ -50,13 +50,13 @@ class ShapeTimings(MeasuringStrategy):
         return [ProfilingResultEvent(0, "model", "backend", batch_size, "inference", execution_time=latency * 1e6)]
 
 
-def setup_profile(tmp_path, latencies, *, static=False, stop=None, warmup=False):
+def setup_profile(tmp_path, latencies, *, static=False, stop=None, warmup=False, recorded_max_batch_size=4):
     model = torch.nn.Identity()
     first = ((torch.ones(1, 4),), {})
     graph = make_graph_spec(model.forward, first, batch_size=1)
     width = 4 if static else 8
     update_input_spec(graph, ((torch.ones(1, width),), {}), batch_size=1)
-    update_input_spec(graph, ((torch.ones(4, width),), {}), batch_size=4)
+    update_input_spec(graph, ((torch.ones(recorded_max_batch_size, width),), {}), batch_size=recorded_max_batch_size)
     timings = ShapeTimings(latencies, warmup=warmup)
     config = ProfilingConfig(
         batch_sizes=list(latencies),
@@ -272,20 +272,18 @@ def test_batch_discovery_keeps_min_shape_policy_while_strategy_uses_both_shapes(
 
 @pytest.mark.parametrize("recorded_max_batch_size", [2, 8])
 def test_boundary_selection_keeps_candidates_above_discovery_winner(tmp_path, recorded_max_batch_size):
-    _, _, samples, config, _ = setup_profile(tmp_path, {1: (2, 18), 2: (6, 20), 4: (12, 16)})
-    model = torch.nn.Identity()
-    first = ((torch.ones(1, 4),), {})
-    graph = make_graph_spec(model.forward, first, batch_size=1)
-    update_input_spec(graph, ((torch.ones(recorded_max_batch_size, 8),), {}), batch_size=recorded_max_batch_size)
+    _, graph, samples, config, _ = setup_profile(
+        tmp_path, {1: (2, 18), 2: (6, 20), 4: (12, 16)}, recorded_max_batch_size=recorded_max_batch_size
+    )
     strategy = MaxThroughputStrategy(backends=[TorchEagerBackend()], profiling_config=config)
     strategy.enable_correctness_check(False)
     strategy.enable_performance_validation(False)
 
     # Discovery prefers batch 1 (500 samples/s), but batch 4 has the best boundary score.
     # Keep discovery enabled so this covers the ceiling applied by the full tuning path.
-    strategy.tune(model, "model", graph, samples, torch.device("cpu"), tmp_path)
+    strategy.tune(torch.nn.Identity(), "model", graph, samples, torch.device("cpu"), tmp_path)
 
-    assert graph.get_max_batch_size() >= recorded_max_batch_size
+    assert graph.get_max_batch_size() == max(recorded_max_batch_size, 4)
     measurements = strategy.backend_results
     assert measurements is not None
     assert measurements[0]["selected_batch_size"] == 4
