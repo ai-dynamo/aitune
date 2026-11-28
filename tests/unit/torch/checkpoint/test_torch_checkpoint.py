@@ -13,10 +13,11 @@ from aitune.torch.backend.torch_eager import TorchEagerBackend
 from aitune.torch.backend.torch_inductor_jit_backend import TorchInductorJitBackend
 from aitune.torch.checkpoint.local_torch_storage import LocalTorchStorage
 from aitune.torch.checkpoint.torch_checkpoint import TorchCheckpoint
-from aitune.torch.module.wrapper_module import Module
+from aitune.torch.module.wrapper_module import Module, ModuleState
 from aitune.torch.tune_strategy.first_wins_strategy import FirstWinsStrategy
 from aitune.torch.tune_strategy.one_backend_strategy import OneBackendStrategy
 from aitune.torch.tuning import tune
+from tests.toy_backends import BuildFailsBackend
 from tests.toy_models.torch_models import ToyComplexPipeline, ToyPipeline, ToyTorchModel
 from tests.utilities.helpers import requires_cuda
 
@@ -398,7 +399,14 @@ def test_load_state_dict_for_pipeline(pipeline_factory):
     assert set(state_dict) == {"linear1", "linear2"}
 
 
-def test_pipeline_meta_device_load_restores_all_weights(checkpoint):
+@pytest.mark.parametrize(
+    ("backend", "expected_state"),
+    [
+        pytest.param(TorchEagerBackend(), ModuleState.TUNED, id="eager"),
+        pytest.param(BuildFailsBackend(RuntimeError), ModuleState.PASSTHROUGH, id="passthrough"),
+    ],
+)
+def test_pipeline_meta_device_load_restores_all_weights(checkpoint, backend, expected_state):
     class TextEncoder(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -436,11 +444,14 @@ def test_pipeline_meta_device_load_restores_all_weights(checkpoint):
     pipeline = Pipeline()
     sample = torch.randn(1, 8, 3)
     expected = inference(pipeline, sample)
-    strategy = FirstWinsStrategy([TorchEagerBackend()])
+    strategy = FirstWinsStrategy([backend])
+    strategy.enable_find_max_batch_size(False)
+    strategy.enable_correctness_check(False)
     strategy.enable_performance_validation(False)
     pipeline.vae.decoder = Module(pipeline.vae.decoder, "vae.decoder", strategy=strategy)
 
     tune(lambda value: inference(pipeline, value), sample[0], batch_sizes=[1, 2], device="cpu")
+    assert pipeline.vae.decoder.state == expected_state
     checkpoint.save(pipeline, "pipeline.ait")
 
     with torch.device("meta"):
@@ -457,6 +468,7 @@ def test_pipeline_meta_device_load_restores_all_weights(checkpoint):
         for module in TorchCheckpoint.get_pipeline_modules(restored).values()
         for buffer in module.buffers()
     )
+    torch.testing.assert_close(restored.vae.decoder.position_ids, torch.arange(3))
     torch.testing.assert_close(inference(restored, sample), expected)
 
 
@@ -479,35 +491,6 @@ def test_state_dict_from_pipeline_preserves_direct_passthrough_wrapper_state():
     assert list(state_dict["failed"].keys()) == ["weight", "bias"]
     for name, value in state_dict["failed"].items():
         torch.testing.assert_close(value, expected_state_dict[name])
-
-
-def test_passthrough_wrapper_meta_load_restores_non_persistent_buffers(checkpoint):
-    class TextEncoder(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.linear = torch.nn.Linear(3, 3)
-            self.register_buffer("position_ids", torch.arange(3), persistent=False)
-
-    class Pipeline:
-        def __init__(self):
-            self.text_encoder = Module(TextEncoder(), "text_encoder")
-            self.text_encoder.enable_passthrough()
-
-    pipeline = Pipeline()
-    checkpoint.save(pipeline, "pipeline.ait")
-
-    with torch.device("meta"):
-        restored = Pipeline()
-    checkpoint.load(restored, "pipeline.ait")
-
-    modules = TorchCheckpoint.get_pipeline_modules(restored)
-    assert all(not parameter.is_meta for module in modules.values() for parameter in module.parameters())
-    assert all(not buffer.is_meta for module in modules.values() for buffer in module.buffers())
-
-    restored_text_encoder = modules["text_encoder"]
-    if isinstance(restored_text_encoder, Module):
-        restored_text_encoder = restored_text_encoder.__wrapped__
-    torch.testing.assert_close(restored_text_encoder.position_ids, torch.arange(3))
 
 
 class Vae(torch.nn.Module):
