@@ -7,6 +7,7 @@ Looks for best batch size for the module using Torch Eager backend.
 
 import traceback
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn as nn
@@ -17,10 +18,12 @@ from aitune.torch.distributed import coordinator
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.task.find_max_batch_size import find_max_throughput_for_backend
-from aitune.torch.task.profiling.profiling import ProfilingResults
 from aitune.torch.tune_strategy.tune_strategy import TuneStrategy
 from aitune.torch.utils.module import get_default_backend_for_module
 from aitune.utils.logging import control_output
+
+if TYPE_CHECKING:
+    from aitune.torch.task.profiling.profiling import ProfilingResults
 
 
 class FindMaxBatchSizeMixin(TuneStrategy):
@@ -117,6 +120,6 @@ class FindMaxBatchSizeMixin(TuneStrategy):
         super()._pre_tune(module, name, graph_spec, samples, device, cache_dir)
         self.find_max_batch_size(module, name, graph_spec, samples, device, cache_dir)
 
-    def _get_discovery_batch_bound(self, selected_batch_size: int, results: ProfilingResults) -> int:
+    def _get_discovery_batch_bound(self, selected_batch_size: int, results: "ProfilingResults") -> int:
         """Use the discovery winner as the graph bound unless the strategy needs the wider sweep."""
         return selected_batch_size
