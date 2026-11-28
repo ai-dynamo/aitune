@@ -481,6 +481,35 @@ def test_state_dict_from_pipeline_preserves_direct_passthrough_wrapper_state():
         torch.testing.assert_close(value, expected_state_dict[name])
 
 
+def test_passthrough_wrapper_meta_load_restores_non_persistent_buffers(checkpoint):
+    class TextEncoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(3, 3)
+            self.register_buffer("position_ids", torch.arange(3), persistent=False)
+
+    class Pipeline:
+        def __init__(self):
+            self.text_encoder = Module(TextEncoder(), "text_encoder")
+            self.text_encoder.enable_passthrough()
+
+    pipeline = Pipeline()
+    checkpoint.save(pipeline, "pipeline.ait")
+
+    with torch.device("meta"):
+        restored = Pipeline()
+    checkpoint.load(restored, "pipeline.ait")
+
+    modules = TorchCheckpoint.get_pipeline_modules(restored)
+    assert all(not parameter.is_meta for module in modules.values() for parameter in module.parameters())
+    assert all(not buffer.is_meta for module in modules.values() for buffer in module.buffers())
+
+    restored_text_encoder = modules["text_encoder"]
+    if isinstance(restored_text_encoder, Module):
+        restored_text_encoder = restored_text_encoder.__wrapped__
+    torch.testing.assert_close(restored_text_encoder.position_ids, torch.arange(3))
+
+
 class Vae(torch.nn.Module):
     decoder: Any
 

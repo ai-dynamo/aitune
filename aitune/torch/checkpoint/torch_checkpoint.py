@@ -14,8 +14,9 @@ from aitune.torch.checkpoint.checkpoint import Checkpoint
 from aitune.torch.checkpoint.storage import Storage
 from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module.wrapper_module import Module as WrapperModule
+from aitune.torch.module.wrapper_module import ModuleState
 from aitune.torch.utils.device import get_device
-from aitune.torch.utils.module import load_state_dict, non_persistent_buffers
+from aitune.torch.utils.module import load_state_dict, non_persistent_buffers, state_dict_with_buffers
 
 logger = getLogger(__name__)
 
@@ -165,7 +166,10 @@ class TorchCheckpoint(Checkpoint):
 
         for name, module in pipeline_modules.items():
             if isinstance(module, WrapperModule) and id(module) not in saved_module_ids:
-                state_dict[name] = module.state_dict()
+                if module.state == ModuleState.PASSTHROUGH:
+                    state_dict[name] = state_dict_with_buffers(module.__wrapped__)
+                else:
+                    state_dict[name] = module.state_dict()
                 saved_module_ids.add(id(module))
         if not state_dict:
             raise ValueError("No tuned modules found in the pipeline")
