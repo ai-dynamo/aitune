@@ -49,20 +49,26 @@ Loading extracts the checkpoint if a valid unpacked copy is unavailable, verifie
 module state and backend artifacts. Later loads can reuse the unpacked files. Allow write access to the storage
 directory when extraction is needed.
 
-For pipelines, checkpoints include weights from untuned modules as well as tuned modules. This increases checkpoint
-size, but lets you construct a pipeline on the meta device and load its weights directly:
+## Load a pipeline built on the meta device
+
+Pipeline checkpoints store all weights: tuned modules, untuned modules, and non-persistent buffers. You can therefore
+build the pipeline on the meta device, without its pretrained weights, and load every weight from the checkpoint.
+The weights are loaded once, not twice (pretrained weights first and then checkpoint weights), which reduces load time
+and peak memory.
 
 ```python
 import torch
 import aitune.torch as ait
 
 with torch.device("meta"):
-    model = YourModel()
-model = ait.load(model, "model.ait")
+    pipeline = YourPipeline()
+pipeline = ait.load(pipeline, "pipeline.ait")
 ```
 
-Checkpoints also store non-persistent buffers, so they are restored when loading a pipeline built on meta.
-`device_map` applies only to tuned modules; untuned weights load to the device on which they were saved.
+Limits:
+
+- Checkpoints are larger, because they also contain the weights of untuned modules.
+- `device_map` applies only to tuned modules. Untuned weights load to the device on which they were saved.
 
 ## Use another storage directory
 
