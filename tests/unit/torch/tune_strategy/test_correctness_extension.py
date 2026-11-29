@@ -8,6 +8,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from aitune.torch.backend.backend import BuildMode, ExecutionMode
 from aitune.torch.backend.torch_eager import TorchEagerBackend
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec
 from aitune.torch.module.forward_signature import ForwardSignature
@@ -58,6 +59,9 @@ class TuneStrategyTestCorrectness(TuneStrategy):
 
 
 class FrozenSpatialBackend(TorchEagerBackend):
+    _execution_modes = frozenset({ExecutionMode.SINGLE_GPU})
+    _build_mode = BuildMode.JUST_IN_TIME
+
     def _infer(self, x):
         return x.new_zeros(1, 4, 8, 8)
 
