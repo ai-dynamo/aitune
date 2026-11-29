@@ -7,6 +7,7 @@ Looks for best batch size for the module using Torch Eager backend.
 
 import traceback
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn as nn
@@ -20,6 +21,10 @@ from aitune.torch.task.find_max_batch_size import find_max_throughput_for_backen
 from aitune.torch.tune_strategy.tune_strategy import TuneStrategy
 from aitune.torch.utils.module import get_default_backend_for_module
 from aitune.utils.logging import control_output
+
+if TYPE_CHECKING:
+    from aitune.torch.task.profiling import ProfilingResults
+
 
 class FindMaxBatchSizeMixin(TuneStrategy):
     """TuneStrategy mixin that finds max batch size.
