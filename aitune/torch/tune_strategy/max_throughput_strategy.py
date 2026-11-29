@@ -13,14 +13,17 @@ from dataclasses import dataclass
 from functools import partial
 
 from aitune.torch.backend import Backend
+from aitune.torch.distributed import coordinator
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.task.profiling import ProfilingConfig
+from aitune.torch.task.profiling.events import get_inference_events
 from aitune.torch.task.profiling.metrics import (
     BoundaryLatencies,
     get_matching_batch_sizes,
     throughput_speedup,
 )
+from aitune.torch.task.profiling.profiling import ProfilingResults, ProfilingStatus, profile_backend
 from aitune.torch.tune_strategy.profiling_tune_strategy import BackendProfilingResult, ProfilingTuneStrategy
 from aitune.torch.utils.shape_samples import shape_boundary_samples
 
@@ -69,6 +72,11 @@ class MaxThroughputStrategy(ProfilingTuneStrategy):
     _metric_label = "throughput"
     _metric_unit = "samples/s"
     _value_fmt = ".2f"
+
+    def _get_discovery_batch_bound(self, selected_batch_size: int, results: ProfilingResults) -> int:
+        # Discovery ranks only the recorded sample. Keep every measured batch available
+        # for boundary scoring, and extend graph bounds before building candidate backends.
+        return max(event.batch_size for event in get_inference_events(results.entries))
 
     def _measure(
         self,
