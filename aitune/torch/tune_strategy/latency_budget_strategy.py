@@ -8,12 +8,19 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from aitune.torch.backend import Backend
+from aitune.torch.distributed import coordinator, distributed_context
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.task.profiling import ProfilingConfig
-from aitune.torch.task.profiling.events import ProfilingResultEvent
+from aitune.torch.task.profiling.events import ProfilingResultEvent, get_inference_events
 from aitune.torch.task.profiling.measuring_stop_strategy import MeasuringStopStrategy
-from aitune.torch.task.profiling.metrics import BoundaryLatencies, get_latency, throughput_speedup
+from aitune.torch.task.profiling.metrics import (
+    BoundaryLatencies,
+    get_latency,
+    get_matching_batch_sizes,
+    throughput_speedup,
+)
+from aitune.torch.task.profiling.profiling import ProfilingStatus, profile_backend
 from aitune.torch.task.profiling.profiling_stop_strategy import ProfilingStopStrategy
 from aitune.torch.tune_strategy.profiling_tune_strategy import (
     BackendProfilingResult,
@@ -24,14 +31,7 @@ from aitune.torch.utils.shape_samples import shape_boundary_samples
 from aitune.utils import validation
 
 if TYPE_CHECKING:
-    from aitune.torch.task.profiling.profiling import ProfilingResults, ProfilingStatus
-from aitune.torch.tune_strategy.profiling_tune_strategy import (
-    BackendProfilingResult,
-    ProfilingTuneStrategy,
-    _TuneCandidate,
-)
-from aitune.torch.utils.shape_samples import shape_boundary_samples
-from aitune.utils import validation
+    from aitune.torch.task.profiling import ProfilingResults
 
 
 @dataclass(kw_only=True)
@@ -112,6 +112,10 @@ class LatencyBudgetStrategy(ProfilingTuneStrategy):
         super().__init__(*args, **kwargs)
         self.latency_budget_ms = latency_budget_ms
 
+    def _get_discovery_batch_bound(self, selected_batch_size: int, results: "ProfilingResults") -> int:
+        # Discovery ranks one sample. Keep every measured batch for boundary scoring.
+        return max(event.batch_size for event in get_inference_events(results.entries))
+
     def _measure(
         self,
         backend: Backend,
@@ -131,14 +135,32 @@ class LatencyBudgetStrategy(ProfilingTuneStrategy):
                 shape_boundary_samples, graph_spec=graph_spec, preserve_batch_axes=profiling_cfg.batching
             ),
         )
-        if profiling_results.status != ProfilingStatus.Status.SUCCESS:
-            raise profiling_results.error or RuntimeError("Profiling failed")
+        local_error: Exception | None = None
+        latencies_by_batch: dict[int, BoundaryLatencies] = {}
+        try:
+            if profiling_results.status != ProfilingStatus.Status.SUCCESS:
+                raise profiling_results.error or RuntimeError("Profiling failed")
+            latencies_by_batch = {
+                batch_size: BoundaryLatencies.from_samples(sample_latencies)
+                for batch_size, sample_latencies in profiling_results.results.batch_latencies(
+                    profiling_cfg.measurement_stop_strategy
+                ).items()
+            }
+        except Exception as error:
+            local_error = error
 
-        candidate = _find_best_latency_budget_candidate(
-            profiling_results.results,
-            profiling_cfg.measurement_stop_strategy,
-            self.latency_budget_ms,
-        )
+        outcome, gathered_latencies = coordinator.collect_results(latencies_by_batch, local_error)
+        outcome.raise_if_failed(f"Processing profiling results for {backend.describe()}", local_error)
+
+        # Rank zero selects once, using both boundaries from every rank.
+        candidate: LatencyBudgetProfilingResult | None = None
+        context = distributed_context()
+        with coordinator.raise_if_any_rank_fails(
+            f"Selecting a batch within the latency budget for {backend.describe()}"
+        ):
+            if not context.is_multi_process or context.rank == 0:
+                candidate = _find_best_latency_budget_candidate(gathered_latencies, self.latency_budget_ms)
+        candidate = coordinator.broadcast_from_rank0(candidate)
         if candidate is None:
             raise RuntimeError(
                 f"No profile result satisfied latency budget {self.latency_budget_ms:.3f} ms "
@@ -193,14 +215,13 @@ class LatencyBudgetStrategy(ProfilingTuneStrategy):
 
 
 def _find_best_latency_budget_candidate(
-    profiling_results: "ProfilingResults",
-    measuring_stop_strategy: MeasuringStopStrategy,
+    gathered_latencies: list[dict[int, BoundaryLatencies]],
     latency_budget_ms: float,
 ) -> LatencyBudgetProfilingResult | None:
-    """Rank budget-compliant boundary pairs, retaining min-shape values for reporting."""
+    """Rank batches that meet the budget at both boundaries on all ranks."""
     best: LatencyBudgetProfilingResult | None = None
-    for batch_size, sample_latencies in profiling_results.batch_latencies(measuring_stop_strategy).items():
-        latencies = BoundaryLatencies.from_samples(sample_latencies)
+    for batch_size in sorted(get_matching_batch_sizes(gathered_latencies)):
+        latencies = BoundaryLatencies.worst_across_ranks([rank[batch_size] for rank in gathered_latencies])
         within_budget = max(latencies.min_shape, latencies.max_shape) <= latency_budget_ms
         if not within_budget:
             continue

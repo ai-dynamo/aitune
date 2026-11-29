@@ -9,7 +9,7 @@ import torch
 
 from aitune.torch.backend import Backend
 from aitune.torch.backend.torch_eager import TorchEagerBackend
-from aitune.torch.distributed import DistributedOutcome
+from aitune.torch.distributed import DistributedOutcome, coordinator
 from aitune.torch.task.find_max_batch_size import find_max_throughput_for_backend
 from aitune.torch.task.profiling import NumStepsMeasuringStopStrategy, ProfilingConfig, ProfilingResultEvent
 from aitune.torch.task.profiling.measuring_strategy import MeasuringStrategy
@@ -259,6 +259,39 @@ def test_max_throughput_selects_batch_using_worst_rank_at_each_boundary(tmp_path
     assert measurements[0]["latency"] == pytest.approx(60)
 
 
+@pytest.mark.parametrize(
+    ("rank_zero_batch_2", "peer_batch_2", "expected_batch", "expected_latency"),
+    [((15, 18), (10, 12), 2, 15), ((7, 8), (10, 21), 1, 9)],
+    ids=["ranks-prefer-different-batches", "peer-exceeds-budget"],
+)
+def test_latency_budget_selects_a_batch_that_works_on_every_rank(
+    tmp_path, mocker, rank_zero_batch_2, peer_batch_2, expected_batch, expected_latency
+):
+    _, graph, samples, config, _ = setup_profile(tmp_path, {1: (4, 6), 2: rank_zero_batch_2})
+    peer_latencies = {1: BoundaryLatencies(9, 10), 2: BoundaryLatencies(*peer_batch_2)}
+
+    def collect_results(local_latencies, local_error):
+        assert local_error is None
+        return DistributedOutcome((None, None)), [local_latencies, peer_latencies]
+
+    strategy_coordinator = mocker.patch(
+        "aitune.torch.tune_strategy.latency_budget_strategy.coordinator", wraps=coordinator
+    )
+    strategy_coordinator.collect_results.side_effect = collect_results
+    strategy = LatencyBudgetStrategy(latency_budget_ms=20, backends=[TorchEagerBackend()], profiling_config=config)
+    strategy.enable_find_max_batch_size(False)
+    strategy.enable_correctness_check(False)
+    strategy.enable_performance_validation(False)
+
+    strategy.tune(torch.nn.Identity(), "model", graph, samples, torch.device("cpu"), tmp_path)
+
+    measurements = strategy.backend_results
+    assert measurements is not None
+    assert measurements[0]["selected_batch_size"] == expected_batch
+    assert measurements[0]["latency"] == pytest.approx(expected_latency)
+    assert measurements[0]["throughput"] == pytest.approx(expected_batch * 1000 / expected_latency)
+
+
 def test_batch_discovery_keeps_min_shape_policy_while_strategy_uses_both_shapes(tmp_path):
     backend, graph, samples, config, _ = setup_profile(tmp_path, {1: (2, 18), 2: (6, 8)})
 
@@ -273,11 +306,12 @@ def test_batch_discovery_keeps_min_shape_policy_while_strategy_uses_both_shapes(
 
 
 @pytest.mark.parametrize("recorded_max_batch_size", [2, 8])
-def test_boundary_selection_keeps_candidates_above_discovery_winner(tmp_path, recorded_max_batch_size):
+@pytest.mark.parametrize("strategy_type", [MaxThroughputStrategy, partial(LatencyBudgetStrategy, latency_budget_ms=20)])
+def test_boundary_selection_keeps_candidates_above_discovery_winner(tmp_path, recorded_max_batch_size, strategy_type):
     _, graph, samples, config, _ = setup_profile(
         tmp_path, {1: (2, 18), 2: (6, 20), 4: (12, 16)}, recorded_max_batch_size=recorded_max_batch_size
     )
-    strategy = MaxThroughputStrategy(backends=[TorchEagerBackend()], profiling_config=config)
+    strategy = strategy_type(backends=[TorchEagerBackend()], profiling_config=config)
     strategy.enable_correctness_check(False)
     strategy.enable_performance_validation(False)
 
