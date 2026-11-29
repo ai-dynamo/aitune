@@ -69,12 +69,16 @@ def axis_dims_for_tensor(
     use_auto: bool = True,
     dim_cache: dict | None = None,
 ) -> dict[int, Any]:
-    """Build export rules for the dynamic axes of one recorded tensor."""
+    """Build export rules that keep recorded varying axes dynamic.
+
+    Dynamic hints let Torch Export infer valid ranges and divisibility guards, but reject
+    specialization to a constant. AUTO would allow an observed varying axis to become static.
+    """
     axis_dims: dict[int, Any] = {}
     if batch_dim is not None:
         for axis, multiplier in tensor_spec.get_batch_axis_multipliers().items():
             if use_auto:
-                axis_dims[axis] = torch.export.Dim.AUTO
+                axis_dims[axis] = torch.export.Dim.DYNAMIC
             else:
                 axis_dims[axis] = batch_dim if multiplier == 1 else multiplier * batch_dim
     for index, entry in enumerate(tensor_spec.shape):
@@ -83,7 +87,7 @@ def axis_dims_for_tensor(
         if tensor_spec.min_shape[index] == tensor_spec.max_shape[index]:
             continue
         if use_auto:
-            axis_dims[index] = torch.export.Dim.AUTO
+            axis_dims[index] = torch.export.Dim.DYNAMIC
             continue
         key = (tensor_spec.min_shape[index], tensor_spec.max_shape[index])
         if dim_cache is not None and key in dim_cache:
@@ -132,9 +136,9 @@ def build_dynamic_shapes(
     the rule is ``{"flat_inputs": ({0: batch}, {0: batch})}``. The key names the adapter's
     variadic parameter, not an original module argument. Return None when all rules are empty.
 
-    Explicit user definitions replace inferred rules for their tensor. Inferred batch axes share
-    a logical batch dimension with recorded multipliers. Other inferred dynamic axes use AUTO,
-    or named bounded dimensions when use_auto is False. Bounded inferred axes with equal min/max
+    Explicit user definitions replace inferred rules for their tensor. Inferred varying axes use
+    DYNAMIC hints, or named bounded dimensions when use_auto is False. Named batch axes share
+    a logical batch dimension with recorded multipliers. Bounded inferred axes with equal min/max
     ranges reuse a dimension, which also constrains their sizes to match. Explicit names share
     dimensions for batch axes and, when use_auto is False, for non-batch axes.
     """

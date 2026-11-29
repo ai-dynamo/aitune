@@ -65,9 +65,10 @@ def test_build_dynamic_shapes_marks_varying_axes(first, second, batch_sizes, dyn
     (axes,) = flat_shapes(graph_spec)
 
     assert axes.keys() == dynamic_axes
+    assert all(dimension is torch.export.Dim.DYNAMIC for dimension in axes.values())
 
 
-def test_build_dynamic_shapes_allows_inferred_batch_axes_to_specialize():
+def test_build_dynamic_shapes_requires_inferred_batch_axes_to_stay_dynamic():
     _, graph_spec = dynamic_graph_spec(
         torch.randn(2, 4),
         torch.randn(4, 4),
@@ -78,7 +79,7 @@ def test_build_dynamic_shapes_allows_inferred_batch_axes_to_specialize():
     (automatic_axes,) = flat_shapes(graph_spec)
     (bounded_axes,) = flat_shapes(graph_spec, use_auto=False)
 
-    assert automatic_axes[0] is torch.export.Dim.AUTO
+    assert automatic_axes[0] is torch.export.Dim.DYNAMIC
     assert (bounded_axes[0].min, bounded_axes[0].max) == (2, 4)
 
 

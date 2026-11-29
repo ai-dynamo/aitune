@@ -19,9 +19,9 @@ from aitune.torch.task.correctness import (
     CorrectnessTensorShapeError,
     CorrectnessValueError,
 )
-from aitune.torch.tune_strategy import TuneStrategy
+from aitune.torch.tune_strategy import OneBackendStrategy, TuneStrategy
 from tests.toy_models.torch_models import ToyTorchModel
-from tests.utilities.helpers import make_input_metadata, make_sample_store
+from tests.utilities.helpers import make_input_metadata, make_recorded_graph_spec, make_sample_store
 
 
 def _forward(x=None, *, cache=None):
@@ -55,6 +55,28 @@ class TuneStrategyTestCorrectness(TuneStrategy):
 
     def to_json_dict(self) -> dict[str, Any]:
         return {}
+
+
+class FrozenSpatialBackend(TorchEagerBackend):
+    def _infer(self, x):
+        return x.new_zeros(1, 4, 8, 8)
+
+
+def test_tuning_rejects_candidate_with_frozen_max_boundary_output(tmp_path):
+    module = torch.nn.Identity()
+    first = ((torch.ones(1, 4, 8, 8),), {})
+    larger = ((torch.ones(1, 4, 16, 16),), {})
+    graph_spec = make_recorded_graph_spec(module, first, batch_size=1)
+    larger_graph = make_recorded_graph_spec(module, larger, batch_size=1)
+    graph_spec.update_shapes_seen(larger_graph.input_spec, larger_graph.output_spec)
+    # Only the minimum sample is stored, so rejection must come from maximum-boundary validation.
+    samples = make_sample_store([first], tmp_path)
+    strategy = OneBackendStrategy(FrozenSpatialBackend())
+    strategy.enable_performance_validation(False)
+    strategy.enable_find_max_batch_size(False)
+
+    with pytest.raises(CorrectnessTensorShapeError, match="max input shapes"):
+        strategy.tune(module, "spatial", graph_spec, samples, torch.device("cpu"), tmp_path)
 
 
 def _mock_backend_validation_context(mocker, tmp_path):

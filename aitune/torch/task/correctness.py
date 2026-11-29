@@ -5,7 +5,7 @@
 import copy
 import math
 from collections.abc import Callable, Iterable, Sequence
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 import torch
@@ -46,6 +46,10 @@ def check_dynamic_shape_boundary_inference(
     temporary mutations from advancing the next boundary's state. These checks validate output shapes,
     not the full sequence of state changes across repeated calls.
 
+    Compare outputs with the recorded minimum or maximum output shapes for the corresponding boundary.
+    Concrete bounds are required here because symbolic shape matching would accept a fixed-size output
+    even when the input grows to its maximum shape.
+
     Args:
         sample: Sample inputs used as a template for min and max shape checks.
         graph_spec: Recorded graph metadata used to construct and validate boundary inputs.
@@ -73,7 +77,16 @@ def check_dynamic_shape_boundary_inference(
                     f"{exc.__class__.__name__}: {exc}"
                 ) from exc
             outputs_metadata = SampleMetadata.from_outputs(outputs)
-            _check_output_tensor_shapes(graph_spec.output_spec, outputs_metadata)
+            try:
+                _check_output_tensor_shapes(
+                    graph_spec.output_spec,
+                    outputs_metadata,
+                    shape_attr="min_shape" if boundary_name == "min" else "max_shape",
+                )
+            except CorrectnessTensorShapeError as exc:
+                raise CorrectnessTensorShapeError(
+                    f"Output shapes for {name} with {boundary_name} input shapes do not match: {exc}"
+                ) from exc
 
 
 def check_inference_output_correctness(
@@ -186,8 +199,13 @@ def _check_output_correctness(output: Any, name: str = "output", depth: int = 0)
             raise CorrectnessValueError(f"Output tensor {name} contains NaN values")
 
 
-def _check_output_tensor_shapes(expected: SampleMetadata, actual: SampleMetadata):
-    """Check if the output tensor shapes are the same as the original output tensor shapes."""
+def _check_output_tensor_shapes(
+    expected: SampleMetadata,
+    actual: SampleMetadata,
+    *,
+    shape_attr: Literal["shape", "min_shape", "max_shape"] = "shape",
+):
+    """Compare output shapes, using exact recorded bounds when checking a boundary."""
     errors = []
     expected_tensors = dict(expected.tensor_data)
     actual_tensors = dict(actual.tensor_data)
@@ -198,9 +216,14 @@ def _check_output_tensor_shapes(expected: SampleMetadata, actual: SampleMetadata
         actual_tensor = actual_tensors.get(locator)
         if actual_tensor is None:
             errors.append(f"Expected output tensor {locator.display_path} was not returned")
-        elif not expected_tensor.matches(actual_tensor):
+            continue
+        expected_shape = getattr(expected_tensor, shape_attr)
+        shapes_match = (
+            expected_tensor.matches(actual_tensor) if shape_attr == "shape" else expected_shape == actual_tensor.shape
+        )
+        if not shapes_match:
             errors.append(
-                f"Expected tensor {locator.display_path} to have shape {expected_tensor.shape} but got {actual_tensor.shape}"
+                f"Expected tensor {locator.display_path} to have shape {expected_shape} but got {actual_tensor.shape}"
             )
 
     if errors:

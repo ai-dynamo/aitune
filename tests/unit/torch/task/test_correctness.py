@@ -338,6 +338,38 @@ def test_check_dynamic_shape_boundary_inference_reports_output_shape_failure():
         )
 
 
+@pytest.mark.parametrize("frozen_size,boundary", [(8, "max"), (16, "min")])
+def test_boundary_correctness_rejects_frozen_spatial_output(frozen_size, boundary):
+    # Model the UNet contract: each eager output has the same spatial shape as its input.
+    samples = [((torch.zeros(1, 4, size, size),), {}) for size in (8, 16)]
+    input_spec = _input_metadata(samples[0], batch_size=1)
+    output_spec = SampleMetadata.from_outputs(samples[0][0][0], batch_size=1)
+    input_spec.update_shapes_seen(_input_metadata(samples[1], batch_size=1))
+    output_spec.update_shapes_seen(SampleMetadata.from_outputs(samples[1][0][0], batch_size=1))
+    graph_spec = make_graph_spec(input_spec, output_spec)
+
+    def frozen_output(tensor):
+        return tensor.new_zeros(1, 4, frozen_size, frozen_size)
+
+    with pytest.raises(CorrectnessTensorShapeError, match=f"frozen-spatial with {boundary} input shapes"):
+        check_dynamic_shape_boundary_inference(samples[0], graph_spec, frozen_output, name="frozen-spatial")
+
+
+def test_boundary_correctness_validates_nested_dynamic_outputs():
+    samples = [((torch.zeros(1, size),), {}) for size in (8, 16)]
+    input_spec = _input_metadata(samples[0], batch_size=1)
+    input_spec.update_shapes_seen(_input_metadata(samples[1], batch_size=1))
+
+    def infer(tensor):
+        return {"result": (tensor + 1,)}
+
+    output_spec = SampleMetadata.from_outputs(infer(*samples[0][0]))
+    output_spec.update_shapes_seen(SampleMetadata.from_outputs(infer(*samples[1][0])))
+    graph_spec = make_graph_spec(input_spec, output_spec)
+
+    check_dynamic_shape_boundary_inference(samples[0], graph_spec, infer, name="nested-output")
+
+
 def test_check_dynamic_shape_boundary_inference_reports_missing_output_data():
     """Dynamic boundary inference should fail when the backend returns no output tensors."""
     args = (torch.randn(2, 8),)

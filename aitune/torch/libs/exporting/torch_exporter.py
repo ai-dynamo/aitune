@@ -54,8 +54,8 @@ class TorchExporter:
     so this does not roll back changes to module state. An explicit strict setting disables the retry.
 
     Args:
-        use_auto: Let Torch Export infer relationships for non-batch dynamic dimensions. If False,
-            use named bounded dimensions; inferred dimensions with matching bounds share a dimension.
+        use_auto: Use DYNAMIC hints to infer constraints while requiring varying axes to stay dynamic.
+            If False, use named bounded dimensions; inferred dimensions with matching bounds share a dimension.
         strict: Select strict or non-strict export. ``None`` tries strict export first and then falls back.
         fallback_to_dynamic_hints: Retry rejected explicit constraints with bounded ``Dim.DYNAMIC`` hints.
     """
