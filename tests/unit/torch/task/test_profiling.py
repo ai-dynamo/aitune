@@ -85,6 +85,30 @@ def test_is_throughput_saturated_next():
     assert is_throughput_saturated(profiling_result, 0.01, prev_profiling_result)
 
 
+def events_with_throughput(throughput: int) -> list[ProfilingResultEvent]:
+    # Each batch takes one second, so throughput in samples per second equals the batch size.
+    return [new_event(throughput, 1e9), new_event(throughput, 1e9)]
+
+
+@pytest.mark.parametrize(
+    "min_throughput_gain_ratio,new_throughput,saturated",
+    [
+        pytest.param(0.25, 124, True, id="24%_gain_short_of_25%_saturated"),
+        pytest.param(0.25, 125, False, id="25%_gain_meets_25%_not_saturated"),
+        pytest.param(0.25, 126, False, id="26%_gain_exceeds_25%_not_saturated"),
+        pytest.param(0.5, 150, False, id="50%_gain_meets_50%_not_saturated"),
+        pytest.param(1.0, 200, False, id="100%_gain_meets_100%_not_saturated"),
+    ],
+)
+def test_is_throughput_saturated_at_gain_boundary(
+    min_throughput_gain_ratio: float, new_throughput: int, saturated: bool
+):
+    prev_profiling_result = events_with_throughput(100)
+    profiling_result = events_with_throughput(new_throughput)
+
+    assert is_throughput_saturated(profiling_result, min_throughput_gain_ratio, prev_profiling_result) == saturated
+
+
 @pytest.mark.parametrize("min_throughput_gain_ratio", [-0.01, 1.01])
 def test_is_throughput_saturated_rejects_invalid_min_throughput_gain_ratio(min_throughput_gain_ratio: float):
     profiling_result = [

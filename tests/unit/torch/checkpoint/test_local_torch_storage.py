@@ -27,8 +27,7 @@ def do_test_save_load_torch_task(storage, checkpoint_path, compress_checkpoint=T
         assert (checkpoint_path.with_name(checkpoint_path.name + AIT_EXTENSION)).exists()
         internal_sha_sums = get_sha_sums_path(checkpoint_path, sha_type)
         assert internal_sha_sums.exists()
-        external_sha_sums = internal_sha_sums.parent.parent / internal_sha_sums.name
-        assert external_sha_sums.exists()
+        assert not (checkpoint_path.parent / internal_sha_sums.name).exists()
     else:
         assert checkpoint_path.exists()
 

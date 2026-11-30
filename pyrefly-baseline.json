@@ -260,21 +260,21 @@
       "severity": "error"
     },
     {
-      "column": 48,
+      "column": 17,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `active_optimization_profile`",
       "severity": "error"
     },
     {
-      "column": 20,
+      "column": 21,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `set_optimization_profile_async`",
       "severity": "error"
     },
     {
-      "column": 72,
+      "column": 73,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `cuda_stream`",
@@ -607,13 +607,6 @@
       "path": "aitune/torch/checkpoint/local_torch_storage.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `list[RelocateBackendArtifactsTask | ShaSumsLoadTask | TorchLoadTask | UnzipLoadTask | None]` is not assignable to parameter `load_tasks` with type `list[LoadTask]` in function `aitune.torch.checkpoint.storage.Storage.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 53,
-      "path": "aitune/torch/checkpoint/storage_tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `sha_type` with type `Literal['256', '512']` in function `get_sha_sums_path`",
       "severity": "error"
     },
     {
