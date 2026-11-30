@@ -15,7 +15,7 @@ from aitune.records import (
     DeploymentArtifact,
     DType,
 )
-from aitune.torch.backend import ArtifactPath, DynamicTensorRTProfiles
+from aitune.torch.backend import ArtifactPath, DynamicTensorRTProfiles, TensorRTBucketStrategy
 from aitune.torch.backend.tensorrt.cuda_graphs import CudaGraphProfile
 from aitune.torch.backend.tensorrt.onnx_autocast import ONNXAutoCastConfig
 from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackend, TensorRTBackendConfig, TensorRTProfileMode
@@ -1106,8 +1106,8 @@ def test_get_profiles_uses_backend_safe_compound_names():
 @pytest.mark.parametrize(
     ("strategy", "bounds"),
     [
-        ("linear", [(32, 106), (107, 181), (182, 256)]),
-        ("log", [(32, 64), (65, 128), (129, 256)]),
+        (TensorRTBucketStrategy.LINEAR, [(32, 106), (107, 181), (182, 256)]),
+        (TensorRTBucketStrategy.LOG, [(32, 64), (65, 128), (129, 256)]),
     ],
 )
 def test_dynamic_profiles_bucket_widest_non_batch_dimension(strategy, bounds):
@@ -1127,17 +1127,21 @@ def test_dynamic_profiles_bucket_widest_non_batch_dimension(strategy, bounds):
 
 
 def test_dynamic_profiles_log_rejects_zero_minimum():
-    backend = TensorRTBackend(TensorRTBackendConfig(profiles=DynamicTensorRTProfiles("log", num_buckets=3)))
+    backend = TensorRTBackend(
+        TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(TensorRTBucketStrategy.LOG, num_buckets=3))
+    )
     graph_spec = make_graph_spec(_single_input, ((torch.empty(1, 0),), {}), batch_size=1)
     update_input_spec(graph_spec, ((torch.empty(1, 32),), {}), batch_size=1)
 
-    with pytest.raises(AITuneUserInputError, match='Use strategy="linear"'):
+    with pytest.raises(AITuneUserInputError, match=r"Use TensorRTBucketStrategy\.LINEAR"):
         backend.get_profiles(graph_spec, samples=[])
 
 
 @pytest.mark.parametrize("max_batch_size", [1, 8])
 def test_dynamic_profiles_use_single_profile_without_non_batch_variation(max_batch_size):
-    backend = TensorRTBackend(TensorRTBackendConfig(profiles=DynamicTensorRTProfiles("linear", num_buckets=4)))
+    backend = TensorRTBackend(
+        TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(TensorRTBucketStrategy.LINEAR, num_buckets=4))
+    )
     graph_spec = make_graph_spec(_single_input, ((torch.empty(1, 32),), {}), batch_size=1)
     update_input_spec(graph_spec, ((torch.empty(max_batch_size, 32),), {}), batch_size=max_batch_size)
 
@@ -1149,7 +1153,9 @@ def test_dynamic_profiles_use_single_profile_without_non_batch_variation(max_bat
 
 
 def test_dynamic_profiles_reject_explicit_module_shapes():
-    backend = TensorRTBackend(TensorRTBackendConfig(profiles=DynamicTensorRTProfiles("log", num_buckets=3)))
+    backend = TensorRTBackend(
+        TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(TensorRTBucketStrategy.LOG, num_buckets=3))
+    )
     graph_spec = make_graph_spec(_single_input, ((torch.empty(1, 32),), {}), batch_size=1)
     graph_spec.dynamic_shapes = {"x": (BatchDim("batch", min=1, opt=2, max=8), 32)}
 
@@ -1158,7 +1164,7 @@ def test_dynamic_profiles_reject_explicit_module_shapes():
 
 
 def test_dynamic_profiles_config_round_trip():
-    config = TensorRTBackendConfig(profiles=DynamicTensorRTProfiles("log", num_buckets=3))
+    config = TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(TensorRTBucketStrategy.LOG, num_buckets=3))
     serialized = json.loads(json.dumps(config.to_dict()))
 
     assert serialized["profiles"] == {"strategy": "log", "num_buckets": 3}

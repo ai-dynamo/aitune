@@ -131,16 +131,17 @@ class DynamicTensorRTProfiles:
     """Bucket the widest recorded non-batch dimension at build time.
 
     Attributes:
-        strategy: How to place bucket ends: "linear" or "log".
+        strategy: How to place bucket ends.
         num_buckets: Maximum number of profiles to generate.
     """
 
-    strategy: str
+    strategy: TensorRTBucketStrategy
     num_buckets: int
 
     def __post_init__(self) -> None:
         """Validate the bucket settings."""
-        TensorRTBucketStrategy(self.strategy)
+        if not isinstance(self.strategy, TensorRTBucketStrategy):
+            raise ValueError("strategy must be a TensorRTBucketStrategy")
         if isinstance(self.num_buckets, bool) or not isinstance(self.num_buckets, int) or self.num_buckets < 1:
             raise ValueError("num_buckets must be a positive integer")
 
