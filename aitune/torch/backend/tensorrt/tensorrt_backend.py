@@ -1265,7 +1265,12 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             return []
 
         axis, low, high = widest
-        bounds = compute_bucket_boundaries(low, high, settings.num_buckets, TensorRTBucketStrategy(settings.strategy))
+        strategy = TensorRTBucketStrategy(settings.strategy)
+        if strategy == TensorRTBucketStrategy.LOG and low == 0:
+            raise AITuneUserInputError(
+                'TensorRT log bucketing requires a recorded minimum of at least 1. Use strategy="linear" for zero.'
+            )
+        bounds = compute_bucket_boundaries(low, high, settings.num_buckets, strategy)
         profiles = []
         for start, end in bounds:
             profile = TensorRTProfile()

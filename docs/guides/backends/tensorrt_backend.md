@@ -447,8 +447,9 @@ This mode splits the widest recorded non-batch dimension into non-overlapping bu
 axis and recorded bounds share the buckets, such as token IDs and attention masks. Each bucket uses its
 end as both the optimal and maximum size. Batch dimensions and other axes retain their recorded bounds.
 
-Use `strategy="log"` for narrower buckets at smaller sizes. If no non-batch dimension varies, this mode
-uses the `SINGLE` profile. Do not combine it with explicit module `dynamic_shapes`.
+Use `strategy="log"` for narrower buckets at smaller sizes. If the bucketed axis has a recorded minimum of
+zero, use `strategy="linear"` instead. If no non-batch dimension varies, this mode uses the `SINGLE` profile.
+Do not combine it with explicit module `dynamic_shapes`.
 
 ### Custom Profiles
 
