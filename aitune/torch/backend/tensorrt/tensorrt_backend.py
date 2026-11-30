@@ -5,7 +5,7 @@
 import contextlib
 import json
 import logging
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
@@ -1255,13 +1255,13 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
     def _get_dynamic_profiles(self, graph_spec: GraphSpec, settings: DynamicTensorRTProfiles) -> list[TensorRTProfile]:
         """Bucket inputs that share the widest non-batch axis and its recorded bounds."""
         min_shapes, opt_shapes, max_shapes = self._get_shapes(graph_spec)
-        inputs_by_dimension: dict[tuple[int, int, int], set[str]] = {}
+        inputs_by_dimension: defaultdict[tuple[int, int, int], set[str]] = defaultdict(set)
         for locator, tensor_spec in graph_spec.input_spec.tensor_data:
             name = GraphSpec.tensor_name(locator, tensor_spec, "input")
             batch_axes = tensor_spec.get_batch_axis_multipliers()
             for axis, (low, high) in enumerate(zip(min_shapes[name], max_shapes[name], strict=True)):
                 if axis not in batch_axes and low < high:
-                    inputs_by_dimension.setdefault((axis, low, high), set()).add(name)
+                    inputs_by_dimension[axis, low, high].add(name)
 
         widest = max(inputs_by_dimension, key=lambda dimension: dimension[2] - dimension[1], default=None)
         if widest is None:
