@@ -435,6 +435,21 @@ global_config.max_num_samples_stored = 100  # Or float("inf")
 
 **Use case**: When you have distinct input shape categories that need separate optimization.
 
+#### DynamicTensorRTProfiles
+
+```python
+from aitune.torch.backend import DynamicTensorRTProfiles, TensorRTBackendConfig
+
+config = TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(strategy="linear", num_buckets=4))
+```
+
+This mode splits the widest recorded non-batch dimension into non-overlapping buckets. Inputs with the same
+axis and recorded bounds share the buckets, such as token IDs and attention masks. Each bucket uses its
+end as both the optimal and maximum size. Batch dimensions and other axes retain their recorded bounds.
+
+Use `strategy="log"` for narrower buckets at smaller sizes. If no non-batch dimension varies, this mode
+uses the `SINGLE` profile. Do not combine it with explicit module `dynamic_shapes`.
+
 ### Custom Profiles
 
 Define exact optimization profiles:

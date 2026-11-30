@@ -10,6 +10,7 @@ from aitune.torch.backend.onnx_runtime_backend import (
     ONNXRuntimeBackendConfig,
 )
 from aitune.torch.backend.tensorrt import (
+    DynamicTensorRTProfiles,
     ONNXAutoCastConfig,
     ONNXQuantizationConfig,
     TensorRTBackend,
@@ -37,6 +38,7 @@ __all__ = [
     "ArtifactPath",
     "Backend",
     "BuildMode",
+    "DynamicTensorRTProfiles",
     "ExecutionMode",
     "ModuleFormat",
     "TensorRTProfileMode",
