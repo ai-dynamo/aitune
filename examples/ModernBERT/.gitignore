@@ -1,0 +1,5 @@
+aitune-cache/
+checkpoints/
+*.ait
+*.ses
+*.txt

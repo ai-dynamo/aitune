@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Compare ONNX Runtime CUDA and saved TensorRT engines on FiQA and bucket edges."""
+"""Compare the official ONNX baseline and AITune checkpoints on FiQA and bucket edges."""
 
 import argparse
 import hashlib
@@ -20,7 +20,7 @@ from tabulate import tabulate
 from tune import BACKENDS, BATCH_SIZES, get_backend, gpu_batch, validate
 
 from aitune.torch import LocalTorchStorage, Module, load
-from aitune.torch.backend import DynamicTensorRTProfiles, TensorRTBackend, TensorRTProfile
+from aitune.torch.backend import DynamicTensorRTProfiles, ONNXRuntimeBackend, TensorRTBackend, TensorRTProfile
 from aitune.torch.backend.tensorrt.tensorrt_profile import compute_bucket_boundaries
 from aitune.torch.module import onnx_checkpoint_placeholder
 from aitune.torch.module_registry import MODULE_REGISTRY
@@ -94,7 +94,7 @@ def main() -> None:
         "ort_providers": reference.session.get_providers(),
         "model": TOKENIZER_REPO,
         "revision": TOKENIZER_REVISION,
-        "precision": "FP32; TF32 off; no quantization",
+        "precision": "FP32; no quantization; TF32 off except for the AITune ONNX Runtime CUDA default",
         "seed": args.seed,
         "measured_batches": args.batches,
         "edge_repeats": args.edge_repeats,
@@ -162,15 +162,21 @@ def _replay(
                 raise RuntimeError(f"{name}.ait did not load a tuned module")
             module = loaded
             run = module
-            backend = get_backend(module)
+            selected = get_backend(module)
+            expected = ONNXRuntimeBackend if BACKENDS[name] is None else TensorRTBackend
+            if not isinstance(selected, expected):
+                raise RuntimeError(f"{name}.ait did not load {expected.__name__}")
+            if isinstance(selected, TensorRTBackend):
+                backend = selected
         load_seconds = perf_counter() - start
         report = {}
         cases = [
             _benchmark(name, run, reference, requests, size, width, backend)
             for (size, width), requests in batches.items()
         ]
-        if backend is not None:
+        if module is not None:
             report["load_seconds"] = load_seconds
+        if backend is not None:
             _report_profiles(name, backend, cases, report)
         return cases, report
     finally:
@@ -182,7 +188,7 @@ def _replay(
 def _benchmark(name, run, reference, batches, size, width, backend: TensorRTBackend | None) -> dict:
     for batch in batches[:8]:
         run(**batch)
-    if backend is None:
+    if name == BASELINE:
         minimum, maximum, profiles = None, None, []
     else:
         minimum, maximum, profiles = validate(run, reference, batches if width is None else batches[:1], backend)
