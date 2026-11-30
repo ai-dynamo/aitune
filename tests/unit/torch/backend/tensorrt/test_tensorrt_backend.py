@@ -1126,6 +1126,15 @@ def test_dynamic_profiles_bucket_widest_non_batch_dimension(strategy, bounds):
             assert shape.opt == shape.max == (300, other_max, end)
 
 
+def test_dynamic_profiles_log_rejects_zero_minimum():
+    backend = TensorRTBackend(TensorRTBackendConfig(profiles=DynamicTensorRTProfiles("log", num_buckets=3)))
+    graph_spec = make_graph_spec(_single_input, ((torch.empty(1, 0),), {}), batch_size=1)
+    update_input_spec(graph_spec, ((torch.empty(1, 32),), {}), batch_size=1)
+
+    with pytest.raises(AITuneUserInputError, match='Use strategy="linear"'):
+        backend.get_profiles(graph_spec, samples=[])
+
+
 @pytest.mark.parametrize("max_batch_size", [1, 8])
 def test_dynamic_profiles_use_single_profile_without_non_batch_variation(max_batch_size):
     backend = TensorRTBackend(TensorRTBackendConfig(profiles=DynamicTensorRTProfiles("linear", num_buckets=4)))
