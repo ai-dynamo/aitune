@@ -93,11 +93,11 @@ def events_with_throughput(throughput: int) -> list[ProfilingResultEvent]:
 @pytest.mark.parametrize(
     "min_throughput_gain_ratio,new_throughput,saturated",
     [
-        pytest.param(0.25, 124, True, id="24%_gain_below_25%_required"),
-        pytest.param(0.25, 125, False, id="25%_gain_at_25%_required"),
-        pytest.param(0.25, 126, False, id="26%_gain_above_25%_required"),
-        pytest.param(0.5, 150, False, id="50%_gain_at_50%_required"),
-        pytest.param(1.0, 200, False, id="100%_gain_at_100%_required"),
+        pytest.param(0.25, 124, True, id="24%_gain_short_of_25%_saturated"),
+        pytest.param(0.25, 125, False, id="25%_gain_meets_25%_not_saturated"),
+        pytest.param(0.25, 126, False, id="26%_gain_exceeds_25%_not_saturated"),
+        pytest.param(0.5, 150, False, id="50%_gain_meets_50%_not_saturated"),
+        pytest.param(1.0, 200, False, id="100%_gain_meets_100%_not_saturated"),
     ],
 )
 def test_is_throughput_saturated_at_gain_boundary(
