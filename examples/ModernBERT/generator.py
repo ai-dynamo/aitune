@@ -52,6 +52,13 @@ class FiQABatchGenerator:
             raise ValueError("Batch size must be positive.")
         bins = self._random.choices(LENGTH_BINS, weights=COUNTS, k=batch_size)
         lengths = [self._random.choice(length_bin) for length_bin in bins]
+        return self._pad(lengths)
+
+    def fixed_batch(self, batch_size: int, length: int) -> dict[str, list[list[int]]]:
+        """Repeat the FiQA passage at one exact token length."""
+        return self._pad([length] * batch_size)
+
+    def _pad(self, lengths: list[int]) -> dict[str, list[list[int]]]:
         width = max(lengths)
         return {
             "input_ids": [self._token_ids[length] + [PAD_ID] * (width - length) for length in lengths],

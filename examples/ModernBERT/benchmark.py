@@ -1,37 +1,73 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Replay seeded FiQA batches through eager, Inductor, and saved TensorRT engines."""
+"""Compare ONNX Runtime CUDA and saved TensorRT engines on FiQA and bucket edges."""
 
 import argparse
 import hashlib
 import importlib.metadata
 import json
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 
+import numpy as np
+import onnxruntime as ort
 import torch
 from generator import COUNTS, DATA_PATH, EDGES, TOKENIZER_REPO, TOKENIZER_REVISION, FiQABatchGenerator
 from tabulate import tabulate
-from tune import BACKENDS, BATCH_SIZES, ModernBERT, configure_precision, get_backend, gpu_batch, validate
+from tune import BACKENDS, BATCH_SIZES, get_backend, gpu_batch, validate
 
 from aitune.torch import LocalTorchStorage, Module, load
-from aitune.torch.backend import TensorRTBackend, TensorRTProfile
+from aitune.torch.backend import DynamicTensorRTProfiles, TensorRTBackend, TensorRTProfile
+from aitune.torch.backend.tensorrt.tensorrt_profile import compute_bucket_boundaries
 from aitune.torch.module import onnx_checkpoint_placeholder
 from aitune.torch.module_registry import MODULE_REGISTRY
+
+BASELINE = "ort-cuda"
+Batch = dict[str, torch.Tensor]
+Workloads = dict[tuple[int, int | None], list[Batch]]
+
+
+class OnnxRunner:
+    def __init__(self, path: Path) -> None:
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 1
+        provider_options = {"use_tf32": "0", "device_id": torch.cuda.current_device()}
+        self.session = ort.InferenceSession(
+            str(path), sess_options=options, providers=[("CUDAExecutionProvider", provider_options)]
+        )
+        if self.session.get_providers()[0] != "CUDAExecutionProvider":
+            raise RuntimeError("ONNX Runtime CUDA Execution Provider did not load; refusing CPU baseline")
+        self.session.disable_fallback()
+        (output,) = self.session.get_outputs()
+        if output.name != "logits" or output.type != "tensor(float)" or output.shape[-1] != 50368:
+            raise ValueError("Expected the official FP32 ModernBERT MaskedLM ONNX export")
+
+    def __call__(self, **batch: torch.Tensor) -> torch.Tensor:
+        binding = self.session.io_binding()
+        device = torch.cuda.current_device()
+        for name, tensor in batch.items():
+            binding.bind_input(name, "cuda", device, np.int64, tuple(tensor.shape), tensor.data_ptr())
+        logits = torch.empty((*batch["input_ids"].shape, 50368), dtype=torch.float32, device="cuda")
+        binding.bind_output("logits", "cuda", device, np.float32, tuple(logits.shape), logits.data_ptr())
+        self.session.run_with_iobinding(binding)
+        return logits
 
 
 @torch.no_grad()
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoints", type=Path, required=True)
+    parser.add_argument("--onnx", type=Path, required=True, help="Official FP32 ModernBERT ONNX checkpoint.")
     parser.add_argument("--output", type=Path, required=True, help="Path for the benchmark results JSON.")
     parser.add_argument("--batches", type=int, default=128, help="Number of measured batches per batch size.")
+    parser.add_argument("--edge-repeats", type=int, default=64, help="Measurements per fixed shape.")
     parser.add_argument("--seed", type=int, default=701, help="Replay seed; must differ from tuning seed 0.")
     args = parser.parse_args()
-    if args.batches < 1 or args.seed == 0:
-        parser.error("--batches must be positive and --seed must differ from tuning seed 0")
+    if min(args.batches, args.edge_repeats) < 1:
+        parser.error("--batches and --edge-repeats must be positive")
     if args.output.exists():
         parser.error(f"refusing to overwrite {args.output}; choose a new --output")
     if not torch.cuda.is_available():
@@ -40,10 +76,11 @@ def main() -> None:
         if not (args.checkpoints / f"{name}.ait").is_file():
             parser.error(f"missing {name}.ait in {args.checkpoints}; run tune.py first")
 
-    configure_precision()
-    eager = ModernBERT().eval().to("cuda")
-    generator = FiQABatchGenerator(args.seed)
-    batches = {size: [gpu_batch(generator.batch(size)) for _ in range(args.batches)] for size in BATCH_SIZES}
+    start = perf_counter()
+    reference = OnnxRunner(args.onnx)
+    ort_load_seconds = perf_counter() - start
+    edges = _bucket_edges()
+    batches = _workloads(FiQABatchGenerator(args.seed), edges, args.batches, args.edge_repeats)
     storage = LocalTorchStorage(base_folder=args.checkpoints)
     report = {
         "created_at": datetime.now(UTC).isoformat(),
@@ -53,11 +90,15 @@ def main() -> None:
             name: importlib.metadata.version(name) for name in ("torch", "transformers", "tensorrt", "aitune")
         },
         "cuda": torch.version.cuda,
+        "onnxruntime": ort.__version__,
+        "ort_providers": reference.session.get_providers(),
         "model": TOKENIZER_REPO,
         "revision": TOKENIZER_REVISION,
         "precision": "FP32; TF32 off; no quantization",
         "seed": args.seed,
         "measured_batches": args.batches,
+        "edge_repeats": args.edge_repeats,
+        "bucket_edges": edges,
         "length_edges": EDGES,
         "length_counts": COUNTS,
         "corpus_sha256": hashlib.sha256(DATA_PATH.read_bytes()).hexdigest(),
@@ -65,31 +106,57 @@ def main() -> None:
         "cases": [],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    for name in ("eager", "inductor", *BACKENDS):
+    for name in (BASELINE, *BACKENDS):
         print(f"START {name}", flush=True)
-        cases, backend_report = _replay(name, eager, batches, storage)
+        cases, backend_report = _replay(name, reference, batches, storage)
         report["cases"].extend(cases)
         report["backends"][name] = backend_report
+    report["backends"][BASELINE]["load_seconds"] = ort_load_seconds
 
     cases = report["cases"]
-    rates = {(case["backend"], case["batch_size"]): case["samples_per_second"] for case in cases}
+    rates = {
+        (case["batch_size"], case["sequence_length"]): case["samples_per_second"]
+        for case in cases
+        if case["backend"] == BASELINE
+    }
     for case in cases:
-        for baseline in ("eager", "inductor"):
-            case[f"speedup_vs_{baseline}"] = case["samples_per_second"] / rates[baseline, case["batch_size"]]
+        case["speedup_vs_ort"] = case["samples_per_second"] / rates[case["batch_size"], case["sequence_length"]]
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    _print_table(cases)
+    for title, edge_case in (("Whole distribution", False), ("Bucket edges", True)):
+        print(title)
+        _print_table([case for case in cases if (case["sequence_length"] is not None) == edge_case])
     print(f"Results: {args.output}")
 
 
-def _replay(name: str, eager: ModernBERT, batches, storage: LocalTorchStorage) -> tuple[list[dict], dict]:
+def _workloads(generator: FiQABatchGenerator, edges: list[int], count: int, repeats: int) -> Workloads:
+    batches: Workloads = {
+        (size, None): [gpu_batch(generator.batch(size)) for _ in range(count)] for size in BATCH_SIZES
+    }
+    for size in BATCH_SIZES:
+        for edge in edges:
+            batches[size, edge] = [gpu_batch(generator.fixed_batch(size, edge))] * repeats
+    return batches
+
+
+def _bucket_edges() -> list[int]:
+    return sorted({
+        endpoint
+        for profile in BACKENDS.values()
+        if isinstance(profile, DynamicTensorRTProfiles)
+        for bucket in compute_bucket_boundaries(EDGES[0], EDGES[-1] - 1, profile.num_buckets, profile.strategy)
+        for endpoint in bucket
+    })
+
+
+def _replay(
+    name: str, reference: OnnxRunner, batches: Workloads, storage: LocalTorchStorage
+) -> tuple[list[dict], dict]:
     start = perf_counter()
     module = None
     backend = None
-    run = eager
+    run: Callable[..., torch.Tensor] = reference
     try:
-        if name == "inductor":
-            run = torch.compile(eager, backend="inductor", dynamic=True)
-        elif name in BACKENDS:
+        if name in BACKENDS:
             loaded = load(onnx_checkpoint_placeholder(), f"{name}.ait", storage=storage)
             if not isinstance(loaded, Module):
                 raise RuntimeError(f"{name}.ait did not load a tuned module")
@@ -97,11 +164,11 @@ def _replay(name: str, eager: ModernBERT, batches, storage: LocalTorchStorage) -
             run = module
             backend = get_backend(module)
         load_seconds = perf_counter() - start
-        _warmup(run, batches)
         report = {}
-        if name == "inductor":
-            report["compile_and_warmup_seconds"] = perf_counter() - start
-        cases = [_benchmark(name, run, eager, requests, size, backend) for size, requests in batches.items()]
+        cases = [
+            _benchmark(name, run, reference, requests, size, width, backend)
+            for (size, width), requests in batches.items()
+        ]
         if backend is not None:
             report["load_seconds"] = load_seconds
             _report_profiles(name, backend, cases, report)
@@ -112,15 +179,13 @@ def _replay(name: str, eager: ModernBERT, batches, storage: LocalTorchStorage) -
             MODULE_REGISTRY.unregister(module.name)
 
 
-def _warmup(run, batches) -> None:
-    for requests in batches.values():
-        for batch in requests:
-            run(**batch)
-    torch.cuda.synchronize()
-
-
-def _benchmark(name, run, eager, batches, size, backend: TensorRTBackend | None) -> dict:
-    minimum, maximum, profiles = validate(run, eager, batches, backend)
+def _benchmark(name, run, reference, batches, size, width, backend: TensorRTBackend | None) -> dict:
+    for batch in batches[:8]:
+        run(**batch)
+    if backend is None:
+        minimum, maximum, profiles = None, None, []
+    else:
+        minimum, maximum, profiles = validate(run, reference, batches if width is None else batches[:1], backend)
     latencies = []
     torch.cuda.synchronize()
     for batch in batches:
@@ -135,6 +200,7 @@ def _benchmark(name, run, eager, batches, size, backend: TensorRTBackend | None)
     return {
         "backend": name,
         "batch_size": size,
+        "sequence_length": width,
         "p50_ms": p50,
         "p90_ms": p90,
         "p99_ms": p99,
@@ -155,7 +221,11 @@ def _report_profiles(name: str, backend: TensorRTBackend, cases: list[dict], rep
         counts = Counter(case["profile_indices"])
         seen.update(counts)
         case["profile_counts"] = [counts[index] for index in range(len(profiles))]
-        print(f"{name}, batch={case['batch_size']}: profile counts {case['profile_counts']}")
+        if case["sequence_length"] is None:
+            print(f"{name}, batch={case['batch_size']}: profile counts {case['profile_counts']}")
+            case["profile_usage"] = case["profile_counts"]
+        else:
+            case["profile_usage"] = case["profile_indices"][0]
     unused = sorted(set(range(len(profiles))) - seen)
     report["unused_profiles"] = unused
     if unused:
@@ -166,23 +236,24 @@ def _print_table(cases: list[dict]) -> None:
     keys = (
         "backend",
         "batch_size",
+        "sequence_length",
         "p50_ms",
         "p90_ms",
         "p99_ms",
         "samples_per_second",
         "tokens_per_second",
-        "speedup_vs_eager",
-        "speedup_vs_inductor",
+        "speedup_vs_ort",
         "min_valid_token_cosine",
         "max_abs_error",
+        "profile_usage",
     )
     print(
         tabulate(
-            [[case[key] for key in keys] for case in cases],
-            headers="backend|batch|p50 ms|p90 ms|p99 ms|seq/s|valid tok/s|vs eager|vs inductor|min cosine|max abs error".split(
+            [[case.get(key) for key in keys] for case in cases],
+            headers="backend|batch|length|p50 ms|p90 ms|p99 ms|seq/s|valid tok/s|vs ORT|min cosine|max abs error|profiles".split(
                 "|"
             ),
-            floatfmt=("", "d", ".3f", ".3f", ".3f", ".1f", ".1f", ".2f", ".2f", ".6f", ".3g"),
+            floatfmt=("", "d", "d", ".3f", ".3f", ".3f", ".1f", ".1f", ".2f", ".6f", ".3g", ""),
         )
     )
 
