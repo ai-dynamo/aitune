@@ -26,6 +26,7 @@ Find your model in the [recipe catalog](examples/README.md), or follow the
   backends and tuning strategies.
 - **Evaluate options per module.** Use default candidates that account for execution needs, or configure candidates
   explicitly. Different modules in a pipeline can use different backends.
+- **Bucket dynamic shapes.** Tune TensorRT profiles for different ranges of an input dimension.
 - **Select using measurements.** Check numerical outputs and measure performance on representative inputs. Choose
   strategies for throughput, latency, or a latency budget to guide selection.
 - **Prepare for deployment.** Reuse tuned modules in Python, generate Triton model repositories, or serve through
