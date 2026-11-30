@@ -60,7 +60,7 @@ class TorchCheckpoint(Checkpoint):
             path: The path where the module state should be saved.
         """
         if isinstance(module_or_pipeline, TorchModule):
-            state_dict = module_or_pipeline.state_dict()
+            state_dict = TorchCheckpoint.state_dict_from_module(module_or_pipeline)
             module_states = {"": state_dict}
         else:
             state_dict = TorchCheckpoint.state_dict_from_pipeline(module_or_pipeline)
@@ -124,6 +124,23 @@ class TorchCheckpoint(Checkpoint):
         return loaded
 
     @staticmethod
+    def _walk_modules(
+        module: torch.nn.Module | WrapperModule, root_path: str = ""
+    ) -> dict[str, torch.nn.Module | WrapperModule]:
+        modules: dict[str, torch.nn.Module | WrapperModule] = {}
+
+        def add_module(path: str, child: torch.nn.Module | WrapperModule) -> None:
+            modules[path] = child
+            if isinstance(child, WrapperModule):
+                return
+            for child_name, nested in child._modules.items():
+                if nested is not None:
+                    add_module(f"{path}.{child_name}" if path else child_name, nested)
+
+        add_module(root_path, module)
+        return modules
+
+    @staticmethod
     def get_pipeline_modules(pipeline: Any) -> dict[str, torch.nn.Module | WrapperModule]:
         """Get the modules from the pipeline.
 
@@ -135,20 +152,29 @@ class TorchCheckpoint(Checkpoint):
                 WrapperModule instances.
         """
         modules: dict[str, torch.nn.Module | WrapperModule] = {}
-
-        def add_module(path: str, module: torch.nn.Module | WrapperModule) -> None:
-            modules[path] = module
-            if isinstance(module, WrapperModule):
-                return
-            for child_name, child in module._modules.items():
-                if child is not None:
-                    add_module(f"{path}.{child_name}", child)
-
         for name, attr in vars(pipeline).items():
             if isinstance(attr, (torch.nn.Module, WrapperModule)):
-                add_module(name, attr)
+                modules.update(TorchCheckpoint._walk_modules(attr, name))
 
         return modules
+
+    @staticmethod
+    def state_dict_from_module(module: TorchModule | WrapperModule) -> dict[str, Any]:
+        """`module.state_dict()` plus non-persistent buffers outside tuned wrappers, so a module built on meta can be fully loaded."""
+        if isinstance(module, WrapperModule) and module.state == ModuleState.PASSTHROUGH:
+            return state_dict_with_buffers(module.__wrapped__)
+
+        state_dict: dict[str, Any] = module.state_dict()
+        for path, child in TorchCheckpoint._walk_modules(module).items():
+            prefix = f"{path}." if path else ""
+            if isinstance(child, WrapperModule):
+                if child.state == ModuleState.PASSTHROUGH:
+                    for nested_path, nested in child.__wrapped__.named_modules():
+                        nested_prefix = f"{prefix}{nested_path}." if nested_path else prefix
+                        state_dict.update(non_persistent_buffers(nested, nested_prefix))
+                continue
+            state_dict.update(non_persistent_buffers(child, prefix))
+        return state_dict
 
     @staticmethod
     def state_dict_from_pipeline(pipeline: Any) -> dict[str, Any]:
@@ -166,10 +192,7 @@ class TorchCheckpoint(Checkpoint):
 
         for name, module in pipeline_modules.items():
             if isinstance(module, WrapperModule) and id(module) not in saved_module_ids:
-                if module.state == ModuleState.PASSTHROUGH:
-                    state_dict[name] = state_dict_with_buffers(module.__wrapped__)
-                else:
-                    state_dict[name] = module.state_dict()
+                state_dict[name] = TorchCheckpoint.state_dict_from_module(module)
                 saved_module_ids.add(id(module))
         if not state_dict:
             raise ValueError("No tuned modules found in the pipeline")
