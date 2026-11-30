@@ -40,6 +40,8 @@ def _get_meta_pipeline(model_name: str) -> FluxPipeline:
                 FluxTransformer2DModel.load_config(model_name, subfolder="transformer")
             ),
         )
+    for component in (pipeline.vae, pipeline.text_encoder, pipeline.text_encoder_2, pipeline.transformer):
+        component.eval()
     return pipeline.to(dtype=torch.bfloat16)
 
 
