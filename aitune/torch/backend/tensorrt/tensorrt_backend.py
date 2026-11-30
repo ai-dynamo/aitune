@@ -1191,7 +1191,8 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         if graph_spec.dynamic_shapes:
             if isinstance(profile_config, (list, DynamicTensorRTProfiles)):
                 raise AITuneUserInputError(
-                    "TensorRT profiles cannot be provided together with module dynamic shape definitions."
+                    "TensorRT profiles cannot be provided together with module dynamic shape definitions. "
+                    "Remove the module's dynamic_shapes or use the default TensorRTProfileMode.SINGLE."
                 )
             return self._get_profiles_from_shapes(graph_spec)
 
