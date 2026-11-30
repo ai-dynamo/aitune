@@ -4,8 +4,9 @@
 
 Torch has no ONNX translation for RMSNorm below opset 23. The legacy tracer rejects ``aten::rms_norm``,
 and Dynamo export on CUDA keeps ``aten._fused_rms_norm``, which has no ONNX translation in Torch 2.14.
-Both translations follow Torch's decomposition: they compute in float32, or in float64 for float64 inputs,
-and cast the result back to the input type.
+Both translations normalize in float32, or in float64 for float64 inputs, and cast the result back to the
+input type before they multiply by the weight, as ONNX ``RMSNormalization`` does. ONNX Runtime fuses this
+operator pattern into one kernel.
 """
 
 import contextlib
@@ -34,18 +35,24 @@ def _epsilon(eps: float | None, is_double: bool) -> float:
 @symbolic_helper.parse_args("v", "is", "v", "f")
 def _rms_norm_symbolic(g, input, normalized_shape: list[int], weight, eps: float | None):  # noqa: A002
     """Build RMSNorm for the legacy ONNX tracer."""
-    is_double = input.type().scalarType() == "Double"
-    computation_type = ir.DataType.DOUBLE if is_double else ir.DataType.FLOAT
-    x = g.op("Cast", input, to_i=computation_type)
+    input_type = input.type().scalarType()
+    is_double = input_type == "Double"
+    torch_computation_type = torch.float64 if is_double else torch.float32
+    # The legacy tracer keeps casts to the same type, and they stop ONNX Runtime from fusing the pattern.
+    needs_cast = input_type not in {"Float", "Double"}
+    x = g.op("Cast", input, to_i=ir.DataType.FLOAT) if needs_cast else input
     axes = g.op("Constant", value_t=torch.tensor(range(-len(normalized_shape), 0)))
-    mean_square = g.op("ReduceMean", g.op("Mul", x, x), axes, keepdims_i=1)
-    epsilon = g.op(
-        "Constant", value_t=torch.tensor(_epsilon(eps, is_double), dtype=torch.float64 if is_double else torch.float32)
-    )
-    result = g.op("Mul", x, g.op("Reciprocal", g.op("Sqrt", g.op("Add", mean_square, epsilon))))
-    if not weight.node().mustBeNone():
-        result = g.op("Mul", result, g.op("Cast", weight, to_i=computation_type))
-    return g.op("CastLike", result, input)
+    exponent = g.op("Constant", value_t=torch.tensor(2.0, dtype=torch_computation_type))
+    mean_square = g.op("ReduceMean", g.op("Pow", x, exponent), axes, keepdims_i=1)
+    epsilon = g.op("Constant", value_t=torch.tensor(_epsilon(eps, is_double), dtype=torch_computation_type))
+    result = g.op("Div", x, g.op("Sqrt", g.op("Add", mean_square, epsilon)))
+    if needs_cast:
+        result = g.op("CastLike", result, input)
+    if weight.node().mustBeNone():
+        return result
+    if weight.type().scalarType() != input_type:
+        weight = g.op("CastLike", weight, input)
+    return g.op("Mul", result, weight)
 
 
 @contextlib.contextmanager
@@ -64,13 +71,16 @@ def _fused_rms_norm(input, normalized_shape: Sequence[int], weight=None, eps: fl
     computation_type = ir.DataType.DOUBLE if is_double else ir.DataType.FLOAT
     x = op.Cast(input, to=computation_type)
     axes = op.Constant(value_ints=list(range(-len(normalized_shape), 0)))
-    mean_square = op.ReduceMean(op.Mul(x, x), axes, keepdims=1)
+    exponent = op.Constant(value=ir.tensor(2.0, dtype=computation_type))
+    mean_square = op.ReduceMean(op.Pow(x, exponent), axes, keepdims=1)
     epsilon = op.Constant(value=ir.tensor(_epsilon(eps, is_double), dtype=computation_type))
-    inverse_rms = op.Reciprocal(op.Sqrt(op.Add(mean_square, epsilon)))
-    result = op.Mul(x, inverse_rms)
+    rms = op.Sqrt(op.Add(mean_square, epsilon))
+    result = op.CastLike(op.Div(x, rms), input)
     if weight is not None:
-        result = op.Mul(result, op.Cast(weight, to=computation_type))
-    return op.CastLike(result, input), inverse_rms
+        if weight.dtype != input.dtype:
+            weight = op.CastLike(weight, input)
+        result = op.Mul(result, weight)
+    return result, op.Reciprocal(rms)
 
 
 def rms_norm_translations() -> dict[Callable, Callable]:

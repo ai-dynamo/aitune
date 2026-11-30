@@ -33,6 +33,22 @@ class FusedRMSNorm(torch.nn.Module):
         return torch.ops.aten._fused_rms_norm(x, [16], self.weight, 1e-6)[0]
 
 
+def _export_paths() -> list:
+    """Return new models for each export path, because tests convert the models in place."""
+    return [
+        pytest.param(RMSNorm([16], elementwise_affine=True, eps=1e-6), False, id="trace"),
+        pytest.param(RMSNorm([16], elementwise_affine=True, eps=1e-6), True, id="dynamo"),
+        pytest.param(
+            FusedRMSNorm(),
+            True,
+            id="dynamo-fused",
+            marks=pytest.mark.skipif(
+                not hasattr(torch.ops.aten, "_fused_rms_norm"), reason="Requires aten._fused_rms_norm"
+            ),
+        ),
+    ]
+
+
 def _export_and_run(tmp_path, model: torch.nn.Module, x: torch.Tensor, use_dynamo: bool) -> torch.Tensor:
     sample = ((x,), {})
     graph_spec = make_graph_spec(model.forward, sample, model(x))
@@ -59,21 +75,7 @@ def test_export_matches_torch_rms_norm(tmp_path, use_dynamo, dtype, normalized_s
     torch.testing.assert_close(actual, model(x))
 
 
-@pytest.mark.parametrize(
-    ("model", "use_dynamo"),
-    [
-        (RMSNorm([16], elementwise_affine=True, eps=1e-6), False),
-        (RMSNorm([16], elementwise_affine=True, eps=1e-6), True),
-        pytest.param(
-            FusedRMSNorm(),
-            True,
-            marks=pytest.mark.skipif(
-                not hasattr(torch.ops.aten, "_fused_rms_norm"), reason="Requires aten._fused_rms_norm"
-            ),
-        ),
-    ],
-    ids=["trace", "dynamo", "dynamo-fused"],
-)
+@pytest.mark.parametrize(("model", "use_dynamo"), _export_paths())
 def test_export_keeps_bfloat16_output(tmp_path, model, use_dynamo):
     """ONNX Runtime cannot take BF16 inputs from NumPy, so check only the exported output type."""
     model = model.to(torch.bfloat16).eval()
@@ -85,6 +87,24 @@ def test_export_keeps_bfloat16_output(tmp_path, model, use_dynamo):
 
     (output,) = onnx.load(output_path).graph.output
     assert output.type.tensor_type.elem_type == onnx.TensorProto.BFLOAT16
+
+
+@pytest.mark.parametrize(("model", "use_dynamo"), _export_paths())
+def test_onnx_runtime_fuses_exported_rms_norm(tmp_path, model, use_dynamo):
+    """Use FP32, because ONNX Runtime on CPU runs FP16 multiplication through casts and does not fuse it."""
+    model = model.eval()
+    x = torch.randn(2, 4, 16)
+    sample = ((x,), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(x))
+    output_path = ONNXExporter(tmp_path / "model.onnx", use_dynamo=use_dynamo).export(model, sample, graph_spec)
+    options = ort.SessionOptions()
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
+    options.optimized_model_filepath = (tmp_path / "optimized.onnx").as_posix()
+
+    ort.InferenceSession(output_path.as_posix(), options, providers=["CPUExecutionProvider"])
+
+    optimized = onnx.load(options.optimized_model_filepath)
+    assert [node.op_type for node in optimized.graph.node] == ["SimplifiedLayerNormalization"]
 
 
 @pytest.mark.skipif(not hasattr(torch.ops.aten, "_fused_rms_norm"), reason="Requires aten._fused_rms_norm")
