@@ -85,28 +85,28 @@ def test_is_throughput_saturated_next():
     assert is_throughput_saturated(profiling_result, 0.01, prev_profiling_result)
 
 
+def events_with_throughput(throughput: int) -> list[ProfilingResultEvent]:
+    # Each batch takes one second, so throughput in samples per second equals the batch size.
+    return [new_event(throughput, 1e9), new_event(throughput, 1e9)]
+
+
 @pytest.mark.parametrize(
-    "min_throughput_gain_ratio,new_batch_size,new_execution_time,expected",
+    "min_throughput_gain_ratio,new_throughput,saturated",
     [
-        pytest.param(0.25, 5, 1.01e9, True, id="below_gain"),
-        pytest.param(0.25, 5, 1e9, False, id="at_gain"),
-        pytest.param(0.25, 5, 0.99e9, False, id="above_gain"),
-        pytest.param(0.5, 6, 1e9, False, id="at_half_gain"),
-        pytest.param(1.0, 8, 1e9, False, id="at_full_gain"),
+        pytest.param(0.25, 124, True, id="24%_gain_below_25%_required"),
+        pytest.param(0.25, 125, False, id="25%_gain_at_25%_required"),
+        pytest.param(0.25, 126, False, id="26%_gain_above_25%_required"),
+        pytest.param(0.5, 150, False, id="50%_gain_at_50%_required"),
+        pytest.param(1.0, 200, False, id="100%_gain_at_100%_required"),
     ],
 )
 def test_is_throughput_saturated_at_gain_boundary(
-    min_throughput_gain_ratio: float, new_batch_size: int, new_execution_time: float, expected: bool
+    min_throughput_gain_ratio: float, new_throughput: int, saturated: bool
 ):
-    prev_profiling_result = [
-        new_event(4, 1e9),
-        new_event(4, 1e9),
-    ]
-    profiling_result = [
-        new_event(new_batch_size, new_execution_time),
-        new_event(new_batch_size, new_execution_time),
-    ]
-    assert is_throughput_saturated(profiling_result, min_throughput_gain_ratio, prev_profiling_result) == expected
+    prev_profiling_result = events_with_throughput(100)
+    profiling_result = events_with_throughput(new_throughput)
+
+    assert is_throughput_saturated(profiling_result, min_throughput_gain_ratio, prev_profiling_result) == saturated
 
 
 @pytest.mark.parametrize("min_throughput_gain_ratio", [-0.01, 1.01])
