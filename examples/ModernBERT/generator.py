@@ -12,19 +12,11 @@ from tokenizers import Tokenizer
 DATA_PATH = Path(__file__).parent / "data" / "fiqa_32_256.jsonl"
 TOKENIZER_REPO = "answerdotai/ModernBERT-base"
 TOKENIZER_REVISION = "8949b909ec900327062f0ebf497f51aef5e6f0c8"
-TOKEN_LENGTHS = range(32, 257)
+EDGES = (32, 61, 85, 110, 134, 159, 183, 208, 232, 257)
+COUNTS = (100_000, 880_000, 600_000, 385_000, 205_000, 125_000, 80_000, 55_000, 135_000)
+TOKEN_LENGTHS = range(EDGES[0], EDGES[-1])
+LENGTH_BINS = tuple(range(low, high) for low, high in zip(EDGES[:-1], EDGES[1:], strict=True))
 PAD_ID = 50283
-LENGTH_WEIGHTS = {
-    range(32, 61): 100_000,
-    range(61, 85): 880_000,
-    range(85, 110): 600_000,
-    range(110, 134): 385_000,
-    range(134, 159): 205_000,
-    range(159, 183): 125_000,
-    range(183, 208): 80_000,
-    range(208, 232): 55_000,
-    range(232, 257): 135_000,
-}
 
 
 def load_tokenizer() -> Tokenizer:
@@ -58,7 +50,7 @@ class FiQABatchGenerator:
         """Return input IDs and attention masks padded to the longest passage in the batch."""
         if batch_size <= 0:
             raise ValueError("Batch size must be positive.")
-        bins = self._random.choices(list(LENGTH_WEIGHTS), weights=list(LENGTH_WEIGHTS.values()), k=batch_size)
+        bins = self._random.choices(LENGTH_BINS, weights=COUNTS, k=batch_size)
         lengths = [self._random.choice(length_bin) for length_bin in bins]
         width = max(lengths)
         return {
