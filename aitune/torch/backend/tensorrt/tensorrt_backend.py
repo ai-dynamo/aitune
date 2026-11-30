@@ -33,7 +33,12 @@ from aitune.torch.backend.tensorrt.cuda_graphs import CudaGraphCachePolicy, Tens
 from aitune.torch.backend.tensorrt.onnx_autocast import ONNXAutoCast, ONNXAutoCastConfig
 from aitune.torch.backend.tensorrt.onnx_quantization import ONNXQuantizationConfig, ONNXQuantizer
 from aitune.torch.backend.tensorrt.tensorrt_builder import TensorRTBuilder
-from aitune.torch.backend.tensorrt.tensorrt_profile import TensorRTProfile
+from aitune.torch.backend.tensorrt.tensorrt_profile import (
+    DynamicTensorRTProfiles,
+    TensorRTBucketStrategy,
+    TensorRTProfile,
+    compute_bucket_boundaries,
+)
 from aitune.torch.backend.tensorrt.tensorrt_runtime import TensorRTRuntime
 from aitune.torch.backend.tensorrt.torch_output_allocator import TorchOutputAllocator
 from aitune.torch.backend.tensorrt.torch_quantization import TorchQuantizationConfig, TorchQuantizer
@@ -97,6 +102,7 @@ class TensorRTBackendConfig(BackendConfig):
         profiles: How TensorRT optimization profiles are generated.
             - SINGLE: auto-generate a single profile from the graph spec (default).
             - SAMPLES_USED: use exact sample profiles and a wide fallback for unrecorded shapes.
+            - DynamicTensorRTProfiles: bucket the widest recorded non-batch dimension.
             - list[TensorRTProfile]: use user-provided profiles directly.
         device: The device to use for the TensorRT engine.
         quantization_config: The quantization configuration for the TensorRT engine.
@@ -112,7 +118,7 @@ class TensorRTBackendConfig(BackendConfig):
     optimization_level: int | None = None
     compatibility_level: int | None = None
     timing_cache: Path | None = None
-    profiles: TensorRTProfileMode | list[TensorRTProfile] = TensorRTProfileMode.SINGLE
+    profiles: TensorRTProfileMode | DynamicTensorRTProfiles | list[TensorRTProfile] = TensorRTProfileMode.SINGLE
     device: str = "cuda"
     quantization_config: ONNXAutoCastConfig | ONNXQuantizationConfig | TorchQuantizationConfig | None = None
     enable_tf32: bool = True
@@ -135,8 +141,7 @@ class TensorRTBackendConfig(BackendConfig):
     def from_dict(cls, data: dict) -> "TensorRTBackendConfig":
         """Initialise config from a plain dict (e.g. parsed from YAML).
 
-        ``profiles`` may be passed as a string (``TensorRTProfileMode`` value) or a
-        list of profile dicts and will be reconstructed automatically.
+        ``profiles`` accepts a mode string, a dynamic profile settings dict, or a list of profile dicts.
         ``quantization_config`` may be passed as a dict with a ``_type`` key
         (produced by ``to_dict()``) and will be reconstructed automatically.
         """
@@ -148,10 +153,14 @@ class TensorRTBackendConfig(BackendConfig):
         return cls(**data)
 
     @classmethod
-    def profiles_from_dict(cls, data: str | list[dict]) -> TensorRTProfileMode | list[TensorRTProfile]:
-        """Convert dict to list of TensorRTProfile."""
+    def profiles_from_dict(
+        cls, data: str | dict | list[dict]
+    ) -> TensorRTProfileMode | DynamicTensorRTProfiles | list[TensorRTProfile]:
+        """Reconstruct the configured TensorRT profile mode."""
         if isinstance(data, list):
             return [TensorRTProfile.from_dict(profile) for profile in data]
+        if isinstance(data, dict):
+            return DynamicTensorRTProfiles(**data)
         return TensorRTProfileMode(data)
 
     @classmethod
@@ -180,7 +189,7 @@ class TensorRTBackendConfig(BackendConfig):
             state_dict["profiles"] = [
                 TensorRTProfile.profile_to_dict(profile.profile) for profile in state_dict["profiles"]
             ]
-        else:
+        elif isinstance(self.profiles, TensorRTProfileMode):
             state_dict["profiles"] = self.profiles.value
         if self.quantization_config is not None:
             state_dict["quantization_config"] = {
@@ -1164,11 +1173,12 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         """Create profiles from samples or from graph_spec.
 
         If self._config.profiles is a list, return the user provided profiles.
+        DynamicTensorRTProfiles buckets the widest non-batch dimension and uses a single profile if none varies.
         If self._config.profiles is TensorRTProfileMode.SINGLE, create a single profile from the graph spec.
         If self._config.profiles is TensorRTProfileMode.SAMPLES_USED, create exact profiles from samples and a wide fallback
         for the graph's shape range, including the discovered maximum batch size.
         Explicit module shape definitions always produce a single authoritative profile and cannot be combined with
-        user-provided TensorRT profiles.
+        user-provided or bucketed TensorRT profiles.
 
         Args:
             graph_spec: Input graph spec
@@ -1177,18 +1187,23 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         Returns:
             List of The Polygraphy Profile objects
         """
+        profile_config = self._config.profiles
         if graph_spec.dynamic_shapes:
-            if isinstance(self._config.profiles, list):
+            if isinstance(profile_config, (list, DynamicTensorRTProfiles)):
                 raise AITuneUserInputError(
                     "TensorRT profiles cannot be provided together with module dynamic shape definitions."
                 )
             return self._get_profiles_from_shapes(graph_spec)
 
         # if user provided profiles, return them
-        if isinstance(self._config.profiles, list):
-            return self._get_user_profiles(graph_spec, self._config.profiles)
+        if isinstance(profile_config, list):
+            return self._get_user_profiles(graph_spec, profile_config)
 
-        if self._config.profiles == TensorRTProfileMode.SINGLE:
+        if isinstance(profile_config, DynamicTensorRTProfiles):
+            bucketed_profiles = self._get_dynamic_profiles(graph_spec, profile_config)
+            return [profile.profile for profile in bucketed_profiles] or self._get_profiles_from_shapes(graph_spec)
+
+        if profile_config == TensorRTProfileMode.SINGLE:
             # this will create a single profile from the graph spec
             return self._get_profiles_from_shapes(graph_spec)
 
@@ -1235,6 +1250,36 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             for name, (minimum, optimal, maximum) in user_config.profile.items():
                 resolved.add(bindings[name], minimum, optimal, maximum)
             profiles.append(resolved)
+        return profiles
+
+    def _get_dynamic_profiles(self, graph_spec: GraphSpec, settings: DynamicTensorRTProfiles) -> list[TensorRTProfile]:
+        """Bucket inputs that share the widest non-batch axis and its recorded bounds."""
+        min_shapes, opt_shapes, max_shapes = self._get_shapes(graph_spec)
+        inputs_by_dimension: dict[tuple[int, int, int], set[str]] = {}
+        for locator, tensor_spec in graph_spec.input_spec.tensor_data:
+            name = GraphSpec.tensor_name(locator, tensor_spec, "input")
+            batch_axes = tensor_spec.get_batch_axis_multipliers()
+            for axis, (low, high) in enumerate(zip(min_shapes[name], max_shapes[name], strict=True)):
+                if axis not in batch_axes and low < high:
+                    inputs_by_dimension.setdefault((axis, low, high), set()).add(name)
+
+        widest = max(inputs_by_dimension, key=lambda dimension: dimension[2] - dimension[1], default=None)
+        if widest is None:
+            return []
+
+        axis, low, high = widest
+        bounds = compute_bucket_boundaries(low, high, settings.num_buckets, TensorRTBucketStrategy(settings.strategy))
+        profiles = []
+        for start, end in bounds:
+            profile = TensorRTProfile()
+            for name, minimum in min_shapes.items():
+                optimum, maximum = opt_shapes[name], max_shapes[name]
+                if name in inputs_by_dimension[widest]:
+                    minimum = minimum[:axis] + (start,) + minimum[axis + 1 :]
+                    optimum = optimum[:axis] + (end,) + optimum[axis + 1 :]
+                    maximum = maximum[:axis] + (end,) + maximum[axis + 1 :]
+                profile.profile.add(name, minimum, optimum, maximum)
+            profiles.append(profile)
         return profiles
 
     def _get_profiles_from_shapes(self, graph_spec: GraphSpec) -> list[Profile]:

@@ -4,6 +4,7 @@
 
 import logging
 import math
+from dataclasses import dataclass
 from enum import Enum
 
 from polygraphy.backend.trt import Profile
@@ -123,6 +124,25 @@ class TensorRTBucketStrategy(Enum):
 
     LINEAR = "linear"
     LOG = "log"
+
+
+@dataclass(frozen=True)
+class DynamicTensorRTProfiles:
+    """Bucket the widest recorded non-batch dimension at build time.
+
+    Attributes:
+        strategy: How to place bucket ends: "linear" or "log".
+        num_buckets: Maximum number of profiles to generate.
+    """
+
+    strategy: str
+    num_buckets: int
+
+    def __post_init__(self) -> None:
+        """Validate the bucket settings."""
+        TensorRTBucketStrategy(self.strategy)
+        if isinstance(self.num_buckets, bool) or not isinstance(self.num_buckets, int) or self.num_buckets < 1:
+            raise ValueError("num_buckets must be a positive integer")
 
 
 def compute_bucket_boundaries(
