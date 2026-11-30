@@ -1105,13 +1105,13 @@ def test_get_profiles_uses_backend_safe_compound_names():
 
 
 @pytest.mark.parametrize(
-    ("strategy", "bounds"),
+    ("strategy", "bucket_shapes"),
     [
-        (TensorRTBucketStrategy.LINEAR, [(32, 106), (107, 181), (182, 256)]),
-        (TensorRTBucketStrategy.LOG, [(32, 64), (65, 128), (129, 256)]),
+        (TensorRTBucketStrategy.LINEAR, [(32, 69, 106), (107, 144, 181), (182, 219, 256)]),
+        (TensorRTBucketStrategy.LOG, [(32, 48, 64), (65, 96, 128), (129, 192, 256)]),
     ],
 )
-def test_dynamic_profiles_bucket_widest_non_batch_dimension(strategy, bounds):
+def test_dynamic_profiles_bucket_widest_non_batch_dimension(strategy, bucket_shapes):
     backend = TensorRTBackend(TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(strategy=strategy, num_buckets=3)))
     small = (torch.empty(1, 2, 32), torch.empty(1, 6, 32))
     graph_spec = make_graph_spec(_two_inputs, (small, {}), batch_size=1)
@@ -1120,11 +1120,12 @@ def test_dynamic_profiles_bucket_widest_non_batch_dimension(strategy, bounds):
 
     profiles = backend.get_profiles(graph_spec, samples=[])
 
-    for profile, (start, end) in zip(profiles, bounds, strict=True):
+    for profile, (start, midpoint, end) in zip(profiles, bucket_shapes, strict=True):
         for path, other_min, other_max in (("arg", 2, 5), ("x", 6, 8)):
             shape = profile[format_tensor_name(path, "input")]
             assert shape.min == (1, other_min, start)
-            assert shape.opt == shape.max == (300, other_max, end)
+            assert shape.opt == (300, other_max, midpoint)
+            assert shape.max == (300, other_max, end)
 
 
 def test_dynamic_profiles_log_rejects_zero_minimum():

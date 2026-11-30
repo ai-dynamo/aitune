@@ -1256,7 +1256,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         return profiles
 
     def _get_dynamic_profiles(self, graph_spec: GraphSpec, settings: DynamicTensorRTProfiles) -> list[TensorRTProfile]:
-        """Bucket inputs that share the widest non-batch axis and its recorded bounds."""
+        """Bucket inputs that share the widest non-batch axis, using bucket midpoints as optima."""
         min_shapes, opt_shapes, max_shapes = self._get_shapes(graph_spec)
         inputs_by_dimension: defaultdict[tuple[int, int, int], set[str]] = defaultdict(set)
         for locator, tensor_spec in graph_spec.input_spec.tensor_data:
@@ -1280,11 +1280,12 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         profiles = []
         for start, end in bounds:
             profile = TensorRTProfile()
+            midpoint = (start + end) // 2
             for name, minimum in min_shapes.items():
                 optimum, maximum = opt_shapes[name], max_shapes[name]
                 if name in inputs_by_dimension[widest]:
                     minimum = minimum[:axis] + (start,) + minimum[axis + 1 :]
-                    optimum = optimum[:axis] + (end,) + optimum[axis + 1 :]
+                    optimum = optimum[:axis] + (midpoint,) + optimum[axis + 1 :]
                     maximum = maximum[:axis] + (end,) + maximum[axis + 1 :]
                 profile.profile.add(name, minimum, optimum, maximum)
             profiles.append(profile)

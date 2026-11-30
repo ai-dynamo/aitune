@@ -447,7 +447,8 @@ config = TensorRTBackendConfig(
 
 This mode splits the widest recorded non-batch dimension into non-overlapping buckets. Inputs with the same
 axis and recorded bounds share the buckets, such as token IDs and attention masks. Each bucket uses its
-end as both the optimal and maximum size. Batch dimensions and other axes retain their recorded bounds.
+start as the minimum, its midpoint rounded down as the optimum, and its end as the maximum.
+Batch dimensions and other axes retain their recorded bounds.
 
 Use `TensorRTBucketStrategy.LOG` for narrower buckets at smaller sizes. If the bucketed axis has a recorded
 minimum of zero, use `TensorRTBucketStrategy.LINEAR` instead. If no non-batch dimension varies, this mode uses
