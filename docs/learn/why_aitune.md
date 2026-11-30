@@ -70,6 +70,10 @@ An ahead-of-time engine normally requires code to build, load, and execute it. A
 behind the module interface. After tuning, calls to a wrapped module run the selected implementation while the
 surrounding Python pipeline continues to control the request.
 
+In the explicit AOT workflow below, the application, model, and AITune run in the same Python environment.
+
+<img src="../assets/aitune_architecture.svg" alt="User code calls the PyTorch model with representative inputs. AITune inspects execution and records calls to selected modules. A built-in or custom strategy evaluates built-in or custom backends for each graph. During inference, the same model calls the wrapped modules, which run the selected backends." width="840" />
+
 AITune checkpoints let teams restore tuning state into a compatible model or pipeline in another process. Supported
 backends can also export deployment artifacts. When the model, representative inputs, or hardware change, teams
 can reuse the tuning workflow and repeat evaluation rather than rebuild their integration code.
@@ -117,4 +121,3 @@ and production operations.
 Continue with [Core Concepts](concepts.md) to see how tuning boundaries, graph specifications, and strategies
 apply to the same image generation example. [Design Decisions](../guides/advanced/design_decisions.md) explains
 the rationale and tradeoffs behind AITune's design.
-The [Architecture](../guides/advanced/architecture.md) explains how the components fit together.

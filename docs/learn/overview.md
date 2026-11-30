@@ -43,8 +43,8 @@ they run. The best backend and configuration can therefore vary by module. Inspe
 and how they relate. AITune uses representative inputs to evaluate ways to speed up the modules you select.
 Teams can extend AITune by implementing the backend and strategy interfaces in their own code.
 
-Read [Why AITune](why_aitune.md) for the motivation, [Core Concepts](concepts.md) for the terms used throughout the
-guides, and the [Architecture](../guides/advanced/architecture.md) for how the pieces fit together.
+Read [Why AITune](why_aitune.md) for the motivation and [Core Concepts](concepts.md) to see how AITune tunes a module
+inside a pipeline.
 
 ## How it works
 

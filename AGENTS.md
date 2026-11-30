@@ -45,10 +45,8 @@ the shared executor. Check required validation arguments explicitly.
 Read the project foundations before changing tuning behavior or reviewing an architecture decision:
 
 - [Why AITune](docs/learn/why_aitune.md) explains the problems AITune solves and what the application owns.
-- [Core Concepts](docs/learn/concepts.md) defines tuning boundaries, representative inputs, graph specifications,
-  backends, strategies, and the AOT and JIT workflows.
-- [Architecture](docs/guides/advanced/architecture.md) shows how user code, inspection, recording, tuning, and
-  inference fit together in the user's Python environment.
+- [Core Concepts](docs/learn/concepts.md) explains tuning boundaries, representative inputs, graph specifications,
+  and how a wrapped module uses a strategy and backend. It also compares the AOT and JIT workflows.
 - [Design Decisions](docs/guides/advanced/design_decisions.md) explains why AITune tunes at module boundaries
   and lets users provide complete backend and strategy implementations through separate interfaces.
 

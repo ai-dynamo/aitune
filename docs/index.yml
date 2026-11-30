@@ -78,8 +78,6 @@ navigation:
             path: ../docs/guides/deployment/checkpoints.md
       - section: Advanced
         contents:
-          - page: Architecture
-            path: ../docs/guides/advanced/architecture.md
           - page: Design Decisions
             path: ../docs/guides/advanced/design_decisions.md
           - page: Extending AITune

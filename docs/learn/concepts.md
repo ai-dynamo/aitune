@@ -66,6 +66,20 @@ it to the normal tuning workflow. A custom backend can run under a built-in stra
 evaluate built-in backends. See the [Backend Catalog](../guides/backends/overview.md) for built-in options and
 [Extending AITune](../guides/advanced/extending_aitune.md) for how to implement these interfaces.
 
+## How a wrapped module uses a backend
+
+In the explicit AOT workflow, you can use inspection to choose the denoiser, then wrap it so AITune can intercept
+its forward calls.
+The pipeline still calls the denoiser at each step. While recording, the wrapper runs the original denoiser
+and keeps a sample store for each observed graph specification.
+
+During tuning, the strategy uses the denoiser, the graph specification, and its recorded samples to evaluate backend
+candidates. Each backend handles its own build and execution. Once the selected backend is active, the wrapper
+matches incoming calls to the tuned graph specifications and dispatches each matching call to the backend selected
+for that graph. The pipeline still controls the denoising loop and calls the decoder when it finishes.
+
+See [Tuning Workflow](../guides/advanced/tuning_workflow.md) for sample gathering, candidate evaluation, and activation.
+
 ## When to use AOT or JIT
 
 With **ahead-of-time (AOT) tuning**, you explicitly select and wrap modules and start tuning with representative
@@ -98,5 +112,5 @@ and decoder. A **deployment artifact** is a backend-specific result, such as a T
 serving runtime can load directly. Choose based on whether you need to run the Python pipeline or serve a compiled
 component. See [Deployment Overview](../guides/deployment/deployment.md).
 
-Continue with the [Quick Start](quick_start.md) to tune a pipeline or the
-[Architecture](../guides/advanced/architecture.md) to see how the components fit together.
+Continue with the [Quick Start](quick_start.md) to tune a pipeline or read
+[Design Decisions](../guides/advanced/design_decisions.md) for the tradeoffs behind module-level tuning.

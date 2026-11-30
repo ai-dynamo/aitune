@@ -184,5 +184,6 @@ with torch.no_grad():
     torch.testing.assert_close(tuned(dataset[:2]), expected)
 ```
 
-The [tuning workflow](tuning_workflow.md) explains recording, profiling, and checkpoint details. The
-[architecture](architecture.md) shows how these interfaces fit into application execution.
+The [tuning workflow](tuning_workflow.md) explains recording, profiling, and checkpoint details.
+[Core Concepts](../../learn/concepts.md#how-a-wrapped-module-uses-a-backend) shows how strategies and backends
+work with a wrapped module.
