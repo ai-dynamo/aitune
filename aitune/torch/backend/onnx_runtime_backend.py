@@ -95,11 +95,14 @@ class ONNXRuntimeBackendConfig(BackendConfig):
         opset_version: ONNX opset version passed to ``torch.onnx.export``.
             With ``None``, Dynamo exports use opset 22 for BF16 inputs, outputs, or
             module state; other exports use the Torch default.
+        onnx_export_patches: Names of the ONNX export patches to apply. With ``None``,
+            the export applies ``BUILTIN_ONNX_EXPORT_PATCHES``.
     """
 
     use_dynamo: bool = True
     execution_provider: ONNXExecutionProvider | None = None
     opset_version: int | None = None
+    onnx_export_patches: list[str] | None = None
 
     def __post_init__(self):
         """Post init."""
@@ -323,6 +326,7 @@ class ONNXRuntimeBackend(Backend[ONNXRuntimeBackendConfig]):
             output_path=self._onnx_model_artifact.path,
             use_dynamo=self._config.use_dynamo,
             opset_version=self._export_opset(module, graph_spec),
+            patches=self._config.onnx_export_patches,
         )
         onnx_exporter.export(
             module=module,

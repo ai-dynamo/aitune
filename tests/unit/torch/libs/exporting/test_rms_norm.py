@@ -8,7 +8,6 @@ import pytest
 import torch
 
 from aitune.torch.libs.exporting import ONNXExporter
-from aitune.torch.libs.exporting.rms_norm import rms_norm_symbolic
 from aitune.torch.utils.tensor import format_tensor_name
 from tests.utilities.helpers import make_graph_spec
 
@@ -116,15 +115,3 @@ def test_dynamo_export_matches_torch_fused_rms_norm(tmp_path, dtype):
     actual = _export_and_run(tmp_path, model, x, use_dynamo=True)
 
     torch.testing.assert_close(actual, model(x))
-
-
-def test_rms_norm_symbolic_is_removed_after_block(tmp_path):
-    model = RMSNorm([16], elementwise_affine=True, eps=1e-6).eval()
-    x = torch.randn(2, 16)
-
-    with rms_norm_symbolic():
-        torch.onnx.export(model, (x,), (tmp_path / "inside.onnx").as_posix(), dynamo=False)
-
-    # Torch keeps an empty function group after unregistering, so the lookup can fail with ValueError.
-    with pytest.raises((torch.onnx.errors.UnsupportedOperatorError, ValueError)):
-        torch.onnx.export(model, (x,), (tmp_path / "outside.onnx").as_posix(), dynamo=False)

@@ -700,3 +700,13 @@ def test_onnx_config_from_dict_round_trip():
     original = ONNXRuntimeBackendConfig(execution_provider=ONNXExecutionProvider.CUDA, use_dynamo=False)
     restored = ONNXRuntimeBackendConfig.from_dict(original.to_dict())
     assert restored == original
+
+
+def test_export_applies_configured_onnx_export_patches(mocker, tmp_path):
+    exporter = mocker.patch("aitune.torch.backend.onnx_runtime_backend.ONNXExporter")
+    backend = ONNXRuntimeBackend(ONNXRuntimeBackendConfig(use_dynamo=False, onnx_export_patches=["rms_norm"]))
+    backend._set_device(torch.device("cpu"))
+
+    backend._export_onnx(torch.nn.Identity(), mocker.MagicMock(), mocker.MagicMock(), tmp_path)
+
+    assert exporter.call_args.kwargs["patches"] == ["rms_norm"]

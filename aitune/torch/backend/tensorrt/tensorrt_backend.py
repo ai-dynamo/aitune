@@ -104,6 +104,8 @@ class TensorRTBackendConfig(BackendConfig):
         use_cuda_graphs: Cache CUDA graphs for static profiles (enabled by default), falling back on capture failure.
         max_cuda_graphs: Maximum cached CUDA graphs per backend.
         cuda_graph_cache_policy: Aged LFU admission and eviction by default, or unconditional LRU admission.
+        onnx_export_patches: Names of the ONNX export patches to apply. With None, the export applies
+            ``BUILTIN_ONNX_EXPORT_PATCHES``.
     """
 
     use_dynamo: bool = True
@@ -119,6 +121,7 @@ class TensorRTBackendConfig(BackendConfig):
     use_cuda_graphs: bool = True
     max_cuda_graphs: int = 8
     cuda_graph_cache_policy: CudaGraphCachePolicy = "lfu"
+    onnx_export_patches: list[str] | None = None
 
     def __post_init__(self):
         """Validate the graph cache capacity and policy."""
@@ -600,6 +603,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                     use_dynamo=self._config.use_dynamo,
                     opset_version=self._config.opset_version,
                     output_path=path,
+                    patches=self._config.onnx_export_patches,
                 )
                 exporter.export(module=module, sample=sample, graph_spec=graph_spec, device=self._device)
                 size = path.stat().st_size

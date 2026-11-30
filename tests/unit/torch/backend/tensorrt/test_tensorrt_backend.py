@@ -129,6 +129,17 @@ def test_tensorrt_backend_config_describe():
 
     assert describe == "use_dynamo=False"
 
+
+def test_tensorrt_export_applies_configured_onnx_export_patches(mocker, tmp_path):
+    exporter = mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.ONNXExporter")
+    (tmp_path / "onnx").mkdir()
+    (tmp_path / "onnx" / "model.onnx").write_bytes(b"fake")
+    backend = TensorRTBackend(TensorRTBackendConfig(onnx_export_patches=["rms_norm"]))
+
+    backend._export_onnx(torch.nn.Identity(), mocker.MagicMock(), ((), {}), tmp_path)
+
+    assert exporter.call_args.kwargs["patches"] == ["rms_norm"]
+
     config = TensorRTBackendConfig(quantization_config=ONNXAutoCastConfig(precision="bf16"))
     describe = config.describe()
 

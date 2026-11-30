@@ -10,7 +10,7 @@ import torch
 
 from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
 from aitune.torch.libs.exporting import ONNXExporter
-from aitune.torch.libs.exporting.onnx_exporter import _lower_bf16_einsum_permutations
+from aitune.torch.libs.exporting.einsum import lower_bf16_einsum_permutations
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.utils.tensor import format_tensor_name
 from tests.toy_models import ToyNestedInputModel
@@ -183,7 +183,7 @@ def test_einsum_lowering_leaves_other_equations_and_supported_types_unchanged(eq
     node = ir.Node("", "Einsum", [value], {"equation": ir.AttrString("equation", equation)})
     graph = ir.Graph([value], node.outputs, nodes=[node], opset_imports={"": opset})
 
-    _lower_bf16_einsum_permutations(ir.Model(graph, ir_version=10))
+    lower_bf16_einsum_permutations(ir.Model(graph, ir_version=10))
 
     assert node.op_type == "Einsum"
     assert node.attributes["equation"].as_string() == equation

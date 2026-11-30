@@ -9,8 +9,7 @@ input type before they multiply by the weight, as ONNX ``RMSNormalization`` does
 operator pattern into one kernel.
 """
 
-import contextlib
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import onnx_ir as ir
@@ -19,22 +18,15 @@ import torch
 from torch.onnx import symbolic_helper
 
 # ReduceMean takes axes as an input from opset 18. The legacy exporter uses this function for opsets 18 to 20.
-_RMS_NORM_SYMBOLIC_OPSET = 18
+RMS_NORM_SYMBOLIC_OPSET = 18
 
 # onnxscript types its operators for script mode, but the Dynamo exporter traces them with ONNX IR values.
 op: Any = onnxscript.opset18
 
 
-def _epsilon(eps: float | None, is_double: bool) -> float:
-    """Return Torch's default epsilon for the computation type if the call has none."""
-    if eps is not None:
-        return eps
-    return torch.finfo(torch.float64 if is_double else torch.float32).eps
-
-
 @symbolic_helper.parse_args("v", "is", "v", "f")
-def _rms_norm_symbolic(g, input, normalized_shape: list[int], weight, eps: float | None):  # noqa: A002
-    """Build RMSNorm for the legacy ONNX tracer."""
+def rms_norm_symbolic(g, input, normalized_shape: list[int], weight, eps: float | None):  # noqa: A002
+    """Build ``aten::rms_norm`` for the legacy ONNX tracer."""
     input_type = input.type().scalarType()
     is_double = input_type == "Double"
     torch_computation_type = torch.float64 if is_double else torch.float32
@@ -55,14 +47,18 @@ def _rms_norm_symbolic(g, input, normalized_shape: list[int], weight, eps: float
     return g.op("Mul", result, weight)
 
 
-@contextlib.contextmanager
-def rms_norm_symbolic() -> Generator[None, None, None]:
-    """Register the RMSNorm translation with the legacy ONNX tracer for the duration of the block."""
-    torch.onnx.register_custom_op_symbolic("aten::rms_norm", _rms_norm_symbolic, _RMS_NORM_SYMBOLIC_OPSET)
-    try:
-        yield
-    finally:
-        torch.onnx.unregister_custom_op_symbolic("aten::rms_norm", _RMS_NORM_SYMBOLIC_OPSET)
+def rms_norm_translations() -> dict[Callable, Callable]:
+    """Return Dynamo custom translations for the RMSNorm operators that this Torch version has."""
+    if not hasattr(torch.ops.aten, "_fused_rms_norm"):
+        return {}
+    return {torch.ops.aten._fused_rms_norm.default: _fused_rms_norm}
+
+
+def _epsilon(eps: float | None, is_double: bool) -> float:
+    """Return Torch's default epsilon for the computation type if the call has none."""
+    if eps is not None:
+        return eps
+    return torch.finfo(torch.float64 if is_double else torch.float32).eps
 
 
 def _fused_rms_norm(input, normalized_shape: Sequence[int], weight=None, eps: float | None = None):  # noqa: A002
@@ -81,10 +77,3 @@ def _fused_rms_norm(input, normalized_shape: Sequence[int], weight=None, eps: fl
             weight = op.CastLike(weight, input)
         result = op.Mul(result, weight)
     return result, op.Reciprocal(rms)
-
-
-def rms_norm_translations() -> dict[Callable, Callable]:
-    """Return Dynamo custom translations for the RMSNorm operators that this Torch version has."""
-    if not hasattr(torch.ops.aten, "_fused_rms_norm"):
-        return {}
-    return {torch.ops.aten._fused_rms_norm.default: _fused_rms_norm}
