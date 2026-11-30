@@ -42,7 +42,7 @@ def _export(tmp_path, model, use_dynamo, patches):
     return onnx.load(exporter.export(model, sample, graph_spec))
 
 
-def test_export_applies_a_registered_legacy_symbolic(tmp_path):
+def test_added_patch_replaces_the_built_in_translation_of_an_operator(tmp_path):
     register_onnx_export_patch(ONNXExportPatch("neg_rms_norm", symbolics={"aten::rms_norm": (_neg_symbolic, 18)}))
 
     model = _export(tmp_path, torch.nn.RMSNorm([16]).eval(), use_dynamo=False, patches=["neg_rms_norm"])
@@ -58,17 +58,12 @@ def test_dynamo_export_applies_a_registered_model_pass(tmp_path):
     assert model.doc_string == "patched"
 
 
-def test_export_without_patches_cannot_translate_rms_norm(tmp_path):
-    # Torch keeps an empty function group after unregistering, so the lookup can fail with ValueError.
-    with pytest.raises((torch.onnx.errors.UnsupportedOperatorError, ValueError)):
-        _export(tmp_path, torch.nn.RMSNorm([16]).eval(), use_dynamo=False, patches=[])
-
-
 def test_export_removes_legacy_symbolics_afterwards(tmp_path):
     model = torch.nn.RMSNorm([16]).eval()
     x = torch.randn(2, 16)
-    _export(tmp_path, model, use_dynamo=False, patches=None)
+    _export(tmp_path, model, use_dynamo=False, patches=[])
 
+    # Torch keeps an empty function group after unregistering, so the lookup can fail with ValueError.
     with pytest.raises((torch.onnx.errors.UnsupportedOperatorError, ValueError)):
         torch.onnx.export(model, (x,), (tmp_path / "unpatched.onnx").as_posix(), dynamo=False)
 

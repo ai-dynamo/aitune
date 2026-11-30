@@ -51,7 +51,7 @@ class ONNXExporter:
         output_path: Destination for the ONNX artifact.
         use_dynamo: Use Dynamo export if True; otherwise use the legacy tracer.
         opset_version: ONNX operator-set version, or None to use Torch's default.
-        patches: Names of the ONNX export patches to apply, or None for the built-in patches.
+        patches: Names of the ONNX export patches to apply in addition to the built-in patches.
     """
 
     def __init__(
@@ -59,7 +59,7 @@ class ONNXExporter:
         output_path: Path,
         use_dynamo: bool = False,
         opset_version: int | None = None,
-        patches: Sequence[str] | None = None,
+        patches: Sequence[str] = (),
     ):
         """Initialize the output path, ONNX export mode, and export patches."""
         self.use_dynamo = use_dynamo

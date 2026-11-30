@@ -43,7 +43,7 @@ backend = ONNXRuntimeBackend(config)
 ## Configuration
 
 ```python
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aitune.torch.backend import BackendConfig, ONNXExecutionProvider
 
@@ -52,7 +52,7 @@ class ONNXRuntimeBackendConfig(BackendConfig):
     use_dynamo: bool = True
     execution_provider: ONNXExecutionProvider | None = None
     opset_version: int | None = None
-    onnx_export_patches: list[str] | None = None
+    onnx_export_patches: list[str] = field(default_factory=list)
 ```
 
 `use_dynamo`, `opset_version`, and `onnx_export_patches` apply only when exporting PyTorch modules. `OnnxModule` uses its existing graph without re-export.
@@ -78,9 +78,9 @@ For BF16 equations that only permute explicitly named axes (such as `nchpwq->nhw
 
 ### onnx_export_patches
 
-Selects the ONNX export patches, which fix the export of operators that PyTorch cannot export. With `None`,
-AITune applies the built-in patches. The `onnx_export_patches` section of the
-[TensorRT backend guide](tensorrt_backend.md) lists them and shows how to register your own.
+Adds registered ONNX export patches, which fix the export of operators that PyTorch cannot export, to the
+built-in patches. The `onnx_export_patches` section of the [TensorRT backend guide](tensorrt_backend.md) lists
+the built-in patches and shows how to register your own.
 
 ## Runtime Behavior
 

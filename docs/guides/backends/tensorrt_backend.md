@@ -114,7 +114,7 @@ class TensorRTBackendConfig(BackendConfig):
     use_cuda_graphs: bool = True
     max_cuda_graphs: int = 8
     cuda_graph_cache_policy: Literal["lru", "lfu"] = "lfu"
-    onnx_export_patches: list[str] | None = None
+    onnx_export_patches: list[str] = field(default_factory=list)
 ```
 
 ### use_dynamo
@@ -172,27 +172,22 @@ config = TensorRTBackendConfig(
 
 ### onnx_export_patches
 
-ONNX export patches fix the export of operators that PyTorch cannot export to ONNX. With `None`, AITune applies
-the built-in patches in `BUILTIN_ONNX_EXPORT_PATCHES`:
+ONNX export patches fix the export of operators that PyTorch cannot export to ONNX. AITune always applies the
+built-in patches:
 
 - `rms_norm`: exports RMSNorm (`aten::rms_norm` and `aten._fused_rms_norm`) below opset 23.
 - `bf16_einsum`: exports BF16 `Einsum` axis permutations as `Transpose` in Dynamo export.
 
-To fix another operator, register a patch and select it together with the built-in patches:
+To fix another operator, register a patch and add it by name:
 
 ```python
-from aitune.torch.backend import (
-    BUILTIN_ONNX_EXPORT_PATCHES,
-    ONNXExportPatch,
-    TensorRTBackendConfig,
-    register_onnx_export_patch,
-)
+from aitune.torch.backend import ONNXExportPatch, TensorRTBackendConfig, register_onnx_export_patch
 
 def my_op_symbolic(g, input):
     return g.op("Neg", input)
 
 register_onnx_export_patch(ONNXExportPatch(name="my_op", symbolics={"mylib::my_op": (my_op_symbolic, 18)}))
-config = TensorRTBackendConfig(onnx_export_patches=[*BUILTIN_ONNX_EXPORT_PATCHES, "my_op"])
+config = TensorRTBackendConfig(onnx_export_patches=["my_op"])
 ```
 
 A patch can define any of these fixes:
@@ -202,8 +197,8 @@ A patch can define any of these fixes:
 - `translations`: a function that returns Dynamo translations (`use_dynamo=True`) by Torch operator.
 - `model_pass`: a function that rewrites the ONNX model from Dynamo export before AITune saves it.
 
-Set `onnx_export_patches=[]` to export without patches. AITune rejects two selected patches that translate the
-same operator.
+A patch that you add replaces a built-in patch's translation of the same operator, for example with your own
+`aten::rms_norm` translation. AITune rejects two added patches that translate the same operator.
 
 ### optimization_level
 

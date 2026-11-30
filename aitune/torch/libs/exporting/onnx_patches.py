@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Patch ONNX export for operators that Torch cannot export.
 
-A patch has a name, which backend configurations use to select it. It can translate operators for the legacy
+A patch has a name, which backend configurations use to add it. It can translate operators for the legacy
 tracer, translate operators for the Dynamo exporter, and rewrite the ONNX model that Dynamo exports.
-``ONNXExporter`` applies the built-in patches unless the caller names the patches to apply.
+``ONNXExporter`` applies the built-in patches and the patches that the caller names.
 """
 
 import contextlib
@@ -19,7 +19,7 @@ from aitune.exceptions import AITuneUserInputError
 from aitune.torch.libs.exporting.einsum import lower_bf16_einsum_permutations
 from aitune.torch.libs.exporting.rms_norm import RMS_NORM_SYMBOLIC_OPSET, rms_norm_symbolic, rms_norm_translations
 
-BUILTIN_ONNX_EXPORT_PATCHES = ("rms_norm", "bf16_einsum")
+_BUILTIN_PATCHES = ("rms_norm", "bf16_einsum")
 
 _patches: dict[str, "ONNXExportPatch"] = {}
 
@@ -32,7 +32,7 @@ class ONNXExportPatch:
     """Fix the ONNX export of operators that Torch cannot export.
 
     Args:
-        name: Name that backend configurations use to select the patch.
+        name: Name that backend configurations use to add the patch.
         symbolics: Legacy tracer translations by operator name, such as ``"aten::rms_norm"``, each with the
             lowest opset that it supports. The exporter registers them only while it exports.
         translations: Return Dynamo translations by Torch operator, such as
@@ -48,22 +48,21 @@ class ONNXExportPatch:
 
 
 def register_onnx_export_patch(patch: ONNXExportPatch) -> None:
-    """Register a patch so that backend configurations can select it by name."""
+    """Register a patch so that backend configurations can add it by name."""
     if patch.name in _patches:
         raise AITuneUserInputError(f"An ONNX export patch named {patch.name!r} is already registered.")
     _patches[patch.name] = patch
 
 
-def resolve_onnx_export_patches(names: Sequence[str] | None) -> list[ONNXExportPatch]:
-    """Return the named patches, or the built-in patches if ``names`` is None."""
-    names = BUILTIN_ONNX_EXPORT_PATCHES if names is None else names
+def resolve_onnx_export_patches(names: Sequence[str]) -> list[ONNXExportPatch]:
+    """Return the built-in patches, followed by the named patches."""
     unknown = [name for name in names if name not in _patches]
     if unknown:
         raise AITuneUserInputError(
-            f"Unknown ONNX export patches: {unknown}. Register them with register_onnx_export_patch(), "
-            f"or select from the registered patches: {sorted(_patches)}."
+            f"Unknown ONNX export patches: {unknown}. Register them with register_onnx_export_patch() first. "
+            f"Registered patches: {sorted(_patches)}."
         )
-    return [_patches[name] for name in dict.fromkeys(names)]
+    return [_patches[name] for name in dict.fromkeys([*_BUILTIN_PATCHES, *names])]
 
 
 @contextlib.contextmanager
@@ -94,15 +93,19 @@ def apply_model_passes(patches: Sequence[ONNXExportPatch], model: ir.Model) -> N
 def _merge_by_operator(
     entries: Sequence[tuple[str, Mapping[_Operator, _Translation]]],
 ) -> dict[_Operator, _Translation]:
-    """Merge translations from each named patch, and reject an operator that two patches translate."""
+    """Merge translations from each named patch, in order.
+
+    A patch replaces a built-in patch's translation of the same operator, so users can replace a built-in fix.
+    Two other patches must not translate the same operator.
+    """
     merged: dict[_Operator, _Translation] = {}
     owners: dict[_Operator, str] = {}
     for name, translations in entries:
         for operator, translation in translations.items():
-            if operator in owners:
+            owner = owners.get(operator)
+            if owner is not None and owner not in _BUILTIN_PATCHES:
                 raise AITuneUserInputError(
-                    f"ONNX export patches {owners[operator]!r} and {name!r} both translate {operator}. "
-                    "Select only one of them."
+                    f"ONNX export patches {owner!r} and {name!r} both translate {operator}. Add only one of them."
                 )
             owners[operator] = name
             merged[operator] = translation
