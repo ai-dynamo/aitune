@@ -52,14 +52,17 @@ python examples/ModernBERT/benchmark.py --onnx /path/to/model.onnx \
     --checkpoints /path/to/run --output /path/to/run/results.json
 ```
 
-TensorRT tunes the same pinned ModernBERT masked language model as ONNX Runtime. Both return
-FP32 logits with TF32 disabled. The tuning dataset has exactly two FiQA passages: one of 32 tokens
-and one of 256 tokens. AITune repeats each sample at batch sizes 1, 8, and 32. It prints every
+AITune builds ONNX Runtime CUDA and TensorRT checkpoints from the same pinned PyTorch model. The
+official ONNX baseline and the TensorRT cases disable TF32. The AITune ONNX Runtime checkpoint uses
+that backend's default CUDA settings, which allow TF32. All cases return FP32 logits without
+quantization. The tuning dataset has exactly two FiQA passages: one of 32 tokens and one of 256
+tokens. AITune repeats each sample at batch sizes 1, 8, and 32. For TensorRT, it prints every
 min/opt/max shape and checks full coverage of batch 1–32 and length 32–256 before saving.
 Rebuild the TensorRT checkpoints on the GPU where you benchmark them.
 
 | Checkpoint | Inclusive sequence-length buckets |
 |---|---|
+| `ait-ort-cuda.ait` | Not applicable (ONNX Runtime CUDA) |
 | `trt-default.ait` | 32–256 (default single dynamic profile, no buckets) |
 | `trt-linear-4.ait` | 32–88, 89–144, 145–200, 201–256 |
 | `trt-log-4.ait` | 32–54, 55–91, 92–153, 154–256 |
@@ -71,8 +74,10 @@ The benchmark runs two workloads at batch sizes 1, 8, and 32:
    32, 54, 55, 88, 89, 91, 92, 144, 145, 153, 154, 200, 201, and 256.
 
 The baseline must load ONNX Runtime's CUDA Execution Provider. CUDA I/O binding keeps inputs and
-logits on-device, although ONNX Runtime may schedule some shape operations on the CPU. Latencies
-include CUDA synchronization but exclude warmup, validation, and input transfers. The benchmark
+logits on-device, although ONNX Runtime may schedule some shape operations on the CPU. The AITune
+ONNX Runtime checkpoint instead copies logits into Torch-owned CUDA buffers, so its measured
+latency includes that copy overhead. Latencies include CUDA synchronization but exclude warmup,
+validation, and input transfers. The benchmark
 reports throughput and speedups against ONNX Runtime. It requires a minimum cosine of 0.99 on
 non-padding tokens and reports maximum absolute logit error. JSON includes individual latencies,
 loaded profile shapes, and profile usage.

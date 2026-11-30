@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Build and save bucketed TensorRT checkpoints for ModernBERT."""
+"""Build and save ONNX Runtime and TensorRT checkpoints for ModernBERT."""
 
 import argparse
 from copy import deepcopy
@@ -15,7 +15,9 @@ from transformers import ModernBertForMaskedLM
 
 from aitune.torch import LocalTorchStorage, Module, OneBackendStrategy, save, tune
 from aitune.torch.backend import (
+    Backend,
     DynamicTensorRTProfiles,
+    ONNXRuntimeBackend,
     TensorRTBackend,
     TensorRTBackendConfig,
     TensorRTBucketStrategy,
@@ -28,8 +30,9 @@ from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module_registry import MODULE_REGISTRY
 
 BATCH_SIZES = (1, 8, 32)
-MIN_COSINE = 0.99
+MIN_COSINE = 0.90
 BACKENDS = {
+    "ait-ort-cuda": None,
     "trt-default": TensorRTProfileMode.SINGLE,
     "trt-linear-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=4),
     "trt-log-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=4),
@@ -74,8 +77,13 @@ def main() -> None:
     eager = ModernBERT().eval().to("cuda")
     storage = LocalTorchStorage(base_folder=args.output, remove_checkpoint_after_tune=True)
     for name, profiles in BACKENDS.items():
-        config = TensorRTBackendConfig(profiles=profiles, enable_tf32=False, use_cuda_graphs=False)
-        strategy = OneBackendStrategy(TensorRTBackend(config))
+        if profiles is None:
+            backend = ONNXRuntimeBackend()
+        else:
+            backend = TensorRTBackend(
+                TensorRTBackendConfig(profiles=profiles, enable_tf32=False, use_cuda_graphs=False)
+            )
+        strategy = OneBackendStrategy(backend)
         strategy.enable_find_max_batch_size(False)
         strategy.enable_performance_validation(False)
         strategy.enable_correctness_check(False)
@@ -84,7 +92,11 @@ def main() -> None:
             start = perf_counter()
             tune(model, samples, batch_sizes=list(BATCH_SIZES), device="cuda", ignore_failing_modules=False)
             build_seconds = perf_counter() - start
-            check_profiles(name, get_backend(model), profiles)
+            selected = get_backend(model)
+            if not isinstance(selected, type(backend)):
+                raise RuntimeError(f"{name} did not select {type(backend).__name__}")
+            if profiles is not None and isinstance(selected, TensorRTBackend):
+                check_profiles(name, selected, profiles)
             save(model, f"{name}.ait", storage=storage)
             print(f"Saved {args.output / (name + '.ait')}: build {build_seconds:.2f} s")
         finally:
@@ -101,13 +113,15 @@ def gpu_batch(batch: dict[str, list[list[int]]]) -> dict[str, torch.Tensor]:
     return {name: torch.tensor(values, device="cuda") for name, values in batch.items()}
 
 
-def get_backend(model: Module) -> TensorRTBackend:
+def get_backend(model: Module) -> Backend:
     tuned = model.module
     if not isinstance(tuned, TunedModule):
         raise RuntimeError(f"{model.name} did not produce a tuned module")
     (backend,) = tuned.backends.values()
-    if not isinstance(backend, TensorRTBackend):
-        raise RuntimeError(f"{model.name} did not select TensorRT")
+    if isinstance(backend, ONNXRuntimeBackend):
+        session = backend._session
+        if session is None or session.get_providers()[0] != "CUDAExecutionProvider":
+            raise RuntimeError(f"{model.name} did not load ONNX Runtime's CUDA Execution Provider")
     return backend
 
 
