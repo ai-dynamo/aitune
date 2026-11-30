@@ -610,13 +610,6 @@
       "severity": "error"
     },
     {
-      "column": 53,
-      "path": "aitune/torch/checkpoint/storage_tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `sha_type` with type `Literal['256', '512']` in function `get_sha_sums_path`",
-      "severity": "error"
-    },
-    {
       "column": 43,
       "path": "aitune/torch/checkpoint/storage_tasks.py",
       "name": "bad-argument-type",

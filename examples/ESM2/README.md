@@ -38,7 +38,7 @@ To tune the ESM2 model, run:
 tune
 ```
 
-The example saves the tuned checkpoint under `checkpoints/esm2_tuned.ait` and then copies the archive plus SHA sidecar to `/tmp/esm2_tuned.ait`.
+The example saves the tuned checkpoint under `checkpoints/esm2_tuned.ait` and then copies the archive to `/tmp/esm2_tuned.ait`.
 
 After tuning, run inference
 
