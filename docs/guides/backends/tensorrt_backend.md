@@ -438,18 +438,20 @@ global_config.max_num_samples_stored = 100  # Or float("inf")
 #### DynamicTensorRTProfiles
 
 ```python
-from aitune.torch.backend import DynamicTensorRTProfiles, TensorRTBackendConfig
+from aitune.torch.backend import DynamicTensorRTProfiles, TensorRTBackendConfig, TensorRTBucketStrategy
 
-config = TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(strategy="linear", num_buckets=4))
+config = TensorRTBackendConfig(
+    profiles=DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=4),
+)
 ```
 
 This mode splits the widest recorded non-batch dimension into non-overlapping buckets. Inputs with the same
 axis and recorded bounds share the buckets, such as token IDs and attention masks. Each bucket uses its
 end as both the optimal and maximum size. Batch dimensions and other axes retain their recorded bounds.
 
-Use `strategy="log"` for narrower buckets at smaller sizes. If the bucketed axis has a recorded minimum of
-zero, use `strategy="linear"` instead. If no non-batch dimension varies, this mode uses the `SINGLE` profile.
-Do not combine it with explicit module `dynamic_shapes`.
+Use `TensorRTBucketStrategy.LOG` for narrower buckets at smaller sizes. If the bucketed axis has a recorded
+minimum of zero, use `TensorRTBucketStrategy.LINEAR` instead. If no non-batch dimension varies, this mode uses
+the `SINGLE` profile. Do not combine it with explicit module `dynamic_shapes`.
 
 ### Custom Profiles
 

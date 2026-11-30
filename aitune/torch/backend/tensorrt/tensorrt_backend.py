@@ -160,6 +160,8 @@ class TensorRTBackendConfig(BackendConfig):
         if isinstance(data, list):
             return [TensorRTProfile.from_dict(profile) for profile in data]
         if isinstance(data, dict):
+            data = dict(data)
+            data["strategy"] = TensorRTBucketStrategy(data["strategy"])
             return DynamicTensorRTProfiles(**data)
         return TensorRTProfileMode(data)
 
@@ -191,6 +193,8 @@ class TensorRTBackendConfig(BackendConfig):
             ]
         elif isinstance(self.profiles, TensorRTProfileMode):
             state_dict["profiles"] = self.profiles.value
+        elif isinstance(self.profiles, DynamicTensorRTProfiles):
+            state_dict["profiles"]["strategy"] = self.profiles.strategy.value
         if self.quantization_config is not None:
             state_dict["quantization_config"] = {
                 "_type": type(self.quantization_config).__name__,
@@ -1266,12 +1270,12 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             return []
 
         axis, low, high = widest
-        strategy = TensorRTBucketStrategy(settings.strategy)
-        if strategy == TensorRTBucketStrategy.LOG and low == 0:
+        if settings.strategy == TensorRTBucketStrategy.LOG and low == 0:
             raise AITuneUserInputError(
-                'TensorRT log bucketing requires a recorded minimum of at least 1. Use strategy="linear" for zero.'
+                "TensorRT log bucketing requires a recorded minimum of at least 1. "
+                "Use TensorRTBucketStrategy.LINEAR for zero."
             )
-        bounds = compute_bucket_boundaries(low, high, settings.num_buckets, strategy)
+        bounds = compute_bucket_boundaries(low, high, settings.num_buckets, settings.strategy)
         profiles = []
         for start, end in bounds:
             profile = TensorRTProfile()
