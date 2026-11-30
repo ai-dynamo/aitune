@@ -28,6 +28,9 @@ MODEL_NAME = DEFAULT_MODEL_NAME
 
 def _get_meta_pipeline(model_name: str) -> FluxPipeline:
     """Build the FLUX pipeline from configs on the meta device; weights come from an AITune checkpoint."""
+    # Not `FluxPipeline.from_pretrained`: it downloads and loads all pretrained weights, which the meta load avoids.
+    # `torch.device("meta")` puts every parameter and buffer created by the constructors on meta, including
+    # non-persistent buffers. Config constructors leave modules in training mode, so call `eval()` below.
     with torch.device("meta"):
         pipeline = FluxPipeline(
             scheduler=FlowMatchEulerDiscreteScheduler.from_pretrained(model_name, subfolder="scheduler"),
