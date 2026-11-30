@@ -81,3 +81,17 @@ validation, and input transfers. The benchmark
 reports throughput and speedups against ONNX Runtime. It requires a minimum cosine of 0.99 on
 non-padding tokens and reports maximum absolute logit error. JSON includes individual latencies,
 loaded profile shapes, and profile usage.
+
+## Plot Bucket Throughput
+
+Install Matplotlib separately (`uv pip install matplotlib`), then run from the repository root:
+
+```sh
+python examples/ModernBERT/plot_benchmark.py /path/to/run/results.json
+python examples/ModernBERT/plot_benchmark.py /path/to/run/results.json --log-y --output throughput-log.png
+```
+
+The chart shows sequences per second at every measured bucket edge, with one color per backend
+and one line style per batch size. Edge labels are equally spaced so adjacent lengths stay readable.
+The script skips mixed-length results. By default it saves `bucket-throughput.png` (or
+`bucket-throughput-log.png` with `--log-y`) next to the JSON. No GPU is needed.
