@@ -41,6 +41,7 @@ from aitune.torch.checkpoint.artifact import ArtifactPath
 from aitune.torch.config import config as global_config
 from aitune.torch.distributed import distributed_output_path
 from aitune.torch.libs.exporting import ONNXExporter
+from aitune.torch.libs.onnx.model_info import ONNXModelInfo
 from aitune.torch.module.forward_effects_spec import TensorMutationPolicy
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.onnx_module import OnnxModule
@@ -422,7 +423,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 # Initialize TensorRT builder
                 logger.info("Initializing TensorRT builder")
                 engine_path = self._prepare_trt_engine_path(cache_dir)
-                self._trt_optimization_profiles = self.get_profiles(graph_spec=graph_spec, samples=samples)
+                self._trt_optimization_profiles = self._get_engine_profiles(graph_spec, samples, onnx_path_quantized)
 
                 trt_builder = TensorRTBuilder(
                     input_onnx_path=onnx_path_quantized,
@@ -493,7 +494,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 # Initialize TensorRT builder
                 logger.info("Initializing TensorRT builder")
                 engine_path = self._prepare_trt_engine_path(cache_dir)
-                self._trt_optimization_profiles = self.get_profiles(graph_spec=graph_spec, samples=samples)
+                self._trt_optimization_profiles = self._get_engine_profiles(graph_spec, samples, onnx_path_quantized)
 
                 trt_builder = TensorRTBuilder(
                     input_onnx_path=onnx_path_quantized,
@@ -563,7 +564,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 # Initialize TensorRT builder
                 logger.info("Initializing TensorRT builder")
                 engine_path = self._prepare_trt_engine_path(cache_dir)
-                self._trt_optimization_profiles = self.get_profiles(graph_spec=graph_spec, samples=samples)
+                self._trt_optimization_profiles = self._get_engine_profiles(graph_spec, samples, onnx_path_autocasted)
 
                 trt_builder = TensorRTBuilder(
                     input_onnx_path=onnx_path_autocasted,
@@ -608,6 +609,26 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         return path
 
+    def _get_engine_profiles(self, graph_spec: GraphSpec, samples: Sequence[Sample], onnx_path: Path) -> list[Profile]:
+        """Create profiles only for the recorded inputs that remain in the ONNX graph."""
+        profiles = self.get_profiles(graph_spec=graph_spec, samples=samples)
+        onnx_input_names = set(ONNXModelInfo(onnx_path).input_names)
+        # ONNX export removes inputs that the graph does not use, and TensorRT rejects profiles that name them.
+        removed_names = set().union(*profiles) - onnx_input_names
+        if not removed_names:
+            return profiles
+
+        logger.info("ONNX export removed unused inputs %s; TensorRT profiles exclude them", sorted(removed_names))
+        engine_profiles = OrderedDict()
+        for profile in profiles:
+            engine_profile = TensorRTProfile()
+            for name, (minimum, optimum, maximum) in profile.items():
+                if name in onnx_input_names:
+                    engine_profile.profile.add(name, minimum, optimum, maximum)
+            # Profiles that differed only in a removed input are now equal.
+            engine_profiles[engine_profile] = True
+        return [profile.profile for profile in engine_profiles]
+
     def _build_standard(
         self, module: nn.Module, graph_spec: GraphSpec, samples: Sequence[Sample], cache_dir: Path
     ) -> Path:
@@ -633,7 +654,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 # Initialize TensorRT builder
                 logger.info("Initializing TensorRT builder")
                 engine_path = self._prepare_trt_engine_path(cache_dir)
-                self._trt_optimization_profiles = self.get_profiles(graph_spec=graph_spec, samples=samples)
+                self._trt_optimization_profiles = self._get_engine_profiles(graph_spec, samples, onnx_path)
 
                 trt_builder = TensorRTBuilder(
                     input_onnx_path=onnx_path,
