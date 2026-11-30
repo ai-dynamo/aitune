@@ -63,7 +63,7 @@ class FrozenSpatialBackend(TorchEagerBackend):
     _build_mode = BuildMode.JUST_IN_TIME
 
     def _infer(self, x):
-        return x.new_zeros(1, 4, 8, 8)
+        return x.new_zeros((1, 4, 8, 8))
 
 
 def test_tuning_rejects_candidate_with_frozen_max_boundary_output(tmp_path):
