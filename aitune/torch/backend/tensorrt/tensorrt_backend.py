@@ -618,7 +618,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         if not removed_names:
             return profiles
 
-        logger.info("ONNX export removed unused inputs %s; TensorRT profiles exclude them", sorted(removed_names))
+        logger.debug("ONNX export removed unused inputs %s; TensorRT profiles exclude them", sorted(removed_names))
         engine_profiles = OrderedDict()
         for profile in profiles:
             engine_profile = TensorRTProfile()
