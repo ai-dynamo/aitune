@@ -38,8 +38,6 @@ class GraphSpec:
         dynamic_shapes (DynamicShapes) - explicit input shape definitions
         post_input_spec (SampleMetadata) - spec which describes the graph input after execution
         forward_effects_spec (ForwardEffectsSpec) - output structure and input mutations captured during recording
-        observed_output_shapes: Maps input shape tuples in recorded tensor order to output shapes by locator.
-            A value of None means the same input shapes produced different output shapes.
     """
 
     name: str
@@ -49,18 +47,6 @@ class GraphSpec:
     forward_effects_spec: ForwardEffectsSpec
     dynamic_shapes: DynamicShapes = field(default_factory=dict)
     post_input_spec: SampleMetadata | None = None
-    observed_output_shapes: dict[tuple[tuple[int, ...], ...], dict[Locator, tuple[int, ...]] | None] = field(
-        default_factory=dict, repr=False, compare=False
-    )
-
-    def __post_init__(self) -> None:
-        """Preserve the input and output shapes from the first forward call.
-
-        Recording creates the graph spec from that call. Later forward calls use
-        update_shapes_seen() to merge new observations into the shape bounds.
-        """
-        if not self.observed_output_shapes:
-            self._record_output_shapes(self.input_spec, self.output_spec)
 
     @staticmethod
     def tensor_name(locator: Locator, spec: TensorSpec, kind: Literal["input", "output"]) -> str:
@@ -81,17 +67,6 @@ class GraphSpec:
             else:
                 self.post_input_spec.update_shapes_seen(post_inputs_metadata)
         self.output_spec.update_shapes_seen(outputs_metadata)
-        self._record_output_shapes(inputs_metadata, outputs_metadata)
-
-    def get_recorded_output_shapes(
-        self, args: tuple, kwargs: dict[str, Any]
-    ) -> Mapping[Locator, tuple[int, ...]] | None:
-        """Return exact output shapes for a recorded input shape with an unambiguous result."""
-        if not self.observed_output_shapes:
-            return None
-        arguments = self.forward_signature.normalize(args, kwargs).arguments
-        input_shapes = tuple(tuple(tensor.shape) for tensor in self.input_spec.flatten_tensors(arguments))
-        return self.observed_output_shapes.get(input_shapes)
 
     def extra_tensor_mutations(self) -> tuple[InputMutation, ...]:
         """Return changed input tensors appended to the graph outputs."""
@@ -231,7 +206,6 @@ class GraphSpec:
             "dynamic_shapes": self.dynamic_shapes,
             "post_input_spec": self.post_input_spec,
             "forward_effects_spec": self.forward_effects_spec,
-            "observed_output_shapes": self.observed_output_shapes,
         }
 
     @staticmethod
@@ -247,7 +221,6 @@ class GraphSpec:
             forward_effects_spec=data["forward_effects_spec"],
             dynamic_shapes=data["dynamic_shapes"],
             post_input_spec=data.get("post_input_spec"),
-            observed_output_shapes=data.get("observed_output_shapes", {}),
         )
 
     def __str__(self) -> str:
@@ -257,18 +230,6 @@ class GraphSpec:
     def __repr__(self) -> str:
         """Return representation of GraphSpec."""
         return self.__str__()
-
-    def _record_output_shapes(self, inputs: SampleMetadata, outputs: SampleMetadata) -> None:
-        """Keep concrete shape pairs separately from the per-axis bounds used for compilation."""
-        if any(spec.shape != spec.min_shape or spec.shape != spec.max_shape for spec in inputs.tensor_specs):
-            return
-        if any(spec.shape != spec.min_shape or spec.shape != spec.max_shape for spec in outputs.tensor_specs):
-            return
-        inputs_by_path = dict(inputs.tensor_data)
-        key = tuple(tuple(inputs_by_path[locator].min_shape) for locator, _ in self.input_spec.tensor_data)
-        output_shapes = {locator: tuple(spec.min_shape) for locator, spec in outputs.tensor_data}
-        if self.observed_output_shapes.setdefault(key, output_shapes) != output_shapes:
-            self.observed_output_shapes[key] = None
 
     @cached_property
     def _output_reconstruction(self) -> OutputReconstruction | None:

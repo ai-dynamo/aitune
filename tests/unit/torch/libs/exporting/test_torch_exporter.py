@@ -136,7 +136,7 @@ def test_export_retries_rejected_constraints_with_bounded_dynamic_hints(mocker):
     export = mocker.patch("torch.export.export", side_effect=reject_explicit_constraints)
 
     result = TorchExporter(
-        use_auto=False,
+        use_dynamic=False,
         strict=False,
         fallback_to_dynamic_hints=True,
     ).export(model, sample, graph_spec)
@@ -153,13 +153,13 @@ def test_export_retries_rejected_constraints_with_bounded_dynamic_hints(mocker):
     assert output[0].shape == (1, 4, 48, 48)
 
 
-@pytest.mark.parametrize("use_auto", [True, False], ids=["automatic", "bounded"])
-def test_export_supports_nested_dynamic_inputs(use_auto):
+@pytest.mark.parametrize("use_dynamic", [True, False], ids=["dynamic-hints", "bounded"])
+def test_export_supports_nested_dynamic_inputs(use_dynamic):
     model = ToyNestedInputModel().eval()
     samples = model.samples(batch_sizes=[2, 4])
     graph_spec = model.graph_spec(batch_sizes=[2, 4])
 
-    export_result = TorchExporter(use_auto=use_auto).export(model, samples[0], graph_spec)
+    export_result = TorchExporter(use_dynamic=use_dynamic).export(model, samples[0], graph_spec)
     exported_module = export_result.exported_program.module(**_MODULE_GUARD_KWARGS)
 
     assert export_result.dynamic_shapes is not None

@@ -80,11 +80,6 @@ Because of these differences, a backend that fails on one model may succeed on a
 Strategies validate both correctness and performance before accepting a tuned backend. By default, AITune profiles a
 `TorchEagerBackend` baseline and avoids selecting an optimization that does not improve performance.
 
-Boundary checks compare concrete output shapes when recording observed a single output shape for the same
-input shapes. For synthetic boundaries without a matching observation, or when the same input shapes produced
-different outputs, the checks validate the output tensor paths, ranks, and fixed dimensions. Boundary checks
-do not compare numerical values or reject NaN/Inf because resized inputs can contain values unsuitable for the model.
-
 Most users do not need to configure this behavior. For diagnostic analytics or to skip the eager comparison, see
 [Performance Validation](../advanced/tuning_workflow.md#performance-validation).
 
