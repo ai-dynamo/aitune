@@ -4,10 +4,10 @@
 
 import logging
 import math
-from dataclasses import dataclass
 from enum import Enum
 
 from polygraphy.backend.trt import Profile
+from pydantic import BaseModel, ConfigDict, Field
 
 from aitune.torch.module.forward_signature import ForwardInputPath, validate_forward_input_path
 from aitune.torch.utils.tensor import format_tensor_name
@@ -126,8 +126,7 @@ class TensorRTBucketStrategy(Enum):
     LOG = "log"
 
 
-@dataclass(frozen=True)
-class DynamicTensorRTProfiles:
+class DynamicTensorRTProfiles(BaseModel):
     """Bucket the widest recorded non-batch dimension at build time.
 
     Attributes:
@@ -135,15 +134,10 @@ class DynamicTensorRTProfiles:
         num_buckets: Maximum number of profiles to generate.
     """
 
-    strategy: TensorRTBucketStrategy
-    num_buckets: int
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
-    def __post_init__(self) -> None:
-        """Validate the bucket settings."""
-        if not isinstance(self.strategy, TensorRTBucketStrategy):
-            raise ValueError("strategy must be a TensorRTBucketStrategy")
-        if isinstance(self.num_buckets, bool) or not isinstance(self.num_buckets, int) or self.num_buckets < 1:
-            raise ValueError("num_buckets must be a positive integer")
+    strategy: TensorRTBucketStrategy
+    num_buckets: int = Field(ge=1, strict=True)
 
 
 def compute_bucket_boundaries(
