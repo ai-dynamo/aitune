@@ -11,10 +11,17 @@ import torch
 from generator import TOKEN_LENGTHS, TOKENIZER_REPO, TOKENIZER_REVISION, FiQABatchGenerator
 from torch import nn
 from torch.nn.functional import cosine_similarity
-from transformers import AutoModel
+from transformers import ModernBertForMaskedLM
 
 from aitune.torch import LocalTorchStorage, Module, OneBackendStrategy, save, tune
-from aitune.torch.backend import DynamicTensorRTProfiles, TensorRTBackend, TensorRTBackendConfig, TensorRTBucketStrategy
+from aitune.torch.backend import (
+    DynamicTensorRTProfiles,
+    TensorRTBackend,
+    TensorRTBackendConfig,
+    TensorRTBucketStrategy,
+    TensorRTProfile,
+    TensorRTProfileMode,
+)
 from aitune.torch.config import config as global_config
 from aitune.torch.dataloader import DynamicShapeDataset
 from aitune.torch.module.tuned_module import TunedModule
@@ -23,20 +30,16 @@ from aitune.torch.module_registry import MODULE_REGISTRY
 BATCH_SIZES = (1, 8, 32)
 MIN_COSINE = 0.99
 BACKENDS = {
-    f"trt-{strategy.value}-{count}": DynamicTensorRTProfiles(strategy=strategy, num_buckets=count)
-    for strategy, count in (
-        (TensorRTBucketStrategy.LINEAR, 4),
-        (TensorRTBucketStrategy.LINEAR, 8),
-        (TensorRTBucketStrategy.LOG, 4),
-        (TensorRTBucketStrategy.LOG, 8),
-    )
+    "trt-default": TensorRTProfileMode.SINGLE,
+    "trt-linear-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=4),
+    "trt-log-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=4),
 }
 
 
 class ModernBERT(nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.encoder = AutoModel.from_pretrained(
+        self.encoder = ModernBertForMaskedLM.from_pretrained(
             TOKENIZER_REPO,
             revision=TOKENIZER_REVISION,
             attn_implementation="sdpa",
@@ -45,7 +48,7 @@ class ModernBERT(nn.Module):
         )
 
     def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
-        return self.encoder(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
+        return self.encoder(input_ids=input_ids, attention_mask=attention_mask).logits
 
 
 @torch.no_grad()
@@ -61,14 +64,17 @@ def main() -> None:
 
     configure_precision()
     generator = FiQABatchGenerator(seed=0)
-    samples = _tuning_samples(generator)
-    validation_batches = [gpu_batch(generator.batch(size)) for size in BATCH_SIZES]
+    widths = (TOKEN_LENGTHS.start, TOKEN_LENGTHS.stop - 1)
+    samples = DynamicShapeDataset([
+        {key: value[0] for key, value in gpu_batch(generator.fixed_batch(1, width)).items()} for width in widths
+    ])
+    print(f"Tuning samples: {widths} tokens; recording batch sizes {BATCH_SIZES}")
     global_config.max_num_samples_stored = len(samples) * len(BATCH_SIZES)
     global_config.cache_dir = args.output / "aitune-cache"
     eager = ModernBERT().eval().to("cuda")
     storage = LocalTorchStorage(base_folder=args.output, remove_checkpoint_after_tune=True)
     for name, profiles in BACKENDS.items():
-        config = TensorRTBackendConfig(profiles=profiles, enable_tf32=False)
+        config = TensorRTBackendConfig(profiles=profiles, enable_tf32=False, use_cuda_graphs=False)
         strategy = OneBackendStrategy(TensorRTBackend(config))
         strategy.enable_find_max_batch_size(False)
         strategy.enable_performance_validation(False)
@@ -78,13 +84,9 @@ def main() -> None:
             start = perf_counter()
             tune(model, samples, batch_sizes=list(BATCH_SIZES), device="cuda", ignore_failing_modules=False)
             build_seconds = perf_counter() - start
-            get_backend(model)
-            minimum, maximum, _ = validate(model, eager, validation_batches)
+            check_profiles(name, get_backend(model), profiles)
             save(model, f"{name}.ait", storage=storage)
-            print(
-                f"Saved {args.output / (name + '.ait')}: build {build_seconds:.2f} s, "
-                f"min cosine {minimum:.6f}, max abs error {maximum:.3g}"
-            )
+            print(f"Saved {args.output / (name + '.ait')}: build {build_seconds:.2f} s")
         finally:
             model.deactivate()
             MODULE_REGISTRY.unregister(model.name)
@@ -134,16 +136,21 @@ def validate(run, eager, batches, backend: TensorRTBackend | None = None) -> tup
     return minimum, maximum, profiles
 
 
-def _tuning_samples(generator: FiQABatchGenerator) -> DynamicShapeDataset:
-    targets = {TOKEN_LENGTHS.start, TOKEN_LENGTHS.stop - 1}
-    samples = [{name: tensor[0] for name, tensor in gpu_batch(generator.batch(1)).items()}]
-    while targets:
-        batch = generator.batch(1)
-        width = len(batch["input_ids"][0])
-        if width in targets:
-            samples.append({name: tensor[0] for name, tensor in gpu_batch(batch).items()})
-            targets.remove(width)
-    return DynamicShapeDataset(samples)
+def check_profiles(name: str, backend: TensorRTBackend, config: TensorRTProfileMode | DynamicTensorRTProfiles) -> None:
+    profiles = [TensorRTProfile.profile_to_dict(profile) for profile in backend._trt_optimization_profiles]
+    expected = config.num_buckets if isinstance(config, DynamicTensorRTProfiles) else 1
+    if len(profiles) != expected:
+        raise RuntimeError(f"{name} has {len(profiles)} profiles, expected {expected}")
+    covered = {key: [] for key in profiles[0]}
+    for index, profile in enumerate(profiles):
+        print(f"{name} profile {index} (min/opt/max): {profile}")
+        for key, (low, _, high) in profile.items():
+            if low[0] != BATCH_SIZES[0] or high[0] != BATCH_SIZES[-1]:
+                raise RuntimeError(f"{name} profile {index} does not cover batch sizes 1–32")
+            covered[key].extend(range(low[1], high[1] + 1))
+    if any(widths != list(TOKEN_LENGTHS) for widths in covered.values()):
+        raise RuntimeError(f"{name} profiles do not cover all sequence lengths 32–256 exactly once")
+    print(f"{name} covers batch 1–32 and sequence length 32–256")
 
 
 if __name__ == "__main__":

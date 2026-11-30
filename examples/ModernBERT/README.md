@@ -26,12 +26,12 @@ distributed in [BEIR's FiQA dataset](https://huggingface.co/datasets/BeIR/fiqa) 
 passage text and joins titles and bodies with a newline when both are present. See
 [`fiqa_32_256.meta.json`](data/fiqa_32_256.meta.json) for source and tokenizer revisions.
 
-## Compare eager, Inductor, and TensorRT
+## Compare ONNX Runtime CUDA and TensorRT
 
 Clone the AITune branch. Keep `start.sh`, `tune.py`, `generator.py`, `benchmark.py` and
 `data/fiqa_32_256.jsonl` in this directory. `prepare_dataset.py` is only needed to regenerate the data.
-Use an NVIDIA GPU and driver supported by TensorRT 11 and CUDA 13, `uv`, and a C/C++ compiler for
-Inductor. From the repository root, run:
+Use an NVIDIA GPU and driver supported by TensorRT 11 and CUDA 13, and install `uv`.
+From the repository root, run:
 
 ```sh
 bash examples/ModernBERT/start.sh
@@ -39,38 +39,40 @@ bash examples/ModernBERT/start.sh
 
 The launcher installs the example dependencies and editable AITune in `examples/ModernBERT/.venv`.
 It selects CUDA 13.0 PyTorch by default; set `TORCH_BACKEND=auto` to let `uv` pick a wheel.
-The first run needs access to the package indexes and Hugging Face for the pinned model and
-tokenizer. Pass a run directory as the first argument, or use the default timestamped
+The launcher installs CUDA 13 ONNX Runtime and downloads the official FP32 `onnx/model.onnx` at the
+pinned revision. Set `MODERNBERT_ONNX` to use a local copy. The first run also needs Hugging Face
+access for the weights and tokenizer. Pass a run directory as the first argument, or use the timestamped
 `examples/ModernBERT/checkpoints/` subdirectory.
 
 To run the steps separately in an environment with the same dependencies:
 
 ```sh
 python examples/ModernBERT/tune.py --output /path/to/run
-python examples/ModernBERT/benchmark.py --checkpoints /path/to/run --output /path/to/run/results.json
+python examples/ModernBERT/benchmark.py --onnx /path/to/model.onnx \
+    --checkpoints /path/to/run --output /path/to/run/results.json
 ```
 
-The tuning step uses the pinned ModernBERT-base encoder in FP32 with TF32 disabled. It records FiQA
-inputs spanning 32–256 tokens and saves four `.ait` checkpoints. Rebuild the checkpoints on the
-GPU where you will benchmark them.
+TensorRT tunes the same pinned ModernBERT masked language model as ONNX Runtime. Both return
+FP32 logits with TF32 disabled. The tuning dataset has exactly two FiQA passages: one of 32 tokens
+and one of 256 tokens. AITune repeats each sample at batch sizes 1, 8, and 32. It prints every
+min/opt/max shape and checks full coverage of batch 1–32 and length 32–256 before saving.
+Rebuild the TensorRT checkpoints on the GPU where you benchmark them.
 
 | Checkpoint | Inclusive sequence-length buckets |
 |---|---|
+| `trt-default.ait` | 32–256 (default single dynamic profile, no buckets) |
 | `trt-linear-4.ait` | 32–88, 89–144, 145–200, 201–256 |
-| `trt-linear-8.ait` | 32–60, 61–88, 89–116, 117–144, 145–172, 173–200, 201–228, 229–256 |
 | `trt-log-4.ait` | 32–54, 55–91, 92–153, 154–256 |
-| `trt-log-8.ait` | 32–42, 43–54, 55–70, 71–91, 92–118, 119–153, 154–198, 199–256 |
 
-The benchmark loads these checkpoints and replays the same 128 FiQA batches per size (1, 8, 32)
-through eager, dynamic `torch.compile` with Inductor, and TensorRT. The replay seed differs from
-tuning. Latencies include CUDA synchronization but exclude warmup, validation, and transfers.
-`tune.py` prints the TensorRT build times. The JSON records TensorRT checkpoint load times and
-Inductor compilation and warmup time.
-The benchmark reports throughput and speedup against both baselines. It requires a minimum cosine
-of 0.99 against eager on non-padding tokens and reports the maximum absolute error.
-The JSON includes each batch's active profile and reports unused profiles. Longer passages
-determine the padded width of a batch, so larger batches can rarely use the shortest profiles.
+The benchmark runs two workloads at batch sizes 1, 8, and 32:
 
-The launcher defaults to one Inductor compile thread to avoid a closed worker pool error.
-Set `TORCHINDUCTOR_COMPILE_THREADS` before launching to override it. If running the benchmark
-directly and the worker pool fails, retry with `TORCHINDUCTOR_COMPILE_THREADS=1`.
+1. **Whole distribution:** Replay the same 128 seeded FiQA batches per batch size on every runtime.
+2. **Bucket edges:** Repeat one fixed FiQA batch 64 times at each bucket start and end:
+   32, 54, 55, 88, 89, 91, 92, 144, 145, 153, 154, 200, 201, and 256.
+
+The baseline must load ONNX Runtime's CUDA Execution Provider. CUDA I/O binding keeps inputs and
+logits on-device, although ONNX Runtime may schedule some shape operations on the CPU. Latencies
+include CUDA synchronization but exclude warmup, validation, and input transfers. The benchmark
+reports throughput and speedups against ONNX Runtime. It requires a minimum cosine of 0.99 on
+non-padding tokens and reports maximum absolute logit error. JSON includes individual latencies,
+loaded profile shapes, and profile usage.
