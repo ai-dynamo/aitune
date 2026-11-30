@@ -14,9 +14,7 @@ NVTX and hardware metrics are disabled by default to avoid overhead in productio
 
 ## Tuning Telemetry
 
-Use tuning telemetry to see why a backend was selected or rejected. The
-[Observability guide](../../learn/observability.md#tuning-telemetry) covers the report location, path overrides,
-per-rank filenames, and how to snapshot reports during a run.
+Use tuning telemetry to see why a backend was selected or rejected. The [Observability guide](../../learn/observability.md#tuning-telemetry) covers the report location, path overrides, per-rank filenames, and how to snapshot reports during a run.
 
 ## NVTX Profiling
 
