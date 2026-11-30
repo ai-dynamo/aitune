@@ -47,7 +47,7 @@ class QueryKeyNorm(nn.Module):
         """Multiply the normalized queries and keys of each head and project the result."""
         query = self.query_norm(self.query(x).unflatten(-1, (HEADS, -1)))
         key = self.key_norm(self.key(x).unflatten(-1, (HEADS, -1)))
-        return self.output((query * key).flatten(1))
+        return self.output((query * key).flatten(-2))
 
 
 def make_query_key_norm(device: torch.device, seed: int = 0) -> nn.Module:
@@ -88,10 +88,10 @@ def test_rms_norm_jit_tuning(case: BackendCase, device: torch.device):
     assert_matches_eager(model, make_query_key_norm(device), device, case.tolerance, batch_sizes=(3,), seeds=(7,))
 
 
-@pytest.mark.matrix("aot_tuning.models.rms-norm-legacy-onnx-export/{backend_id}")
-@pytest.mark.parametrize("backend_id", LEGACY_ONNX_EXPORT_BACKENDS)
-def test_rms_norm_legacy_onnx_export(backend_id: str, device: torch.device, tmp_path):
+@pytest.mark.matrix("aot_tuning.models.rms-norm-legacy-onnx-export/{onnx_backend}")
+@pytest.mark.parametrize("onnx_backend", LEGACY_ONNX_EXPORT_BACKENDS)
+def test_rms_norm_legacy_onnx_export(onnx_backend: str, device: torch.device, tmp_path):
     """The legacy ONNX tracer has no translation for `aten::rms_norm` at any opset that it supports."""
-    backend = LEGACY_ONNX_EXPORT_BACKENDS[backend_id]()
+    backend = LEGACY_ONNX_EXPORT_BACKENDS[onnx_backend]()
     model_factory = partial(make_query_key_norm, device)
     run_lifecycle(backend, model_factory, make_input(device), tmp_path / "model.ait", TENSORRT_FP32)
