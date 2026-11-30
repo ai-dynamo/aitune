@@ -129,6 +129,8 @@ class TensorRTBucketStrategy(Enum):
 class DynamicTensorRTProfiles(BaseModel):
     """Bucket the widest recorded non-batch dimension at build time.
 
+    Each profile uses the bucket midpoint, rounded down, as the optimal size.
+
     Attributes:
         strategy: How to place bucket ends.
         num_buckets: Maximum number of profiles to generate.
@@ -151,7 +153,6 @@ def compute_bucket_boundaries(
     - LINEAR: `ceil(low - 1 + k * (high - low + 1) / num_buckets)`
     - LOG: `ceil(low * (high / low) ** (k / num_buckets))`
 
-    The caller uses the bucket end as the profile `opt`, because the end is the largest size in the bucket.
     If the range has fewer distinct ends than `num_buckets`, the function drops the empty buckets and
     returns fewer buckets. The buckets still cover the full range.
 
