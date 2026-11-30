@@ -160,9 +160,7 @@ class TensorRTBackendConfig(BackendConfig):
         if isinstance(data, list):
             return [TensorRTProfile.from_dict(profile) for profile in data]
         if isinstance(data, dict):
-            data = dict(data)
-            data["strategy"] = TensorRTBucketStrategy(data["strategy"])
-            return DynamicTensorRTProfiles(**data)
+            return DynamicTensorRTProfiles.model_validate(data)
         return TensorRTProfileMode(data)
 
     @classmethod
@@ -194,7 +192,7 @@ class TensorRTBackendConfig(BackendConfig):
         elif isinstance(self.profiles, TensorRTProfileMode):
             state_dict["profiles"] = self.profiles.value
         elif isinstance(self.profiles, DynamicTensorRTProfiles):
-            state_dict["profiles"]["strategy"] = self.profiles.strategy.value
+            state_dict["profiles"] = self.profiles.model_dump(mode="json")
         if self.quantization_config is not None:
             state_dict["quantization_config"] = {
                 "_type": type(self.quantization_config).__name__,

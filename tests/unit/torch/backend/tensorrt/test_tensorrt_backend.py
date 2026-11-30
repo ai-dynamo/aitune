@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 from polygraphy.backend.trt import Profile
+from pydantic import ValidationError
 
 from aitune.exceptions import AITuneUserInputError
 from aitune.records import (
@@ -1111,7 +1112,7 @@ def test_get_profiles_uses_backend_safe_compound_names():
     ],
 )
 def test_dynamic_profiles_bucket_widest_non_batch_dimension(strategy, bounds):
-    backend = TensorRTBackend(TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(strategy, num_buckets=3)))
+    backend = TensorRTBackend(TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(strategy=strategy, num_buckets=3)))
     small = (torch.empty(1, 2, 32), torch.empty(1, 6, 32))
     graph_spec = make_graph_spec(_two_inputs, (small, {}), batch_size=1)
     update_input_spec(graph_spec, ((torch.empty(300, 2, 32), torch.empty(300, 6, 32)), {}), batch_size=300)
@@ -1128,7 +1129,7 @@ def test_dynamic_profiles_bucket_widest_non_batch_dimension(strategy, bounds):
 
 def test_dynamic_profiles_log_rejects_zero_minimum():
     backend = TensorRTBackend(
-        TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(TensorRTBucketStrategy.LOG, num_buckets=3))
+        TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=3))
     )
     graph_spec = make_graph_spec(_single_input, ((torch.empty(1, 0),), {}), batch_size=1)
     update_input_spec(graph_spec, ((torch.empty(1, 32),), {}), batch_size=1)
@@ -1140,7 +1141,7 @@ def test_dynamic_profiles_log_rejects_zero_minimum():
 @pytest.mark.parametrize("max_batch_size", [1, 8])
 def test_dynamic_profiles_use_single_profile_without_non_batch_variation(max_batch_size):
     backend = TensorRTBackend(
-        TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(TensorRTBucketStrategy.LINEAR, num_buckets=4))
+        TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=4))
     )
     graph_spec = make_graph_spec(_single_input, ((torch.empty(1, 32),), {}), batch_size=1)
     update_input_spec(graph_spec, ((torch.empty(max_batch_size, 32),), {}), batch_size=max_batch_size)
@@ -1154,7 +1155,7 @@ def test_dynamic_profiles_use_single_profile_without_non_batch_variation(max_bat
 
 def test_dynamic_profiles_reject_explicit_module_shapes():
     backend = TensorRTBackend(
-        TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(TensorRTBucketStrategy.LOG, num_buckets=3))
+        TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=3))
     )
     graph_spec = make_graph_spec(_single_input, ((torch.empty(1, 32),), {}), batch_size=1)
     graph_spec.dynamic_shapes = {"x": (BatchDim("batch", min=1, opt=2, max=8), 32)}
@@ -1164,11 +1165,17 @@ def test_dynamic_profiles_reject_explicit_module_shapes():
 
 
 def test_dynamic_profiles_config_round_trip():
-    config = TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(TensorRTBucketStrategy.LOG, num_buckets=3))
+    config = TensorRTBackendConfig(profiles=DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=3))
     serialized = json.loads(json.dumps(config.to_dict()))
 
     assert serialized["profiles"] == {"strategy": "log", "num_buckets": 3}
     assert TensorRTBackendConfig.from_dict(serialized) == config
+
+
+@pytest.mark.parametrize("num_buckets", [0, True, "3"])
+def test_dynamic_profiles_reject_invalid_bucket_count(num_buckets):
+    with pytest.raises(ValidationError, match="num_buckets"):
+        DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=num_buckets)
 
 
 def test_profiles_eq():
