@@ -70,7 +70,7 @@ ait.tune(
 
 ## Save
 
-The `save` function allows you to persist tuned models for later use. It stores tuned and original module weights together in a single file with a `.ait` extension. Apart from the checkpoint file, there is also a SHA hash file.
+The `save` function allows you to persist tuned models for later use. It stores tuned and original module weights together in a single file with a `.ait` extension. The SHA hash file used to verify the checkpoint is stored inside the `.ait` file.
 
 ```python
 # Save the tuned model
@@ -83,11 +83,10 @@ Example output:
 ```bash
 checkpoints/
 ├── tuned_model
-├── tuned_model.ait
-└── tuned_model_sha256_sums.txt
+└── tuned_model.ait
 ```
 
-You can copy the checkpoint file `tuned_model.ait` and SHA sums file to a target host or folder to use it for inference.
+To use the checkpoint for inference on a target host or in another folder, copy only the checkpoint file `tuned_model.ait`.
 
 *Note:* We recommend deploying the `*.ait` package on the same hardware used for tuning to ensure functional and performance compatibility.
 
