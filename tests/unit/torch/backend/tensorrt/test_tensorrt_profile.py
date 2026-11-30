@@ -2,10 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for TensorRTProfile."""
 
+from itertools import pairwise
+
 import pytest
 
 from aitune.exceptions import AITuneUserInputError
-from aitune.torch.backend.tensorrt.tensorrt_profile import TensorRTProfile
+from aitune.torch.backend.tensorrt.tensorrt_profile import (
+    TensorRTBucketStrategy,
+    TensorRTProfile,
+    compute_bucket_boundaries,
+)
 from aitune.torch.utils.tensor import format_tensor_name
 
 
@@ -126,3 +132,76 @@ def test_tensorrt_profile_multiple_inputs(mock_polygraphy_profile):
     assert second_call[1]["min"] == input2_min
     assert second_call[1]["opt"] == input2_opt
     assert second_call[1]["max"] == input2_max
+
+
+LINEAR = TensorRTBucketStrategy.LINEAR
+LOG = TensorRTBucketStrategy.LOG
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "num_buckets", "strategy", "expected"),
+    [
+        (1, 256, 4, LINEAR, [(1, 64), (65, 128), (129, 192), (193, 256)]),
+        (32, 256, 4, LINEAR, [(32, 88), (89, 144), (145, 200), (201, 256)]),
+        (1, 256, 3, LOG, [(1, 7), (8, 41), (42, 256)]),
+        (32, 256, 3, LOG, [(32, 64), (65, 128), (129, 256)]),
+        (
+            1,
+            1024,
+            10,
+            LOG,
+            [(1, 2), (3, 4), (5, 8), (9, 16), (17, 32), (33, 64), (65, 128), (129, 256), (257, 512), (513, 1024)],
+        ),
+        (0, 9, 2, LINEAR, [(0, 4), (5, 9)]),
+    ],
+)
+def test_compute_bucket_boundaries(low, high, num_buckets, strategy, expected):
+    assert compute_bucket_boundaries(low, high, num_buckets, strategy) == expected
+
+
+@pytest.mark.parametrize("strategy", [LINEAR, LOG])
+def test_compute_bucket_boundaries_single_bucket_covers_range(strategy):
+    assert compute_bucket_boundaries(5, 300, 1, strategy) == [(5, 300)]
+
+
+@pytest.mark.parametrize("strategy", [LINEAR, LOG])
+def test_compute_bucket_boundaries_single_value_range(strategy):
+    assert compute_bucket_boundaries(7, 7, 4, strategy) == [(7, 7)]
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "num_buckets", "strategy", "expected"),
+    [
+        (1, 3, 8, LINEAR, [(1, 1), (2, 2), (3, 3)]),
+        (1, 4, 3, LOG, [(1, 2), (3, 3), (4, 4)]),
+        (2, 3, 5, LOG, [(2, 3)]),
+    ],
+)
+def test_compute_bucket_boundaries_drops_empty_buckets(low, high, num_buckets, strategy, expected):
+    assert compute_bucket_boundaries(low, high, num_buckets, strategy) == expected
+
+
+@pytest.mark.parametrize("strategy", [LINEAR, LOG])
+@pytest.mark.parametrize(("low", "high", "num_buckets"), [(1, 1000, 7), (3, 4096, 12), (17, 19, 2), (1, 2**20, 64)])
+def test_compute_bucket_boundaries_are_contiguous(low, high, num_buckets, strategy):
+    buckets = compute_bucket_boundaries(low, high, num_buckets, strategy)
+
+    assert buckets[0][0] == low
+    assert buckets[-1][1] == high
+    assert len(buckets) <= num_buckets
+    assert all(start <= end for start, end in buckets)
+    assert all(next_start == end + 1 for (_, end), (next_start, _) in pairwise(buckets))
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "num_buckets", "strategy"),
+    [
+        (1, 256, 0, LINEAR),
+        (257, 256, 2, LINEAR),
+        (-1, 256, 2, LINEAR),
+        (0, 256, 2, LOG),
+    ],
+)
+def test_compute_bucket_boundaries_rejects_invalid_input(low, high, num_buckets, strategy):
+    with pytest.raises(ValueError):
+        compute_bucket_boundaries(low, high, num_buckets, strategy)
