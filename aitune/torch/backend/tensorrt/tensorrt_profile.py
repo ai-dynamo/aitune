@@ -129,7 +129,7 @@ class TensorRTBucketStrategy(Enum):
 class DynamicTensorRTProfiles(BaseModel):
     """Bucket the widest recorded non-batch dimension at build time.
 
-    Each profile uses the bucket midpoint, rounded down, as the optimal size.
+    Each profile uses the bucket midpoint, adjusted to an even size when possible.
 
     Attributes:
         strategy: How to place bucket ends.
@@ -189,6 +189,17 @@ def compute_bucket_boundaries(
             buckets.append((previous_end + 1, end))
             previous_end = end
     return buckets
+
+
+def get_bucket_optimum(start: int, end: int) -> int:
+    """Return the floor midpoint, preferring the lower adjacent even size within the bucket."""
+    midpoint = (start + end) // 2
+    if midpoint % 2:
+        if midpoint > start:
+            return midpoint - 1
+        if midpoint < end:
+            return midpoint + 1
+    return midpoint
 
 
 def _bucket_end(low: int, high: int, k: int, num_buckets: int, strategy: TensorRTBucketStrategy) -> int:
