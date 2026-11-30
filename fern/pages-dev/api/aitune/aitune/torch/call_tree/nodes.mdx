@@ -19,6 +19,7 @@ Labels come from the adapter that installed the wrappers: object paths in AOT mo
 | [`CallNode`](#aitune-torch-call_tree-nodes-CallNode) | One node of the call tree. |
 | [`CallSignature`](#aitune-torch-call_tree-nodes-CallSignature) | The arguments and results of a group of a node's calls that passed exactly the same leaves, and those calls. |
 | [`Leaf`](#aitune-torch-call_tree-nodes-Leaf) | A leaf of a ``CallSignature``: its name, qualified class name and source. |
+| [`Sample`](#aitune-torch-call_tree-nodes-Sample) | One recorded sample: the arguments the inference function received, and the calls and times recorded on it. |
 | [`TensorLeaf`](#aitune-torch-call_tree-nodes-TensorLeaf) | A ``Leaf`` for a tensor, with its dtype and exact shape. |
 | [`_Source`](#aitune-torch-call_tree-nodes-_Source) | Where a leaf's value was seen before. |
 
@@ -41,7 +42,7 @@ Labels come from the adapter that installed the wrappers: object paths in AOT mo
 
 <Anchor id="aitune-torch-call_tree-nodes-CallNode">
 
-<CodeBlock links={{"aitune.torch.call_tree.nodes.CallPath":"#aitune-torch-call_tree-nodes-CallPath","aitune.torch.call_tree.nodes.CallSignature":"#aitune-torch-call_tree-nodes-CallSignature"}} showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallPath":"#aitune-torch-call_tree-nodes-CallPath","aitune.torch.call_tree.nodes.CallSignature":"#aitune-torch-call_tree-nodes-CallSignature","aitune.torch.call_tree.nodes.Sample":"#aitune-torch-call_tree-nodes-Sample"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 class aitune.torch.CallNode(
@@ -50,13 +51,13 @@ class aitune.torch.CallNode(
     owner_class: str,
     method: str,
     module: torch.nn.Module | None = None,
-    calls: int = 0,
-    time_ms: float = 0.0,
-    bytes_in: int = 0,
-    bytes_out: int = 0,
+    total_bytes_in: int = 0,
+    total_bytes_out: int = 0,
     signatures: list[aitune.torch.call_tree.nodes.CallSignature] = list(),
     children: list[aitune.torch.call_tree.nodes.CallPath] = list(),
-    first_seen: int = 0
+    first_seen: int = 0,
+    inside_compiled_part: bool = False,
+    _samples: list[aitune.torch.call_tree.nodes.Sample] | None = None
 )
 ```
 
@@ -69,13 +70,12 @@ class aitune.torch.CallNode(
 
 One node of the call tree.
 
-``bytes_in`` and ``bytes_out`` measure the tensor data passed into and returned from the node's calls. Only
-tensors count, each as ``numel() * element_size()``, and a tensor passed twice in one call counts once. Tensors
-inside lists, tuples, dicts and ``ModelOutput`` count too; ``UserDict``s, such as transformers'
-``BatchFeature`` and ``BatchEncoding``, are walked into their values, and dataclass instances into their fields.
-Everything else counts as 0 bytes: numbers, strings, ``None``, and objects such as a ``DynamicCache`` or
-``StaticCache``, including the tensors they hold. The ``signatures`` are recorded by the same walk and also list
-the non-tensor objects by type.
+``total_bytes_in`` and ``total_bytes_out`` measure the tensor data passed into and returned from the node's calls.
+Only tensors count, each as ``numel() * element_size()``, and a tensor passed twice in one call counts once. Tensors
+inside lists, tuples, dicts and ``ModelOutput`` count too; ``UserDict``s, such as transformers' ``BatchFeature`` and
+``BatchEncoding``, are walked into their values, and dataclass instances into their fields. Everything else counts
+as 0 bytes: numbers, strings, ``None``, and objects such as a ``DynamicCache`` or ``StaticCache``, including the
+tensors they hold. The ``signatures`` are recorded by the same walk and also list the non-tensor objects by type.
 
 **Example**
 
@@ -89,17 +89,14 @@ the non-tensor objects by type.
 ('forward &gt; dit_forward', ('root.forward',))
 
 
-<ParamField path="bytes_in" type="int = 0">
-Tensor bytes in the arguments, summed over all recorded iterations. Bytes per call:
-``bytes_in / calls``.
+<ParamField path="_samples" type="list[Sample] | None = field(default=None, repr=False, compare=False)">
 </ParamField>
 
-<ParamField path="bytes_out" type="int = 0">
-Tensor bytes in the results, summed over all recorded iterations.
-</ParamField>
+<ParamField path="calls_per_sample" type="list[int]">
+Number of the node's calls in each sample: entry ``i`` is for ``CallTree.samples[i]``.
 
-<ParamField path="calls" type="int = 0">
-Number of calls over all recorded iterations.
+Read from the tree's samples: 0 for a sample that made no call of the node. ``CallSignature.call_indices``
+number the calls across samples in this order.
 </ParamField>
 
 <ParamField path="children" type="list[CallPath] = field(default_factory=list)">
@@ -108,6 +105,13 @@ Call paths of the called nodes in first-call order.
 
 <ParamField path="first_seen" type="int = 0">
 Position of the node's first call among all nodes.
+</ParamField>
+
+<ParamField path="inside_compiled_part" type="bool = False">
+Whether the call runs inside a compiled part, so the timing pass cannot time it (it
+runs compiled there). The compiled part's own call is not inside it and is timed as one call. Calls
+below a ``torch.compiler.disable``'d call inside a compiled part count as inside too: they run
+eagerly, but the timing pass does not see the disabled call, so it cannot match them to their nodes.
 </ParamField>
 
 <ParamField path="label" type="str">
@@ -141,13 +145,56 @@ The call path in written form (``forward > dit_forward``): its call labels, oute
 
 <ParamField path="signatures" type="list[CallSignature] = field(default_factory=list)">
 The distinct ``CallSignature``s of the node's calls, in first-seen order; each records the
-start-order indices of the calls that had it, so ``sum(len(s.call_indices)) == calls`` and every index
+start-order indices of the calls that had it, so ``sum(len(s.call_indices)) == total_calls`` and every index
 appears exactly once. A signature whose calls raised has ``outputs`` None.
 </ParamField>
 
-<ParamField path="time_ms" type="float = 0.0">
-Time in milliseconds over all recorded iterations.
+<ParamField path="time_ms_per_sample" type="list[float] | None">
+Time of the node's timed calls in each sample, in milliseconds: entry ``i`` is for ``CallTree.samples[i]``.
+
+Read from the tree's samples: 0.0 for a sample in which the node was not timed. None when the node was never
+timed: it runs inside a compiled part, lies deeper than ``max_timing_depth``, or no replay ran it.
+
+The times come from the timing pass's replays, the calls from the structure pass. On a node the
+diverged-replay warning names, the two can describe different calls, so ``time_ms_per_sample[i] /
+calls_per_sample[i]`` is not the mean time per call there.
 </ParamField>
+
+<ParamField path="total_bytes_in" type="int = 0">
+Total tensor bytes in the arguments over all calls and recorded samples. Bytes per call:
+``total_bytes_in / total_calls``.
+</ParamField>
+
+<ParamField path="total_bytes_out" type="int = 0">
+Total tensor bytes in the results over all calls and recorded samples.
+</ParamField>
+
+<ParamField path="total_calls" type="int">
+Number of the node's calls over all samples: the sum of ``calls_per_sample``.
+</ParamField>
+
+<ParamField path="total_time_ms" type="float | None">
+Time of the node's calls over all samples, in milliseconds; None when the node was never timed.
+
+The sum of ``time_ms_per_sample``. Per call: ``total_time_ms / total_calls``.
+</ParamField>
+<Anchor id="aitune-torch-call_tree-nodes-CallNode-_tree_samples">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.Sample":"#aitune-torch-call_tree-nodes-Sample"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallNode._tree_samples() -> list[aitune.torch.call_tree.nodes.Sample]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+The tree's samples, which the per-sample values are read from.
+
+
+</Indent>
 <Anchor id="aitune-torch-call_tree-nodes-CallNode-calls_passing">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
@@ -226,13 +273,13 @@ rank synchronization.
 **Example**
 
 &gt;&gt;&gt; import torch
-&gt;&gt;&gt; from aitune.torch.call_tree.recorder import CallRecorder
+&gt;&gt;&gt; from aitune.torch.call_tree.recording import StructureRecorder
 &gt;&gt;&gt; class Cache: ...
 &gt;&gt;&gt; class Layer(torch.nn.Module):
 ...     def forward(self, x, state=None):
 ...         return x
-&gt;&gt;&gt; recorder, layer = CallRecorder(), Layer()
-&gt;&gt;&gt; with recorder:
+&gt;&gt;&gt; recorder, layer = StructureRecorder(), Layer()
+&gt;&gt;&gt; with recorder, recorder.record_sample():
 ...     for args in (
 ...         ((torch.zeros(1, 4, 8),), &#123;"state": Cache()&#125;),
 ...         ((torch.zeros(1, 4, 8),), &#123;&#125;),
@@ -257,8 +304,8 @@ rank synchronization.
 
 <ParamField path="call_indices" type="list[int] = field(default_factory=list)">
 The indices (0-based) of the node's calls with exactly this signature. Indices count the node's
-calls in the order they started, across all iterations — the order ``CallTree.sequences`` records —
-not reset per iteration.
+calls in the order they started, across all samples — the order ``CallNode.calls_per_sample`` counts —
+not reset per sample.
 </ParamField>
 
 <ParamField path="inputs" type="dict[str, Leaf] = field(default_factory=dict)">
@@ -309,6 +356,52 @@ global, passed from outside the recorded calls, or not supporting weak reference
 </ParamField>
 
 <ParamField path="type" type="str">
+</ParamField>
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-nodes-Sample">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.Leaf":"#aitune-torch-call_tree-nodes-Leaf","aitune.torch.call_tree.nodes.CallPath":"#aitune-torch-call_tree-nodes-CallPath"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.call_tree.Sample(
+    inputs: dict[str, aitune.torch.call_tree.nodes.Leaf] = dict(),
+    calls: dict[aitune.torch.call_tree.nodes.CallPath, int] = dict(),
+    time_ms: dict[aitune.torch.call_tree.nodes.CallPath, float] = dict()
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+One recorded sample: the arguments the inference function received, and the calls and times recorded on it.
+
+``inputs`` follows the rules of ``CallSignature.inputs``: tensors become ``TensorLeaf``s with dtype and shape,
+other objects ``Leaf``s with their type, and primitives such as numbers and strings are left out. Positional
+arguments are named ``args[0]``, ``args[1]``, ..., keyword arguments by their name, with the usual suffixes for
+nested values, such as ``args[0]['pixel_values']``. A keyword argument named ``args`` becomes ``kwargs['args']``,
+so it cannot collide with the positional arguments.
+
+
+<ParamField path="calls" type="dict[CallPath, int] = field(default_factory=dict)">
+Number of calls per node in this sample, by call path, written by the structure pass. A missing
+node made no call.
+</ParamField>
+
+<ParamField path="inputs" type="dict[str, Leaf] = field(default_factory=dict)">
+The sample's argument leaves by ``Leaf.name``, described when the sample started. ``inspect`` warns
+when the timing pass reads different inputs for a sample, for example from a shuffling ``DataLoader``;
+the check runs before every replay, so it also catches an inference that changes its inputs in place.
+Inputs that differ only in their values, not in types, dtypes or shapes, are not detected.
+</ParamField>
+
+<ParamField path="time_ms" type="dict[CallPath, float] = field(default_factory=dict)">
+Timed milliseconds per node in this sample, by call path, written by the timing pass. A missing
+node was not timed in this sample.
 </ParamField>
 </Indent>
 

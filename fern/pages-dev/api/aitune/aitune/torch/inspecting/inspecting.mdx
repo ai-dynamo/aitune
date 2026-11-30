@@ -12,10 +12,13 @@ Inspecting and patching modules.
 
 | Name | Description |
 |------|-------------|
-| [`_record_call_tree`](#aitune-torch-inspecting-inspecting-_record_call_tree) | Record the call tree in a pass of its own, resolving the recorder's events after every inference. |
+| [`_pass_on_all_ranks`](#aitune-torch-inspecting-inspecting-_pass_on_all_ranks) | Enter and exit ``recorder`` so that a failure on any rank stops every rank. |
+| [`_record_call_tree`](#aitune-torch-inspecting-inspecting-_record_call_tree) | Record the call tree without times, then time it in a second pass, each sample once per depth it reaches. |
+| [`_record_structure`](#aitune-torch-inspecting-inspecting-_record_structure) | Record the call tree's structure, one inference per sample. |
 | [`_reset_total_execution_time`](#aitune-torch-inspecting-inspecting-_reset_total_execution_time) | Reset the timings of the modules. |
 | [`_run_inference`](#aitune-torch-inspecting-inspecting-_run_inference) | Run one complete inference in lockstep across distributed ranks. |
 | [`_synchronize_inspection_result`](#aitune-torch-inspecting-inspecting-_synchronize_inspection_result) | Order local modules and apply timings using rank zero's inspection result. |
+| [`_time_call_tree`](#aitune-torch-inspecting-inspecting-_time_call_tree) | Time the tree's nodes in place, replaying each sample once per depth its calls reach. |
 | [`_warmup`](#aitune-torch-inspecting-inspecting-_warmup) | Warmup the model by running it on a few samples. |
 | [`inspect`](#aitune-torch-inspecting-inspecting-inspect) | Inspect provided callable object searching for nn.Module members executed as part of forward pass. |
 
@@ -31,13 +34,58 @@ Inspecting and patching modules.
 
 ### API
 
+<Anchor id="aitune-torch-inspecting-inspecting-_pass_on_all_ranks">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.CallRecorder":"../call_tree/recording/call_recorder.mdx#aitune-torch-call_tree-recording-call_recorder-CallRecorder"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspecting.inspecting._pass_on_all_ranks(
+    recorder: aitune.torch.call_tree.recording.CallRecorder,
+    name: str
+) -> collections.abc.Generator[None, None, None]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Enter and exit ``recorder`` so that a failure on any rank stops every rank.
+
+
+</Indent>
+
 <Anchor id="aitune-torch-inspecting-inspecting-_record_call_tree">
 
-<CodeBlock links={{"aitune.torch.call_tree.recorder.CallRecorder":"../call_tree/recorder.mdx#aitune-torch-call_tree-recorder-CallRecorder","aitune.torch.dataloader.DatasetLike":"../dataloader.mdx#aitune-torch-dataloader-DatasetLike","aitune.torch.dataloader.DataLoaderFactory":"../dataloader.mdx#aitune-torch-dataloader-DataLoaderFactory","aitune.torch.call_tree.call_tree.CallTree":"../call_tree/call_tree.mdx#aitune-torch-call_tree-call_tree-CallTree"}} showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.call_tree.recording.StructureRecorder":"../call_tree/recording/structure_recorder.mdx#aitune-torch-call_tree-recording-structure_recorder-StructureRecorder","aitune.torch.dataloader.DatasetLike":"../dataloader.mdx#aitune-torch-dataloader-DatasetLike","aitune.torch.dataloader.DataLoaderFactory":"../dataloader.mdx#aitune-torch-dataloader-DataLoaderFactory","aitune.torch.call_tree.call_tree.CallTree":"../call_tree/call_tree.mdx#aitune-torch-call_tree-call_tree-CallTree"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 aitune.torch.inspecting.inspecting._record_call_tree(
-    recorder: aitune.torch.call_tree.recorder.CallRecorder,
+    recorder: aitune.torch.call_tree.recording.StructureRecorder,
+    inference_function: collections.abc.Callable,
+    dataset: aitune.torch.dataloader.DatasetLike | aitune.torch.dataloader.DataLoaderFactory | torch.Tensor,
+    number_of_iterations: int,
+    max_timing_depth: int | None = None
+) -> aitune.torch.call_tree.call_tree.CallTree
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Record the call tree without times, then time it in a second pass, each sample once per depth it reaches.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-inspecting-inspecting-_record_structure">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.StructureRecorder":"../call_tree/recording/structure_recorder.mdx#aitune-torch-call_tree-recording-structure_recorder-StructureRecorder","aitune.torch.dataloader.DatasetLike":"../dataloader.mdx#aitune-torch-dataloader-DatasetLike","aitune.torch.dataloader.DataLoaderFactory":"../dataloader.mdx#aitune-torch-dataloader-DataLoaderFactory","aitune.torch.call_tree.call_tree.CallTree":"../call_tree/call_tree.mdx#aitune-torch-call_tree-call_tree-CallTree"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspecting.inspecting._record_structure(
+    recorder: aitune.torch.call_tree.recording.StructureRecorder,
     inference_function: collections.abc.Callable,
     dataset: aitune.torch.dataloader.DatasetLike | aitune.torch.dataloader.DataLoaderFactory | torch.Tensor,
     number_of_iterations: int
@@ -49,7 +97,7 @@ aitune.torch.inspecting.inspecting._record_call_tree(
 
 <Indent>
 
-Record the call tree in a pass of its own, resolving the recorder's events after every inference.
+Record the call tree's structure, one inference per sample.
 
 
 </Indent>
@@ -117,6 +165,29 @@ Order local modules and apply timings using rank zero's inspection result.
 
 </Indent>
 
+<Anchor id="aitune-torch-inspecting-inspecting-_time_call_tree">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.TimingRecorder":"../call_tree/recording/timing_recorder.mdx#aitune-torch-call_tree-recording-timing_recorder-TimingRecorder","aitune.torch.dataloader.DatasetLike":"../dataloader.mdx#aitune-torch-dataloader-DatasetLike","aitune.torch.dataloader.DataLoaderFactory":"../dataloader.mdx#aitune-torch-dataloader-DataLoaderFactory"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspecting.inspecting._time_call_tree(
+    timer: aitune.torch.call_tree.recording.TimingRecorder,
+    inference_function: collections.abc.Callable,
+    dataset: aitune.torch.dataloader.DatasetLike | aitune.torch.dataloader.DataLoaderFactory | torch.Tensor,
+    number_of_iterations: int
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Time the tree's nodes in place, replaying each sample once per depth its calls reach.
+
+
+</Indent>
+
 <Anchor id="aitune-torch-inspecting-inspecting-_warmup">
 
 <CodeBlock links={{"aitune.torch.dataloader.DatasetLike":"../dataloader.mdx#aitune-torch-dataloader-DatasetLike","aitune.torch.dataloader.DataLoaderFactory":"../dataloader.mdx#aitune-torch-dataloader-DataLoaderFactory"}} showLineNumbers={false} wordWrap={true}>
@@ -152,7 +223,8 @@ aitune.torch.inspect(
     warmup_iterations: int = DEFAULT_WARMUP_ITERATIONS,
     min_depth: int = 0,
     max_depth: int = 5,
-    call_tree: bool = False
+    call_tree: bool = False,
+    max_timing_depth: int | None = None
 ) -> aitune.torch.inspecting.module_info.InspectedModulesInfo
 ```
 
@@ -178,7 +250,9 @@ Custom inference function to use for inspection, obj is used by default.
 </ParamField>
 
 <ParamField path="number_of_iterations" type="int" default="DEFAULT_INSPECT_ITERATIONS">
-Number of iterations to run for inference.
+Number of samples from the dataset to inspect, run once per pass. The call tree's
+timing pass runs each sample once per call-path depth; each node's ``calls_per_sample`` has one entry
+per inspected sample.
 </ParamField>
 
 <ParamField path="warmup_iterations" type="int" default="DEFAULT_WARMUP_ITERATIONS">
@@ -194,16 +268,18 @@ Maximum depth of the modules to inspect
 </ParamField>
 
 <ParamField path="call_tree" type="bool" default="False">
-Also record the call tree (``InspectedModulesInfo.call_tree``): which module calls ran
-inside which, keyed by their chain of callers. Per node it records times and tensor bytes in and out,
-plus deduplicated ``signatures``: the dtypes and shapes of the tensors and the types of
-other objects passed in and returned, each signature listing which calls had it and, for each tensor or
-object, where it last appeared in a recorded call (``source``). It also records the
-reads and device lookups code outside a module makes on its weights. This runs one more pass of
-``number_of_iterations`` without per-module synchronization, so inspection takes longer. Parts compiled
-with ``torch.compile`` run compiled in the per-module pass, so calls inside them are not measured there;
-in the call-tree pass they run eagerly, so their calls and weight reads are recorded but their times
-are eager times. For deep models the walk must reach the linear layers, for example ``max_depth=8``.
+Also record the call tree (``InspectedModulesInfo.call_tree``): which calls ran inside which,
+with each node's time, tensor bytes, argument signatures and weight accesses. Adds a structure pass and
+a timing pass, which logs its number of replays before it starts. Calls inside parts compiled with
+``torch.compile`` get no time. For deep models the walk must reach the linear layers, for example
+``max_depth=8``. Details are in ``docs/guides/aot_inspect.md``.
+</ParamField>
+
+<ParamField path="max_timing_depth" type="int | None" default="None">
+Deepest call-path depth the timing pass times, with the root call at depth 1; None times
+every depth, and 0 skips the timing pass, so every node keeps ``total_time_ms`` None. Deeper nodes are
+still recorded but keep ``total_time_ms`` None. Limits the timing pass to at most ``max_timing_depth``
+replays per sample.
 </ParamField>
 
 **Returns:** [`InspectedModulesInfo`](./module_info.mdx#aitune-torch-inspecting-module_info-InspectedModulesInfo)

@@ -12,8 +12,12 @@ Rules for what the call recorder instruments and what it treats as transparent.
 
 | Name | Description |
 |------|-------------|
+| [`is_compiled_call`](#aitune-torch-call_tree-methods-is_compiled_call) | Whether calling ``obj.&lt;method&gt;`` enters compiled code. |
+| [`is_compiled_module`](#aitune-torch-call_tree-methods-is_compiled_module) | Whether ``module`` runs compiled. |
 | [`is_transparent_call`](#aitune-torch-call_tree-methods-is_transparent_call) | Whether a call runs a callable passed as an argument, like ``_apply_checkpoint(func, x)``. |
 | [`is_transparent_container`](#aitune-torch-call_tree-methods-is_transparent_container) | Whether ``obj`` only passes calls on, so its calls are not recorded as nodes. |
+| [`optimized_module_type`](#aitune-torch-call_tree-methods-optimized_module_type) | The ``OptimizedModule`` class that ``torch.compile(module)`` returns, imported once. |
+| [`runs_compiled`](#aitune-torch-call_tree-methods-runs_compiled) | Whether ``function`` is a ``torch.compile``'d callable. |
 | [`user_defined_methods`](#aitune-torch-call_tree-methods-user_defined_methods) | Return the names of the user-defined methods of ``obj``, without ``forward``. |
 
 ### Data
@@ -23,6 +27,137 @@ Rules for what the call recorder instruments and what it treats as transparent.
 [`SKIP_METHODS`](#aitune-torch-call_tree-methods-SKIP_METHODS)
 
 ### API
+
+<Anchor id="aitune-torch-call_tree-methods-is_compiled_call">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.methods.is_compiled_call(
+    obj: typing.Any,
+    method: str
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Whether calling ``obj.<method>`` enters compiled code.
+
+``torch.compile(module)``'s ``OptimizedModule`` compiles every call; ``nn.Module.compile()`` compiles the call
+itself, so only its ``forward`` counts; and a ``torch.compile``'d method counts — the last is found on the
+method's ``__wrapped__`` chain, so wrappers in between must keep ``__wrapped__`` (``functools.wraps``) for it.
+
+A direct ``module.forward(x)`` call after ``nn.Module.compile()`` runs eagerly, since only ``module(x)`` enters the
+compiled call, but counts as compiled here: the two calls look the same, so the calls below it get no time.
+
+**Example**
+
+&gt;&gt;&gt; class M(nn.Module):
+...     def forward(self, x):
+...         return self.lin(x)
+...     def encode(self, x):
+...         return x
+&gt;&gt;&gt; is_compiled_call(torch.compile(M(), backend="eager"), "forward")
+True
+&gt;&gt;&gt; compiled = M()
+&gt;&gt;&gt; compiled.compile(backend="eager")
+&gt;&gt;&gt; is_compiled_call(compiled, "forward"), is_compiled_call(compiled, "encode")
+(True, False)
+&gt;&gt;&gt; m = M()
+&gt;&gt;&gt; m.forward = torch.compile(m.forward, backend="eager")
+&gt;&gt;&gt; is_compiled_call(m, "forward")
+True
+&gt;&gt;&gt; is_compiled_call(M(), "forward")
+False
+
+**Parameters:**
+
+<ParamField path="obj" type="Any">
+The object the method belongs to.
+</ParamField>
+
+<ParamField path="method" type="str">
+The method's name.
+</ParamField>
+
+**Returns:** `bool`
+
+Whether a call of ``obj.<method>`` enters compiled code.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-methods-is_compiled_module">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.methods.is_compiled_module(
+    module: typing.Any,
+    forward: collections.abc.Callable[..., typing.Any] | None = None
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Whether ``module`` runs compiled.
+
+That is ``nn.Module.compile()`` (``_compiled_call_impl``), ``torch.compile()`` (an ``OptimizedModule``), or a
+``torch.compile``'d ``forward`` (``module.forward = torch.compile(module.forward)``). A
+``torch.compiler.disable``'d ``forward`` is not compiled: it runs eagerly.
+
+``forward`` defaults to ``module.forward``; the inspector passes the original it kept, because its wrapper
+shadows it during inspection. The check follows the ``__wrapped__`` chain, since not every wrapper copies the
+compiled callable's ``_torchdynamo_orig_callable`` marker.
+
+**Example**
+
+&gt;&gt;&gt; class M(nn.Module):
+...     def forward(self, x):
+...         return x
+&gt;&gt;&gt; is_compiled_module(M()), is_compiled_module(object())
+(False, False)
+&gt;&gt;&gt; compiled = M()
+&gt;&gt;&gt; compiled.compile()
+&gt;&gt;&gt; is_compiled_module(compiled)
+True
+&gt;&gt;&gt; is_compiled_module(torch.compile(M(), backend="eager"))
+True
+&gt;&gt;&gt; m = M()
+&gt;&gt;&gt; m.forward = torch.compile(m.forward, backend="eager")
+&gt;&gt;&gt; is_compiled_module(m)
+True
+&gt;&gt;&gt; class D(nn.Module):
+...     @torch.compiler.disable
+...     def forward(self, x):
+...         return x
+&gt;&gt;&gt; d = M()
+&gt;&gt;&gt; d.forward = torch.compiler.disable(d.forward)
+&gt;&gt;&gt; is_compiled_module(D()), is_compiled_module(d)
+(False, False)
+
+**Parameters:**
+
+<ParamField path="module" type="Any">
+The object to check.
+</ParamField>
+
+<ParamField path="forward" type="Callable[..., Any] | None" default="None">
+The callable to check for a compile mark, defaults to ``module.forward``.
+</ParamField>
+
+**Returns:** `bool`
+
+Whether ``module`` is an ``nn.Module`` compiled in any of the three ways.
+
+
+</Indent>
 
 <Anchor id="aitune-torch-call_tree-methods-is_transparent_call">
 
@@ -74,16 +209,92 @@ not patch these classes (``_DEFAULT_PATCH_EXCLUDE`` matches the exact qualified 
 modes the same tree. Subclasses must stay: ``SentenceTransformer`` subclasses ``nn.Sequential`` and its ``forward``
 is a unit of its own.
 
-The ``OptimizedModule`` that ``torch.compile(module)`` returns is transparent as well: it only calls the original
-module (``_orig_mod``), which is recorded instead, so one call does not appear as two nested nodes.
+A container that is compiled itself, with ``nn.Module.compile()`` or a ``torch.compile``'d ``forward``, is not
+transparent: compiled, it is a unit of its own, and the pass records and times its call as one node. The ``OptimizedModule`` that ``torch.compile``
+returns is not transparent either — it is the compiled call's node; its ``_orig_mod``'s first entry is
+suppressed by the inspector instead.
 
 Example:
     &gt;&gt;&gt; class Encoder(nn.Sequential):
     ...     pass
     &gt;&gt;&gt; is_transparent_container(nn.Sequential()), is_transparent_container(Encoder())
     (True, False)
+    &gt;&gt;&gt; compiled = nn.Sequential()
+    &gt;&gt;&gt; compiled.compile()
+    &gt;&gt;&gt; is_transparent_container(compiled)
+    False
+    &gt;&gt;&gt; compiled_forward = nn.Sequential()
+    &gt;&gt;&gt; compiled_forward.forward = torch.compile(compiled_forward.forward, backend="eager")
+    &gt;&gt;&gt; is_transparent_container(compiled_forward)
+    False
     &gt;&gt;&gt; is_transparent_container(torch.compile(nn.Linear(1, 1), backend="eager"))
-    True
+    False
+
+
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-methods-optimized_module_type">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.methods.optimized_module_type() -> type
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+The ``OptimizedModule`` class that ``torch.compile(module)`` returns, imported once.
+
+The recorders check it on every wrapped call; a function-level import there costs about 0.2 us per call, which
+adds to the times the timing pass measures.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-methods-runs_compiled">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.methods.runs_compiled(
+    function: collections.abc.Callable[..., typing.Any] | None
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Whether ``function`` is a ``torch.compile``'d callable.
+
+Found by following the ``__wrapped__`` chain for ``_torchdynamo_orig_callable``, since not every wrapper
+copies the marker. False otherwise: an unmarked callable, or one marked ``torch.compiler.disable``'d, which
+runs eagerly.
+
+**Example**
+
+&gt;&gt;&gt; def f(x):
+...     return x
+&gt;&gt;&gt; runs_compiled(f)
+False
+&gt;&gt;&gt; runs_compiled(torch.compile(f, backend="eager"))
+True
+&gt;&gt;&gt; runs_compiled(torch.compiler.disable(f))
+False
+
+**Parameters:**
+
+<ParamField path="function" type="Callable[..., Any] | None">
+The callable to check for a compile mark.
+</ParamField>
+
+**Returns:** `bool`
+
+Whether a call of ``function`` enters compiled code.
 
 
 </Indent>

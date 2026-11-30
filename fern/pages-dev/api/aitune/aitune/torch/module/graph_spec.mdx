@@ -51,6 +51,13 @@ Python behavior: input changes and outputs that reuse input objects. Export and 
 the user tensor output order, followed by extra tensors needed only to restore changed inputs.
 
 
+<ParamField path="_output_reconstruction" type="OutputReconstruction | None">
+Prepare once for this graph's fixed template; rebuild lazily after checkpoint loading.
+
+Aliased outputs need current caller-owned objects, so they retain locator reconstruction.
+The recipe stores neither the source template nor tensor results from previous calls.
+</ParamField>
+
 <ParamField path="dynamic_shapes" type="DynamicShapes = field(default_factory=dict)">
 </ParamField>
 

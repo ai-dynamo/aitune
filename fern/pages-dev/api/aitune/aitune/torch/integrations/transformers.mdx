@@ -17,6 +17,13 @@ initialization fields to the caller's layer. These non-tensor fields stay out of
 traversal so they do not become tensor inputs or ordinary graph-matching data. They are recorded values,
 not dynamic updates to arbitrary Python state. DynamicCache remains excluded from this traversal.
 
+EncoderDecoderCache needs a different registration: its is_updated flags select whether cross-attention
+initializes or reuses its cache, so ordinary strict metadata must see those flags as well as both nested
+static caches. Registration does not select cache implementations or compile unrecorded phases.
+Strict metadata separates readiness states both with ordinary graph matching and when cache_position
+activates LLM phase matching. Phase matching ignores tensor metadata but retains strict non-tensor values,
+so cross-attention initialization and reuse can select different graphs within the same decode phase.
+
 ## Module Contents
 
 ### Data

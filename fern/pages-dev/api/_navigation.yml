@@ -312,13 +312,33 @@
               slug: aitune/aitune/torch/call_tree/nodes
               pageId: aitune/aitune/torch/call_tree/nodes.mdx
         - type: section
-          title: recorder
-          slug: aitune/aitune/torch/call_tree/recorder
+          title: recording
+          slug: aitune/aitune/torch/call_tree/recording
           children:
-            - type: page
-              title: recorder
-              slug: aitune/aitune/torch/call_tree/recorder
-              pageId: aitune/aitune/torch/call_tree/recorder.mdx
+            - type: section
+              title: call_recorder
+              slug: aitune/aitune/torch/call_tree/recording/call_recorder
+              children:
+                - type: page
+                  title: call_recorder
+                  slug: aitune/aitune/torch/call_tree/recording/call_recorder
+                  pageId: aitune/aitune/torch/call_tree/recording/call_recorder.mdx
+            - type: section
+              title: structure_recorder
+              slug: aitune/aitune/torch/call_tree/recording/structure_recorder
+              children:
+                - type: page
+                  title: structure_recorder
+                  slug: aitune/aitune/torch/call_tree/recording/structure_recorder
+                  pageId: aitune/aitune/torch/call_tree/recording/structure_recorder.mdx
+            - type: section
+              title: timing_recorder
+              slug: aitune/aitune/torch/call_tree/recording/timing_recorder
+              children:
+                - type: page
+                  title: timing_recorder
+                  slug: aitune/aitune/torch/call_tree/recording/timing_recorder
+                  pageId: aitune/aitune/torch/call_tree/recording/timing_recorder.mdx
         - type: section
           title: sync
           slug: aitune/aitune/torch/call_tree/sync
@@ -815,6 +835,14 @@
               title: onnx_module
               slug: aitune/aitune/torch/module/onnx_module
               pageId: aitune/aitune/torch/module/onnx_module.mdx
+        - type: section
+          title: output_reconstruction
+          slug: aitune/aitune/torch/module/output_reconstruction
+          children:
+            - type: page
+              title: output_reconstruction
+              slug: aitune/aitune/torch/module/output_reconstruction
+              pageId: aitune/aitune/torch/module/output_reconstruction.mdx
         - type: section
           title: passthrough_module
           slug: aitune/aitune/torch/module/passthrough_module

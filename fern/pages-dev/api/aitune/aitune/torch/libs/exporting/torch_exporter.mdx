@@ -21,6 +21,7 @@ Export modules through the flat tensor boundary with Torch Export.
 |------|-------------|
 | [`_as_dynamic_hints`](#aitune-torch-libs-exporting-torch_exporter-_as_dynamic_hints) | Replace explicit dimensions with bounded dynamic hints while preserving shared dimensions. |
 | [`_is_constraint_violation`](#aitune-torch-libs-exporting-torch_exporter-_is_constraint_violation) | Return whether Torch Export rejected the supplied shape constraints. |
+| [`_register_dtensor_spec_as_constant`](#aitune-torch-libs-exporting-torch_exporter-_register_dtensor_spec_as_constant) | Let Torch Export trace ``DTensor.from_local`` calls made by tensor-parallel hooks. |
 
 ### Data
 
@@ -164,6 +165,28 @@ aitune.torch.libs.exporting.torch_exporter._is_constraint_violation(
 <Indent>
 
 Return whether Torch Export rejected the supplied shape constraints.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-torch_exporter-_register_dtensor_spec_as_constant">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.torch_exporter._register_dtensor_spec_as_constant() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Let Torch Export trace ``DTensor.from_local`` calls made by tensor-parallel hooks.
+
+Export rejects the ``DTensorSpec`` these calls pass unless it is a pytree constant
+(https://github.com/pytorch/pytorch/issues/175467). The registration is process-wide and stays in place
+because the exported program needs it to run.
 
 
 </Indent>

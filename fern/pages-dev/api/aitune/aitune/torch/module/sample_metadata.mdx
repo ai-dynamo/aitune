@@ -140,10 +140,12 @@ Note:
     - for outputs - use SampleMetadata.from_outputs(output)
 
 2. In order to support Hugging Face integrations with kv cache the following behavior is changed:
-    - the equality and hash operator ignore all tensors and return value corresponding to the llm_graph_type,
-    which is either "prefill" or "decode". This is deduced based on the cache_position tensor. It cannot be
+    - equality and hashing ignore tensor metadata and use the LLM phase, either "prefill" or "decode",
+    together with non-tensor values captured in strict mode. The phase is deduced from cache_position. It cannot be
     done otherwise because even though kv cache is lazily initialized, it can be cached on subsequent generate
     calls i.e. it can always have tensors irrespective of the phase.
+    - strict mode still distinguishes values such as encoder-decoder cache readiness flags, which select
+    different Python branches within a phase. Non-strict mode continues to match only the phase.
 
 
 See Also:
@@ -151,6 +153,20 @@ See Also:
     - Locator: Navigation mechanism for nested structures
     - sample_metadata_walkthrough.ipynb: Comprehensive tutorial on using SampleMetadata
 
+
+<ParamField path="_is_flat_tensor_sequence" type="bool">
+Whether tensor paths cover consecutive top-level sequence slots in recorded order.
+
+Paths remain fixed when shape observations change. Lazy preparation also supports metadata
+restored from older checkpoints without adding a required serialized field or retaining tensors.
+</ParamField>
+
+<ParamField path="_top_level_tensor_itemgetter" type="itemgetter | None">
+Cache an itemgetter when all recorded tensors are at top-level indices or keys.
+
+The getter reads tensors in recorded order and holds no sample values. Checkpoints store
+the locators, which are used to rebuild the getter on first use after loading.
+</ParamField>
 
 <ParamField path="llm_phase" type="Literal['prefill', 'decode', '']">
 Get LLM graph type.
@@ -314,8 +330,8 @@ Read tensor references in the stable order recorded by this metadata.
 Export and inference must use the same recorded paths, rather than rediscovering leaves from
 each runtime value. Otherwise a tensor can be passed to the wrong compiled input or shape rule.
 
-Each call walks the recorded paths in Python without copying tensor data. Inference overhead
-therefore depends on the number and depth of tensor paths, rather than tensor size.
+Top-level indexed paths use a prepared itemgetter; nested and attribute paths retain locator
+traversal. Neither path copies tensor data, so cost depends on path count and depth, not tensor size.
 
 
 </Indent>

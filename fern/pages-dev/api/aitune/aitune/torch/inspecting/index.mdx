@@ -147,7 +147,8 @@ aitune.torch.inspect(
     warmup_iterations: int = DEFAULT_WARMUP_ITERATIONS,
     min_depth: int = 0,
     max_depth: int = 5,
-    call_tree: bool = False
+    call_tree: bool = False,
+    max_timing_depth: int | None = None
 ) -> aitune.torch.inspecting.module_info.InspectedModulesInfo
 ```
 
@@ -173,7 +174,9 @@ Custom inference function to use for inspection, obj is used by default.
 </ParamField>
 
 <ParamField path="number_of_iterations" type="int" default="DEFAULT_INSPECT_ITERATIONS">
-Number of iterations to run for inference.
+Number of samples from the dataset to inspect, run once per pass. The call tree's
+timing pass runs each sample once per call-path depth; each node's ``calls_per_sample`` has one entry
+per inspected sample.
 </ParamField>
 
 <ParamField path="warmup_iterations" type="int" default="DEFAULT_WARMUP_ITERATIONS">
@@ -189,16 +192,18 @@ Maximum depth of the modules to inspect
 </ParamField>
 
 <ParamField path="call_tree" type="bool" default="False">
-Also record the call tree (``InspectedModulesInfo.call_tree``): which module calls ran
-inside which, keyed by their chain of callers. Per node it records times and tensor bytes in and out,
-plus deduplicated ``signatures``: the dtypes and shapes of the tensors and the types of
-other objects passed in and returned, each signature listing which calls had it and, for each tensor or
-object, where it last appeared in a recorded call (``source``). It also records the
-reads and device lookups code outside a module makes on its weights. This runs one more pass of
-``number_of_iterations`` without per-module synchronization, so inspection takes longer. Parts compiled
-with ``torch.compile`` run compiled in the per-module pass, so calls inside them are not measured there;
-in the call-tree pass they run eagerly, so their calls and weight reads are recorded but their times
-are eager times. For deep models the walk must reach the linear layers, for example ``max_depth=8``.
+Also record the call tree (``InspectedModulesInfo.call_tree``): which calls ran inside which,
+with each node's time, tensor bytes, argument signatures and weight accesses. Adds a structure pass and
+a timing pass, which logs its number of replays before it starts. Calls inside parts compiled with
+``torch.compile`` get no time. For deep models the walk must reach the linear layers, for example
+``max_depth=8``. Details are in ``docs/guides/aot_inspect.md``.
+</ParamField>
+
+<ParamField path="max_timing_depth" type="int | None" default="None">
+Deepest call-path depth the timing pass times, with the root call at depth 1; None times
+every depth, and 0 skips the timing pass, so every node keeps ``total_time_ms`` None. Deeper nodes are
+still recorded but keep ``total_time_ms`` None. Limits the timing pass to at most ``max_timing_depth``
+replays per sample.
 </ParamField>
 
 **Returns:** [`InspectedModulesInfo`](./module_info.mdx#aitune-torch-inspecting-module_info-InspectedModulesInfo)

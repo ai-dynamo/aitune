@@ -18,7 +18,7 @@ Synchronize a recorded call tree across distributed ranks.
 
 | Name | Description |
 |------|-------------|
-| [`synchronize_call_tree`](#aitune-torch-call_tree-sync-synchronize_call_tree) | Apply rank zero's call counts, timings, byte totals and recorded signatures to the local call tree. |
+| [`synchronize_call_tree`](#aitune-torch-call_tree-sync-synchronize_call_tree) | Apply rank zero's call counts, call times, byte totals and recorded signatures to the local call tree. |
 
 ### API
 
@@ -40,16 +40,7 @@ class aitune.torch.call_tree.sync._NodeRecord()
 What rank zero broadcasts for one node: the structure every rank must share, and the values it applies.
 
 
-<ParamField path="bytes_in" type="int">
-</ParamField>
-
-<ParamField path="bytes_out" type="int">
-</ParamField>
-
-<ParamField path="calls" type="int">
-</ParamField>
-
-<ParamField path="iteration_starts" type="list[int]">
+<ParamField path="calls_per_sample" type="list[int]">
 </ParamField>
 
 <ParamField path="owner_class" type="str">
@@ -61,7 +52,16 @@ What rank zero broadcasts for one node: the structure every rank must share, and
 <ParamField path="signatures" type="list[CallSignature]">
 </ParamField>
 
-<ParamField path="time_ms" type="float | None">
+<ParamField path="time_ms_per_sample" type="list[float] | None">
+</ParamField>
+
+<ParamField path="total_bytes_in" type="int">
+</ParamField>
+
+<ParamField path="total_bytes_out" type="int">
+</ParamField>
+
+<ParamField path="total_calls" type="int">
 </ParamField>
 <Anchor id="aitune-torch-call_tree-sync-_NodeRecord-structure">
 
@@ -97,14 +97,17 @@ aitune.torch.call_tree.sync.synchronize_call_tree(
 
 <Indent>
 
-Apply rank zero's call counts, timings, byte totals and recorded signatures to the local call tree.
+Apply rank zero's call counts, call times, byte totals and recorded signatures to the local call tree.
+
+Updates ``tree`` in place and returns it.
 
 Every rank must have recorded the same tree: the same call paths (adapter names), with the same owner class,
-call count and ``CallTree.iteration_starts`` per node, so each node's calls fall into the same iterations on
-every rank. Times, tensor bytes and the per-node signatures are taken from rank zero so that every rank reports
-the same values; the bytes and signatures are not compared, because tensor-parallel ranks can hold differently
-sized shards. Sequences, ``.to()`` callers and recorded weight accesses stay local; they follow from the
-verified structure, so rank zero's signature call indices map to the same iterations on every rank.
+call count and ``CallNode.calls_per_sample`` per node, so each node's calls fall into the same samples on every
+rank. Rank zero's measured times, tensor bytes and per-node signatures replace the local ones, so every rank
+reports the same values; the times are written into the local ``samples``. The bytes and signatures are not
+compared, because tensor-parallel ranks can hold differently sized shards. ``.to()`` callers and recorded weight
+accesses stay local: they follow from the verified structure, so rank zero's signature call indices map to the
+same samples on every rank. Each sample's ``inputs`` stay local too, as the arguments the rank received.
 
 **Parameters:**
 
@@ -114,7 +117,7 @@ verified structure, so rank zero's signature call indices map to the same iterat
 
 **Returns:** [`CallTree`](./call_tree.mdx#aitune-torch-call_tree-call_tree-CallTree)
 
-The same tree with rank zero's times, byte totals and signatures.
+The same tree with rank zero's call times, byte totals and signatures.
 
 **Raises:**
 

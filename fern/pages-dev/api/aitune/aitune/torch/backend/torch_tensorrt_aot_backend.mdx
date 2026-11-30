@@ -129,6 +129,12 @@ batch on ``input_ids`` and ``attention_mask``).
 Workaround pending a ``dynamic_shapes`` passthrough on ``torch_tensorrt.compile``;
 revert to ``torch_tensorrt.compile(...)`` once that lands upstream.
 
+Compilation receives TensorRT profile descriptors, while serialization receives the actual
+flat tensors captured during export.
+Its shape rules are positional: unwrap the adapter's &#123;"flat_inputs": (...)&#125; mapping because
+the compiled graph has explicit tensor parameters rather than one variadic flat_inputs parameter.
+Reload the saved artifact before returning, so subsequent checks use the deployed representation.
+
 
 </Indent>
 <Anchor id="aitune-torch-backend-torch_tensorrt_aot_backend-TorchTensorRTAotBackend-_compile_settings">
@@ -544,7 +550,7 @@ aitune.torch.backend.torch_tensorrt_aot_backend._save_compiled_model(
     module: torch.fx.GraphModule,
     path: pathlib.Path,
     sample: aitune.torch.module.sample_store.Sample,
-    dynamic_shapes: dict[str, typing.Any] | None,
+    dynamic_shapes: dict[str, typing.Any] | tuple[typing.Any, ...] | None,
     pickle_protocol: int
 ) -> None
 ```
@@ -561,6 +567,10 @@ violations and the known error about enabling gradients on non-floating/non-comp
 unrelated RuntimeError and filesystem failures propagate. The fallback uses explicit torch.export
 with the supplied sample and dynamic_shapes, preserving keyword values and shape rules that
 torch_tensorrt.save(retrace=True) cannot reliably handle on supported versions.
+
+sample contains real flat example tensors, not torch_tensorrt.Input profile descriptors.
+dynamic_shapes must describe this compiled graph's positional arguments, without the adapter's
+outer flat_inputs key.
 
 
 </Indent>

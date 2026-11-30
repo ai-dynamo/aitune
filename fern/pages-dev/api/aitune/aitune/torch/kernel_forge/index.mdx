@@ -414,7 +414,7 @@ to a minimum while maintaining the same distribution.
 [`FunctionData`](./module_function_kernel_profiler.mdx#aitune-torch-kernel_forge-module_function_kernel_profiler-FunctionData) — the function data to prepare the provider samples for
 </ParamField>
 
-**Returns:** `tuple[list[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `], list[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `]]`
+**Returns:** `tuple[list[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `], list[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]]`
 
 a tuple of unique validation samples and a GCD-reduced benchmark distribution
 
@@ -584,7 +584,7 @@ the function to run inference with
 </ParamField>
 
 <ParamField path="data" type="Sequence[Sample] | None" default="None">
-`Sequence[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `] | None` — the data to use for optimization, if None the function will be called without arguments
+`Sequence[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `] | None` — the data to use for optimization, if None the function will be called without arguments
 </ParamField>
 
 <ParamField path="module" type="nn.Module | None" default="None">
@@ -862,7 +862,7 @@ the function to benchmark
 </ParamField>
 
 <ParamField path="samples" type="list[Sample]">
-`list[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `]` — the samples to use for benchmarking
+`list[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — the samples to use for benchmarking
 </ParamField>
 
 <ParamField path="return_mode" type="Literal['min', 'max', 'mean', 'median', 'all']" default="'mean'">
@@ -919,7 +919,7 @@ the new function to validate
 </ParamField>
 
 <ParamField path="samples" type="list[Sample]">
-`list[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `]` — the samples to use for validation
+`list[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — the samples to use for validation
 </ParamField>
 
 <ParamField path="atol" type="float" default="10.0">
@@ -1220,7 +1220,7 @@ the function to run inference with
 </ParamField>
 
 <ParamField path="data" type="Sequence[Sample] | None" default="None">
-`Sequence[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `] | None` — the data to use for profiling, if None the function will be called without arguments
+`Sequence[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `] | None` — the data to use for profiling, if None the function will be called without arguments
 </ParamField>
 
 <ParamField path="module" type="nn.Module | None" default="None">

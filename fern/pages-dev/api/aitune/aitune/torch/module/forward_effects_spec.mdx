@@ -34,7 +34,7 @@ It describes observed leaf changes, not arbitrary Python code.
 |------|-------------|
 | [`ForwardEffectsCapture`](#aitune-torch-module-forward_effects_spec-ForwardEffectsCapture) | Compare normalized inputs before and after one module call. |
 | [`ForwardEffectsSpec`](#aitune-torch-module-forward_effects_spec-ForwardEffectsSpec) | Recorded output structure and input changes for one graph. |
-| [`InputMutation`](#aitune-torch-module-forward_effects_spec-InputMutation) | One observable input change made by a module call. |
+| [`InputMutation`](#aitune-torch-module-forward_effects_spec-InputMutation) | One observable input leaf change made by a module call. |
 | [`InputMutationKind`](#aitune-torch-module-forward_effects_spec-InputMutationKind) | How a recorded input leaf changed during forward. |
 | [`OutputInputAlias`](#aitune-torch-module-forward_effects_spec-OutputInputAlias) | An output path that returns the same object as an input path. |
 | [`TensorMutationPolicy`](#aitune-torch-module-forward_effects_spec-TensorMutationPolicy) | How a backend result should update a changed input tensor. |
@@ -209,6 +209,22 @@ class aitune.torch.module.forward_effects_spec.ForwardEffectsSpec(
 
 Recorded output structure and input changes for one graph.
 
+Recording creates this contract on the first call for an input graph. Later
+calls must agree on which inputs change, how they change, and which outputs
+are the same objects as inputs. Updating observed shapes does not record a
+new contract.
+
+Tensor changes are restored by copying into existing inputs or replacing
+tensor leaves. Backends may request replacement for copy mutations when the
+leaf belongs to a caller-owned mutable container. Non-tensor replacements
+reuse recorded constants. Output aliases return the same input tensors or
+containers. They do not rebuild arbitrary tensor views that share storage.
+
+The contract covers values reached by Locator, including explicitly
+registered mutation fields. It does not describe leaf deletion, arbitrary
+Python side effects, or hidden module attributes and buffers; module state
+remains the responsibility of the exporter and backend.
+
 **Example**
 
 If forward assigns ``cache[0] = x + 1`` and returns ``x * 2``, compiled execution returns
@@ -265,14 +281,15 @@ occupy the remaining indices, in capture order, so an unreturned cache update re
 </Indent>
 <Anchor id="aitune-torch-module-forward_effects_spec-ForwardEffectsSpec-restore_outputs">
 
-<CodeBlock links={{"aitune.torch.module.sample_metadata.SampleMetadata":"./sample_metadata.mdx#aitune-torch-module-sample_metadata-SampleMetadata","aitune.torch.module.forward_effects_spec.TensorMutationPolicy":"#aitune-torch-module-forward_effects_spec-TensorMutationPolicy"}} showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.module.sample_metadata.SampleMetadata":"./sample_metadata.mdx#aitune-torch-module-sample_metadata-SampleMetadata","aitune.torch.module.forward_effects_spec.TensorMutationPolicy":"#aitune-torch-module-forward_effects_spec-TensorMutationPolicy","aitune.torch.module.output_reconstruction.OutputReconstruction":"./output_reconstruction.mdx#aitune-torch-module-output_reconstruction-OutputReconstruction"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 aitune.torch.module.forward_effects_spec.ForwardEffectsSpec.restore_outputs(
     flat_outputs: typing.Any,
     arguments: dict[str, typing.Any],
     output_spec: aitune.torch.module.sample_metadata.SampleMetadata,
-    tensor_mutation_policies: collections.abc.Mapping[int, aitune.torch.module.forward_effects_spec.TensorMutationPolicy] | None = None
+    tensor_mutation_policies: collections.abc.Mapping[int, aitune.torch.module.forward_effects_spec.TensorMutationPolicy] | None = None,
+    output_reconstruction: aitune.torch.module.output_reconstruction.OutputReconstruction | None = None
 ) -> typing.Any
 ```
 
@@ -296,7 +313,8 @@ A single tensor is also accepted for a one-result interface.
 
 <ParamField path="arguments" type="dict[str, Any]">
 Live normalized arguments from this inference call. Recorded paths update their
-tensors and nested containers; replacing a top-level binding only changes this dictionary.
+tensors and nested containers. COPY_TENSOR changes to direct arguments or paths with only
+tuple ancestors use copy-back, since assigning a binding would only change this dictionary.
 </ParamField>
 
 <ParamField path="output_spec" type="SampleMetadata">
@@ -305,7 +323,13 @@ tensors and nested containers; replacing a top-level binding only changes this d
 
 <ParamField path="tensor_mutation_policies" type="Mapping[int, TensorMutationPolicy] | None" default="None">
 `Mapping[int,` [`TensorMutationPolicy`](#aitune-torch-module-forward_effects_spec-TensorMutationPolicy) `] | None` — Optional policies keyed by flat output index. Defaults to copying
-COPY_TENSOR results into existing tensors. Backends can instead install their output buffers.
+COPY_TENSOR results into existing tensors. Backends can request buffer replacement when
+the path reaches a caller-owned mutable container; other COPY_TENSOR paths use copy-back.
+</ParamField>
+
+<ParamField path="output_reconstruction" type="OutputReconstruction | None" default="None">
+[`OutputReconstruction`](./output_reconstruction.mdx#aitune-torch-module-output_reconstruction-OutputReconstruction) `| None` — Optional recipe prepared by GraphSpec for its fixed output template.
+Outputs with preserved input aliases retain the general reconstruction path.
 </ParamField>
 
 **Returns:** `Any`
@@ -336,7 +360,12 @@ class aitune.torch.module.forward_effects_spec.InputMutation(
 
 <Badge>Dataclass</Badge>
 
-One observable input change made by a module call.
+One observable input leaf change made by a module call.
+
+``output_index`` selects a tensor from the flat backend outputs, including
+appended state outputs when the tensor is not a user output. ``value`` holds
+the recorded replacement for a non-tensor leaf; it is replayed as a constant,
+not recomputed from runtime inputs.
 
 
 <ParamField path="kind" type="InputMutationKind">
@@ -354,6 +383,37 @@ Index in user tensor outputs followed by extra mutation outputs; None for consta
 <ParamField path="value" type="Any = None">
 Recorded replacement for a non-tensor leaf, copied on restoration; unused for tensor changes.
 </ParamField>
+<Anchor id="aitune-torch-module-forward_effects_spec-InputMutation-can_replace_input">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.module.forward_effects_spec.InputMutation.can_replace_input(
+    arguments: dict[str, typing.Any]
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return whether replacement reaches a mutable container owned by the caller.
+
+Check the containers between the argument binding and the changed leaf. Exclude the
+normalized arguments dictionary, which is internal to AITune, and the leaf itself.
+Replacement reaches the caller if at least one of those containers is mutable.
+
+For example, state=&#123;"cache": tensor&#125;, state=&#123;"cache": (tensor,)&#125;, and
+state=(&#123;"cache": tensor&#125;,) all permit replacement through the caller's dictionary.
+A tuple containing the tensor can be rebuilt and assigned into that dictionary.
+
+For direct arguments or paths containing only tuples, such as state=tensor,
+state=(tensor,), or state=((tensor,),), replacement would change only the internal
+argument binding. COPY_TENSOR therefore falls back to copying values into the original tensor.
+
+
+</Indent>
 </Indent>
 
 <Anchor id="aitune-torch-module-forward_effects_spec-InputMutationKind">
@@ -440,14 +500,16 @@ class aitune.torch.module.forward_effects_spec.TensorMutationPolicy
 
 How a backend result should update a changed input tensor.
 
-PRESERVE_INPUT copies COPY_TENSOR results into the existing tensor. REPLACE_INPUT installs the
-backend's result at the input path instead; retained references to the old tensor may stay unchanged.
+PRESERVE_INPUT copies COPY_TENSOR results into the existing tensor. REPLACE_INPUT requests assignment
+of the backend's result when the path reaches a caller-owned mutable container; retained references
+to the old tensor may stay unchanged. For direct arguments or paths containing only tuples,
+COPY_TENSOR falls back to copying values because rebinding would not update the caller's state.
 REPLACE_TENSOR mutations always assign the result, regardless of this policy.
 
 Mutation kind describes the recorded model behavior; this policy selects backend restoration.
 AOT Inductor and Torch-TensorRT AOT keep the default PRESERVE_INPUT so references to an in-place
-mutation target remain valid. ONNX Runtime and standalone TensorRT choose REPLACE_INPUT to use
-returned buffers as the current state rather than copy values back into old leaves. That choice
+mutation target remain valid. ONNX Runtime and standalone TensorRT request REPLACE_INPUT to use
+returned buffers as the current state where a mutable container permits assignment. That choice
 preserves the containing object, but provides weaker tensor identity guarantees. Output-buffer
 ownership alone does not require replacement.
 

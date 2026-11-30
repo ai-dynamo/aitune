@@ -50,7 +50,7 @@ Environment variables that could be used:
 | [`_get_inspect_debug_raise`](#aitune-torch-inspecting-module_inspector-_get_inspect_debug_raise) | - |
 | [`_label_prefix`](#aitune-torch-inspecting-module_inspector-_label_prefix) | Recorder label of an object: ``root`` followed by its object path (``root.vlm.lm_head``). |
 | [`_outside_modules`](#aitune-torch-inspecting-module_inspector-_outside_modules) | Whether a plain object is reached without passing through an ``nn.Module`` (pipeline level, not configs). |
-| [`_recording_wrapper`](#aitune-torch-inspecting-module_inspector-_recording_wrapper) | Wrap a method so that its calls report to ``recorder`` while it records; otherwise call it unchanged. |
+| [`_recording_wrapper`](#aitune-torch-inspecting-module_inspector-_recording_wrapper) | Wrap a method so that its calls report to the active recorder; otherwise call it unchanged. |
 
 ### Data
 
@@ -160,13 +160,13 @@ Get the next inspect context - increment depth and add name to object path.
 
 <Anchor id="aitune-torch-inspecting-module_inspector-ModuleInspector">
 
-<CodeBlock links={{"aitune.torch.call_tree.recorder.CallRecorder":"../call_tree/recorder.mdx#aitune-torch-call_tree-recorder-CallRecorder"}} showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.call_tree.recording.StructureRecorder":"../call_tree/recording/structure_recorder.mdx#aitune-torch-call_tree-recording-structure_recorder-StructureRecorder"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 class aitune.torch.inspecting.module_inspector.ModuleInspector(
     min_depth: int = 0,
     max_depth: int = 5,
-    recorder: aitune.torch.call_tree.recorder.CallRecorder | None = None
+    recorder: aitune.torch.call_tree.recording.StructureRecorder | None = None
 )
 ```
 
@@ -179,6 +179,9 @@ Class for inspecting PyTorch modules and tracking their execution.
 
 
 <ParamField path="_execution_parent_module" type="list[ModuleInfo] = []">
+</ParamField>
+
+<ParamField path="_forward_labels" type="dict[Module, str] = &#123;&#125;">
 </ParamField>
 
 <ParamField path="_inspected_objects" type="set = set()">
@@ -196,8 +199,28 @@ Class for inspecting PyTorch modules and tracking their execution.
 <ParamField path="_original_methods" type="list[tuple[Any, str, bool, Any]] = []">
 </ParamField>
 
-<ParamField path="_timed_by_compiled_call" type="set[int] = set()">
+<ParamField path="_reported_by_outer_call" type="set[int] = set()">
 </ParamField>
+<Anchor id="aitune-torch-inspecting-module_inspector-ModuleInspector-_active_recorder">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.CallRecorder":"../call_tree/recording/call_recorder.mdx#aitune-torch-call_tree-recording-call_recorder-CallRecorder"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspecting.module_inspector.ModuleInspector._active_recorder() -> aitune.torch.call_tree.recording.CallRecorder | None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+The call-tree recorder to report calls to, or None when the per-module pass times them instead.
+
+While a recorder records, calls are only reported to it: no per-call synchronization, which would distort
+its timing, and no ``ModuleInfo`` updates, so the per-module pass keeps its numbers.
+
+
+</Indent>
 <Anchor id="aitune-torch-inspecting-module_inspector-ModuleInspector-_debug_error">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
@@ -233,6 +256,27 @@ aitune.torch.inspecting.module_inspector.ModuleInspector._debug_inspecting_funct
 <Indent>
 
 Debug inspecting functions.
+
+
+</Indent>
+<Anchor id="aitune-torch-inspecting-module_inspector-ModuleInspector-_forward_label">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspecting.module_inspector.ModuleInspector._forward_label(
+    module: torch.nn.Module
+) -> str
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+The call label of ``module``'s ``forward``: its object-path prefix plus ``.forward``.
+
+Built once per module: the wrappers ask for it on every call the timing pass measures.
 
 
 </Indent>
@@ -436,7 +480,7 @@ aitune.torch.inspecting.module_inspector.ModuleInspector._is_compiled(
 
 <Indent>
 
-Whether ``module`` is compiled with ``torch.compile`` or ``nn.Module.compile()``.
+Whether ``module`` is compiled with ``torch.compile``, ``nn.Module.compile()`` or a compiled forward.
 
 
 </Indent>
@@ -471,6 +515,50 @@ The parent module info if any
 <ParamField path="context" type="InspectContext">
 [`InspectContext`](#aitune-torch-inspecting-module_inspector-InspectContext) — The context of the inspection
 </ParamField>
+
+
+</Indent>
+<Anchor id="aitune-torch-inspecting-module_inspector-ModuleInspector-_report">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.CallRecorder":"../call_tree/recording/call_recorder.mdx#aitune-torch-call_tree-recording-call_recorder-CallRecorder"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspecting.module_inspector.ModuleInspector._report(
+    recorder: aitune.torch.call_tree.recording.CallRecorder,
+    module: torch.nn.Module,
+    call: collections.abc.Callable,
+    args: tuple,
+    kwargs: dict
+) -> typing.Any
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Report one call of ``module``'s ``forward`` to ``recorder``, running ``call`` for it.
+
+
+</Indent>
+<Anchor id="aitune-torch-inspecting-module_inspector-ModuleInspector-_reported_by_outer">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspecting.module_inspector.ModuleInspector._reported_by_outer(
+    module: torch.nn.Module
+) -> collections.abc.Generator[None]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Let the next entry of ``module``'s ``forward`` wrapper pass through: the caller reports or times that call.
+
+Only that one entry passes through, so a ``forward`` that recurses into the same module is still reported.
 
 
 </Indent>
@@ -874,11 +962,10 @@ Whether a plain object is reached without passing through an ``nn.Module`` (pipe
 
 <Anchor id="aitune-torch-inspecting-module_inspector-_recording_wrapper">
 
-<CodeBlock links={{"aitune.torch.call_tree.recorder.CallRecorder":"../call_tree/recorder.mdx#aitune-torch-call_tree-recorder-CallRecorder"}} showLineNumbers={false} wordWrap={true}>
+<CodeBlock showLineNumbers={false} wordWrap={true}>
 
 ```python
 aitune.torch.inspecting.module_inspector._recording_wrapper(
-    recorder: aitune.torch.call_tree.recorder.CallRecorder,
     obj: typing.Any,
     name: str,
     label: str,
@@ -891,7 +978,7 @@ aitune.torch.inspecting.module_inspector._recording_wrapper(
 
 <Indent>
 
-Wrap a method so that its calls report to ``recorder`` while it records; otherwise call it unchanged.
+Wrap a method so that its calls report to the active recorder; otherwise call it unchanged.
 
 
 </Indent>

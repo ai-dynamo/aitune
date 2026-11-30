@@ -12,7 +12,7 @@ The context-keyed call tree recorded by the call recorder.
 
 | Name | Description |
 |------|-------------|
-| [`CallTree`](#aitune-torch-call_tree-call_tree-CallTree) | Call tree of one recording. |
+| [`CallTree`](#aitune-torch-call_tree-call_tree-CallTree) | Call tree of one recording: the instrumented calls, grouped into nodes by call path, and the samples they ran on. |
 
 ### Functions
 
@@ -29,13 +29,12 @@ The context-keyed call tree recorded by the call recorder.
 
 <Anchor id="aitune-torch-call_tree-call_tree-CallTree">
 
-<CodeBlock links={{"aitune.torch.call_tree.nodes.CallPath":"./nodes.mdx#aitune-torch-call_tree-nodes-CallPath","aitune.torch.call_tree.nodes.CallNode":"./nodes.mdx#aitune-torch-call_tree-nodes-CallNode","aitune.torch.call_tree.weights.accesses.WeightAccess":"./weights/accesses.mdx#aitune-torch-call_tree-weights-accesses-WeightAccess"}} showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallPath":"./nodes.mdx#aitune-torch-call_tree-nodes-CallPath","aitune.torch.call_tree.nodes.CallNode":"./nodes.mdx#aitune-torch-call_tree-nodes-CallNode","aitune.torch.call_tree.nodes.Sample":"./nodes.mdx#aitune-torch-call_tree-nodes-Sample","aitune.torch.call_tree.weights.accesses.WeightAccess":"./weights/accesses.mdx#aitune-torch-call_tree-weights-accesses-WeightAccess"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 class aitune.torch.CallTree(
     nodes: dict[aitune.torch.call_tree.nodes.CallPath, aitune.torch.call_tree.nodes.CallNode] = dict(),
-    iterations: int = 0,
-    sequences: list[list[aitune.torch.call_tree.nodes.CallPath]] = list(),
+    samples: list[aitune.torch.call_tree.nodes.Sample] = list(),
     weight_accesses: dict[str, set[aitune.torch.call_tree.weights.accesses.WeightAccess]] = dict(),
     modules: list[tuple[str, torch.nn.Module]] = list()
 )
@@ -48,12 +47,21 @@ class aitune.torch.CallTree(
 
 <Badge>Dataclass</Badge>
 
-Call tree of one recording.
+Call tree of one recording: the instrumented calls, grouped into nodes by call path, and the samples they ran on.
+
+A sample is one inference the structure pass records; for ``inspect``, one item of its dataset. Each ``Sample``
+holds its own calls and times, and every node reads its per-sample values from them: entry ``i`` of
+``calls_per_sample`` and ``time_ms_per_sample`` is for ``samples[i]``.
 
 **Example**
 
+Two samples, in each of which ``root.forward`` calls the DiT five times:
+
 &gt;&gt;&gt; outer = CallNode(
-...     path=("root.forward",), label="root.forward", owner_class="Vla", method="forward", calls=2, time_ms=30.0
+...     path=("root.forward",),
+...     label="root.forward",
+...     owner_class="Vla",
+...     method="forward",
 ... )
 &gt;&gt;&gt; dit_module = nn.Linear(2, 2)
 &gt;&gt;&gt; dit = CallNode(
@@ -62,25 +70,25 @@ Call tree of one recording.
 ...     owner_class="Dit",
 ...     method="forward",
 ...     module=dit_module,
-...     calls=10,
-...     time_ms=25.0,
 ...     first_seen=1,
 ... )
 &gt;&gt;&gt; outer.children.append(dit.path)
-&gt;&gt;&gt; tree = CallTree(nodes=&#123;n.path: n for n in (outer, dit)&#125;, iterations=2)
-&gt;&gt;&gt; [n.path_str for n in tree.roots], tree.total_ms
+&gt;&gt;&gt; samples = [
+...     Sample(calls=&#123;outer.path: 1, dit.path: 5&#125;, time_ms=&#123;outer.path: 15.0, dit.path: 12.5&#125;)
+...     for _ in range(2)
+... ]
+&gt;&gt;&gt; tree = CallTree(nodes=&#123;n.path: n for n in (outer, dit)&#125;, samples=samples)
+&gt;&gt;&gt; [n.path_str for n in tree.roots], tree.total_time_ms
 (['forward'], 30.0)
 &gt;&gt;&gt; [n.path_str for n in tree.descendants(outer)]
 ['forward &gt; dit.forward']
-&gt;&gt;&gt; [(n.path_str, n.calls) for n in tree.find("dit")]
+&gt;&gt;&gt; dit.calls_per_sample
+[5, 5]
+&gt;&gt;&gt; [(n.path_str, n.total_calls) for n in tree.find("dit")]
 [('forward &gt; dit.forward', 10)]
 &gt;&gt;&gt; [n.path_str for n in tree.nodes_of(dit_module)]
 ['forward &gt; dit.forward']
 
-
-<ParamField path="iterations" type="int = 0">
-Number of recorded iterations.
-</ParamField>
 
 <ParamField path="modules" type="list[tuple[str, Module]] = field(default_factory=list)">
 Label prefix and module for every instrumented module, used for parameter names and sizes.
@@ -94,12 +102,13 @@ All nodes by call path.
 Outermost nodes in first-call order.
 </ParamField>
 
-<ParamField path="sequences" type="list[list[CallPath]] = field(default_factory=list)">
-Per iteration, the call paths of the entered nodes in the order the calls started.
+<ParamField path="samples" type="list[Sample] = field(default_factory=list)">
+The recorded samples in order, filled by the structure pass. The constructor gives every node this
+list, so modify it in place rather than reassigning it; a node added to ``nodes`` later does not see it.
 </ParamField>
 
-<ParamField path="total_ms" type="float">
-Time of all outermost calls over all recorded iterations.
+<ParamField path="total_time_ms" type="float">
+Time of all outermost calls over all recorded samples; nodes with no timed calls do not count.
 </ParamField>
 
 <ParamField path="weight_accesses" type="dict[str, set[WeightAccess]] = field(default_factory=dict)">
@@ -108,6 +117,55 @@ For each parameter or buffer (by weight name: its object path, e.g.
 accesses to it: reads, device checks and moves. Names stay valid when ``.to()`` or casts replace the
 tensors.
 </ParamField>
+<Anchor id="aitune-torch-call_tree-call_tree-CallTree-__post_init__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallTree.__post_init__() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Give every node the tree's ``samples`` list, from which it reads its per-sample values.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-call_tree-CallTree-copy">
+
+<CodeBlock links={{"aitune.torch.call_tree.call_tree.CallTree":"#aitune-torch-call_tree-call_tree-CallTree"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallTree.copy() -> aitune.torch.call_tree.call_tree.CallTree
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+A snapshot of the tree: mutable containers are copied, immutable values shared.
+
+The copy has new nodes reading new ``Sample`` objects, so later writes, such as a timing pass's times or
+``synchronize_call_tree``'s values, don't reach this tree. Copied: each node's ``children`` and
+``signatures`` (with their ``inputs``/``outputs`` dicts and ``call_indices``), each sample's ``inputs``,
+``calls`` and ``time_ms``, the per-weight ``WeightAccess`` sets and the ``modules`` list. Shared: the
+``nn.Module``s, the leaves (``Leaf``/``TensorLeaf`` are frozen) and the ``WeightAccess`` records
+(``NamedTuple``s).
+
+Example:
+    &gt;&gt;&gt; node = CallNode(path=("m.forward",), label="m.forward", owner_class="M", method="forward")
+    &gt;&gt;&gt; tree = CallTree(nodes=&#123;("m.forward",): node&#125;, samples=[Sample()])
+    &gt;&gt;&gt; copied = tree.copy()
+    &gt;&gt;&gt; copied.samples[0].time_ms[("m.forward",)] = 1.0
+    &gt;&gt;&gt; copied.nodes[("m.forward",)].total_time_ms, tree.nodes[("m.forward",)].total_time_ms
+    (1.0, None)
+
+
+</Indent>
 <Anchor id="aitune-torch-call_tree-call_tree-CallTree-descendants">
 
 <CodeBlock links={{"aitune.torch.call_tree.nodes.CallNode":"./nodes.mdx#aitune-torch-call_tree-nodes-CallNode"}} showLineNumbers={false} wordWrap={true}>
@@ -143,38 +201,6 @@ aitune.torch.CallTree.find(
 <Indent>
 
 Nodes whose label contains ``text``, in first-call order.
-
-
-</Indent>
-<Anchor id="aitune-torch-call_tree-call_tree-CallTree-iteration_starts">
-
-<CodeBlock links={{"aitune.torch.call_tree.nodes.CallPath":"./nodes.mdx#aitune-torch-call_tree-nodes-CallPath"}} showLineNumbers={false} wordWrap={true}>
-
-```python
-aitune.torch.CallTree.iteration_starts() -> dict[aitune.torch.call_tree.nodes.CallPath, list[int]]
-```
-
-</CodeBlock>
-</Anchor>
-
-<Indent>
-
-For each node, how many of its calls were made before each iteration began.
-
-``iteration_starts()[path][i]`` is the index of the node's first call in iteration ``i`` when the node is
-called there, so it maps the call indices in ``CallSignature.call_indices`` to iterations. It assumes that all
-calls are recorded inside iterations, as ``inspect`` does.
-
-Example:
-    &gt;&gt;&gt; outer = CallNode(path=("root.forward",), label="root.forward", owner_class="Vla", method="forward")
-    &gt;&gt;&gt; step = CallNode(path=("root.forward", "root.step"), label="root.step", owner_class="Vla", method="step")
-    &gt;&gt;&gt; tree = CallTree(
-    ...     nodes=&#123;n.path: n for n in (outer, step)&#125;,
-    ...     iterations=2,
-    ...     sequences=[[outer.path, step.path, step.path], [outer.path, step.path]],
-    ... )
-    &gt;&gt;&gt; tree.iteration_starts()[step.path]
-    [0, 2]
 
 
 </Indent>
@@ -235,8 +261,8 @@ aitune.torch.CallTree.to_dict() -> dict[str, typing.Any]
 
 The call tree as plain JSON data, for tools that read it without torch or aitune.
 
-Node values are totals over ``iterations``: divide by ``iterations`` for per iteration, by ``calls`` for
-per call.
+Node values are totals over all calls and samples: divide by ``total_calls`` for per call;
+``calls_per_sample`` gives the per-sample counts.
 
 **Example**
 
@@ -248,7 +274,7 @@ per call.
 ...     first_seen=1,
 ... )
 &gt;&gt;&gt; outer = CallNode(path=("root.forward",), label="root.forward", owner_class="Vla", method="forward")
-&gt;&gt;&gt; tree = CallTree(nodes=&#123;n.path: n for n in (outer, node)&#125;, iterations=2)
+&gt;&gt;&gt; tree = CallTree(nodes=&#123;n.path: n for n in (outer, node)&#125;)
 &gt;&gt;&gt; exported = tree.to_dict()["nodes"][1]
 &gt;&gt;&gt; exported["call_path"], exported["owner_class"]
 ('forward &gt; dit.forward', 'Dit')

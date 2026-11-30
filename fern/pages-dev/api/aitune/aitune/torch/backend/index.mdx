@@ -1899,12 +1899,13 @@ aitune.torch.backend.ONNXRuntimeBackend._prepare_outputs(
 
 Rebuild user outputs and apply input changes returned by ONNX Runtime.
 
-Order named results as user outputs followed by internal state outputs. REPLACE_INPUT makes
-the returned ORT buffers the current state, avoiding a separate copy-back into old tensor leaves,
-including for recorded in-place writes. This is a restoration choice, not a requirement imposed
-by ORT owning the buffers. Returned input containers retain their identity, but external references
-to old tensor leaves may not observe updates. Assignment to a top-level normalized argument does
-not rebind the caller's variable.
+Order named results as user outputs followed by internal state outputs. REPLACE_INPUT requests
+that returned ORT buffers become current state where a caller-owned mutable container permits
+assignment, avoiding copy-back into old leaves. For direct arguments or paths containing only
+tuples, recorded COPY_TENSOR changes use copy-back so the caller observes the update.
+Replacement is a restoration choice, not a requirement imposed by ORT owning the buffers.
+Returned input containers retain their identity, but references to replaced tensor leaves
+may not observe updates.
 
 
 </Indent>
@@ -1952,7 +1953,7 @@ of deferring them until profiling or application inference.
 **Parameters:**
 
 <ParamField path="samples" type="Iterable[Sample]">
-`Iterable[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `]` — Recorded input samples for the backend build.
+`Iterable[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — Recorded input samples for the backend build.
 </ParamField>
 
 
@@ -2412,7 +2413,7 @@ The name of the model.
 </ParamField>
 
 <ParamField path="samples" type="Sequence[Sample]">
-`Sequence[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `]` — Recorded samples for the model.
+`Sequence[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — Recorded samples for the model.
 </ParamField>
 
 <ParamField path="cache_dir" type="Path">
@@ -2463,7 +2464,7 @@ The name of the model.
 </ParamField>
 
 <ParamField path="samples" type="Sequence[Sample]">
-`Sequence[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `]` — Recorded samples for the model.
+`Sequence[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — Recorded samples for the model.
 </ParamField>
 
 <ParamField path="cache_dir" type="Path">
@@ -2514,7 +2515,7 @@ The name of the model.
 </ParamField>
 
 <ParamField path="samples" type="Sequence[Sample]">
-`Sequence[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `]` — Recorded samples for the model.
+`Sequence[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — Recorded samples for the model.
 </ParamField>
 
 <ParamField path="cache_dir" type="Path">
@@ -2564,7 +2565,7 @@ The name of the model.
 </ParamField>
 
 <ParamField path="samples" type="Sequence[Sample]">
-`Sequence[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `]` — Recorded samples for the model.
+`Sequence[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — Recorded samples for the model.
 </ParamField>
 
 <ParamField path="cache_dir" type="Path">
@@ -2940,12 +2941,13 @@ aitune.torch.backend.TensorRTBackend._prepare_outputs_for_return(
 Collect TensorRT outputs, restore input changes, and rebuild the module result.
 
 Results include allocator outputs and outputs bound directly to input buffers. REPLACE_INPUT
-adopts these tensors as current state without a separate copy-back into old leaves. It also
-handles an aliased result through the same restoration path. This choice preserves returned
-input container identity but does not guarantee updates through retained references to old tensors.
+requests adoption as current state where a caller-owned mutable container permits assignment,
+avoiding copy-back into old leaves. Direct arguments and paths containing only tuples still use
+copy-back for COPY_TENSOR changes so the caller observes the update. Aliased results use the same
+restoration path. Container identity is preserved; references to replaced leaves may stay unchanged.
 
 CUDA graph results are cloned before adoption because replay reuses their output storage.
-This protects returned state from later replay; it does not restore the identity of the old leaf.
+This protects restored state from later replay. When a leaf is replaced, its old identity is not preserved.
 
 
 </Indent>
@@ -3190,7 +3192,7 @@ user-provided TensorRT profiles.
 </ParamField>
 
 <ParamField path="samples" type="Sequence[Sample]">
-`Sequence[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `]` — Recorded samples for the model.
+`Sequence[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — Recorded samples for the model.
 </ParamField>
 
 **Returns:** `list[Profile]`
@@ -4372,7 +4374,7 @@ The module to get the dtype from.
 </ParamField>
 
 <ParamField path="samples" type="Sequence[Sample]">
-`Sequence[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `]` — Recorded samples for the model.
+`Sequence[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — Recorded samples for the model.
 </ParamField>
 
 **Returns:** `torch.dtype | None`
@@ -5121,7 +5123,7 @@ The module to get the dtype from.
 </ParamField>
 
 <ParamField path="samples" type="Sequence[Sample]">
-`Sequence[` [`Sample`](../module/sample_store.mdx#aitune-torch-module-sample_store-Sample) `]` — Sample inputs to run through the module.
+`Sequence[` [`Sample`](../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — Sample inputs to run through the module.
 </ParamField>
 
 **Returns:** `torch.dtype | None`
@@ -5619,6 +5621,12 @@ batch on ``input_ids`` and ``attention_mask``).
 
 Workaround pending a ``dynamic_shapes`` passthrough on ``torch_tensorrt.compile``;
 revert to ``torch_tensorrt.compile(...)`` once that lands upstream.
+
+Compilation receives TensorRT profile descriptors, while serialization receives the actual
+flat tensors captured during export.
+Its shape rules are positional: unwrap the adapter's &#123;"flat_inputs": (...)&#125; mapping because
+the compiled graph has explicit tensor parameters rather than one variadic flat_inputs parameter.
+Reload the saved artifact before returning, so subsequent checks use the deployed representation.
 
 
 </Indent>
