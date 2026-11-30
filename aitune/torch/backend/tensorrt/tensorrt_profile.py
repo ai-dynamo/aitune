@@ -3,6 +3,8 @@
 """TensorRT Profile for specifying optimization profiles."""
 
 import logging
+import math
+from enum import Enum
 
 from polygraphy.backend.trt import Profile
 
@@ -109,3 +111,79 @@ class TensorRTProfile:
     def profile_to_dict(cls, profile: Profile) -> dict:
         """Convert Polygraphy Profile to dictionary."""
         return {name: [min_, opt_, max_] for name, (min_, opt_, max_) in profile.items()}
+
+
+class TensorRTBucketStrategy(Enum):
+    """Strategy how bucket boundaries split a dimension range.
+
+    Attributes:
+        LINEAR: buckets of equal size.
+        LOG: bucket ends grow geometrically, so small sizes get narrower buckets.
+    """
+
+    LINEAR = "linear"
+    LOG = "log"
+
+
+def compute_bucket_boundaries(
+    low: int, high: int, num_buckets: int, strategy: TensorRTBucketStrategy
+) -> list[tuple[int, int]]:
+    """Split the inclusive range `[low, high]` into contiguous, non-overlapping buckets.
+
+    The first bucket starts at `low`, each next bucket starts one after the previous end, and the last
+    bucket ends at `high`. Bucket `k` (1-based) ends at:
+
+    - LINEAR: `ceil(low - 1 + k * (high - low + 1) / num_buckets)`
+    - LOG: `ceil(low * (high / low) ** (k / num_buckets))`
+
+    The caller uses the bucket end as the profile `opt`, because the end is the largest size in the bucket.
+    If the range has fewer distinct ends than `num_buckets`, the function drops the empty buckets and
+    returns fewer buckets. The buckets still cover the full range.
+
+    Args:
+        low: Recorded minimum of the dimension, inclusive.
+        high: Recorded maximum of the dimension, inclusive.
+        num_buckets: Maximum number of buckets.
+        strategy: How to place the bucket ends.
+
+    Returns:
+        List of `(min, max)` pairs, sorted by `min`.
+
+    Raises:
+        ValueError: If `num_buckets < 1`, `low > high`, `low < 0`, or `low < 1` with the LOG strategy.
+
+    Examples:
+        >>> compute_bucket_boundaries(32, 256, 3, TensorRTBucketStrategy.LOG)
+        [(32, 64), (65, 128), (129, 256)]
+    """
+    if num_buckets < 1:
+        raise ValueError(f"The number of buckets must be at least 1, got {num_buckets}.")
+    if low > high:
+        raise ValueError(f"The bucket range minimum {low} is greater than the maximum {high}.")
+    if low < 0:
+        raise ValueError(f"The bucket range minimum must not be negative, got {low}.")
+    if strategy == TensorRTBucketStrategy.LOG and low < 1:
+        raise ValueError(f"The LOG bucket strategy needs a range minimum of at least 1, got {low}.")
+
+    buckets = []
+    previous_end = low - 1
+    for k in range(1, num_buckets + 1):
+        end = _bucket_end(low, high, k, num_buckets, strategy)
+        if end > previous_end:
+            buckets.append((previous_end + 1, end))
+            previous_end = end
+    return buckets
+
+
+def _bucket_end(low: int, high: int, k: int, num_buckets: int, strategy: TensorRTBucketStrategy) -> int:
+    if strategy == TensorRTBucketStrategy.LINEAR:
+        return low - 1 + -(-k * (high - low + 1) // num_buckets)
+    # ceil(low * (high / low) ** (k / n)) is the smallest integer `end` with end ** n >= low ** (n - k) * high ** k.
+    # Integer math keeps exact powers such as 64 and 128 for the range [32, 256] from float error.
+    target = low ** (num_buckets - k) * high**k
+    end = math.ceil(low * (high / low) ** (k / num_buckets))
+    while end > low and (end - 1) ** num_buckets >= target:
+        end -= 1
+    while end**num_buckets < target:
+        end += 1
+    return end
