@@ -14,7 +14,11 @@ from onnx_ir.passes.common import TopologicalSortPass
 
 from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes, log_dynamic_shapes
-from aitune.torch.libs.exporting.patches.onnx import apply_model_passes, dynamo_translations, legacy_symbolics
+from aitune.torch.libs.exporting.patches.onnx import (
+    apply_model_passes,
+    merge_dynamo_translations,
+    register_legacy_symbolics,
+)
 from aitune.torch.libs.exporting.preparation import TensorExportPreparation, prepare_tensor_export
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
@@ -117,7 +121,7 @@ class ONNXExporter:
             input_names=self._input_names(graph_spec),
             output_names=list(graph_spec.output_names()),
             dynamic_shapes=dynamic_shapes,
-            custom_translation_table=dynamo_translations(),
+            custom_translation_table=merge_dynamo_translations(),
             verbose=verbose,
         )
         if onnx_program is None:
@@ -136,7 +140,7 @@ class ONNXExporter:
         """Export the prepared adapter with the legacy ONNX tracer."""
         # Torch's annotation separates list and dict forms; our mapping can contain both.
         dynamic_axes = cast(dict[str, list[int]] | dict[str, dict[int, str]], self._create_dynamic_axes(graph_spec))
-        with legacy_symbolics():
+        with register_legacy_symbolics():
             torch.onnx.export(
                 preparation.adapter,
                 args=preparation.flat_inputs,

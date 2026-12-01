@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for ONNX export patches."""
 
-import contextlib
 from collections.abc import Callable
 
 import onnx
@@ -13,8 +12,8 @@ from aitune.exceptions import AITuneUserInputError
 from aitune.torch.libs.exporting import ONNXExporter
 from aitune.torch.libs.exporting.patches.onnx import (
     ONNXExportPatch,
-    dynamo_translations,
-    legacy_symbolics,
+    merge_dynamo_translations,
+    register_legacy_symbolics,
     register_onnx_export_patch,
     registry,
 )
@@ -27,8 +26,8 @@ def isolated_patches(monkeypatch):
     monkeypatch.setattr(registry, "_patches", dict(registry._patches))
 
 
-def _neg_symbolic(g, input, normalized_shape, weight, eps):  # noqa: A002
-    return g.op("Neg", input)
+def _neg_symbolic(g, x, normalized_shape, weight, eps):
+    return g.op("Neg", x)
 
 
 def _mark_model(model):
@@ -83,7 +82,7 @@ def test_patches_that_translate_the_same_operator_are_rejected():
             ONNXExportPatch(name, symbolics={"aten::rms_norm": (_neg_symbolic, 18)}, translations=translations)
         )
 
-    with contextlib.ExitStack() as stack, pytest.raises(AITuneUserInputError, match="'first' and 'second' both"):
-        stack.enter_context(legacy_symbolics())
+    with pytest.raises(AITuneUserInputError, match="'first' and 'second' both"), register_legacy_symbolics():
+        pass
     with pytest.raises(AITuneUserInputError, match="'first' and 'second' both"):
-        dynamo_translations()
+        merge_dynamo_translations()

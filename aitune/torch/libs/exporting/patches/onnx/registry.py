@@ -65,12 +65,14 @@ def register_onnx_export_patch(patch: ONNXExportPatch) -> None:
         ... )
     """
     if patch.name in _patches:
-        raise AITuneUserInputError(f"An ONNX export patch named {patch.name!r} is already registered.")
+        raise AITuneUserInputError(
+            f"An ONNX export patch named {patch.name!r} is already registered. Register your patch under another name."
+        )
     _patches[patch.name] = patch
 
 
 @contextlib.contextmanager
-def legacy_symbolics() -> Generator[None, None, None]:
+def register_legacy_symbolics() -> Generator[None, None, None]:
     """Register the patches' legacy tracer translations for the duration of the block."""
     symbolics = _merge_by_operator([(patch.name, patch.symbolics) for patch in _patches.values()])
     with contextlib.ExitStack() as registrations:
@@ -80,7 +82,7 @@ def legacy_symbolics() -> Generator[None, None, None]:
         yield
 
 
-def dynamo_translations() -> dict[Callable, Callable]:
+def merge_dynamo_translations() -> dict[Callable, Callable]:
     """Return the patches' Dynamo translations as one ``custom_translation_table``."""
     return _merge_by_operator([
         (patch.name, patch.translations()) for patch in _patches.values() if patch.translations is not None

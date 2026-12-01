@@ -10,15 +10,15 @@ from aitune.torch.libs.exporting.patches.onnx import einsum, rms_norm  # noqa: F
 from aitune.torch.libs.exporting.patches.onnx.registry import (
     ONNXExportPatch,
     apply_model_passes,
-    dynamo_translations,
-    legacy_symbolics,
+    merge_dynamo_translations,
+    register_legacy_symbolics,
     register_onnx_export_patch,
 )
 
 __all__ = [
     "ONNXExportPatch",
     "apply_model_passes",
-    "dynamo_translations",
-    "legacy_symbolics",
+    "merge_dynamo_translations",
+    "register_legacy_symbolics",
     "register_onnx_export_patch",
 ]
