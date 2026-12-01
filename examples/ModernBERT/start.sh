@@ -15,5 +15,5 @@ echo "$note" > "$run_dir/note.txt"
 
 "$venv/bin/python" "$example_dir/tune.py" --output "$run_dir"
 PYTORCH_ALLOC_CONF=expandable_segments:True "$venv/bin/python" "$example_dir/benchmark.py" --checkpoints "$run_dir" --output "$run_dir/results.json" "${@:2}"
-"$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json"
+"$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note"
 "$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note" --log-y
