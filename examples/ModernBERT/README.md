@@ -36,10 +36,11 @@ Transformers, tokenizers, huggingface-hub, tabulate, Matplotlib, and editable AI
 From the repository root, run:
 
 ```sh
-bash examples/ModernBERT/start.sh /path/to/run --repeats 10
+bash examples/ModernBERT/start.sh /path/to/run --repeats 10 --note "CUDA graphs disabled"
 ```
 
-Arguments after the run directory are passed to `benchmark.py`. The first run needs Hugging Face
+The optional `--note` adds a subtitle to both plots and appends the checkout's short Git SHA when
+available. Other options are passed to `benchmark.py`. The first run needs Hugging Face
 access for the weights and tokenizer. Omit the run directory to use a timestamped
 `examples/ModernBERT/checkpoints/` subdirectory.
 
@@ -67,16 +68,35 @@ Rebuild the TensorRT checkpoints on the GPU where you benchmark them.
 | `trt-log-4.ait` | 32–54, 55–91, 92–153, 154–256 |
 
 The benchmark replays batch size 32 at every inclusive sequence length 32–256, using the same
-fixed FiQA batch per length for all four backends: one untimed warmup call followed by `--repeats`
-timed calls (default 10). The AITune ONNX Runtime checkpoint copies logits into Torch-owned CUDA
+fixed FiQA batch per length for all four backends: four untimed warmup calls followed by
+`--repeats` timed calls (default 10). The AITune ONNX Runtime checkpoint copies logits into Torch-owned CUDA
 buffers, so its measured latency includes that copy overhead. Latencies are raw per-call
-measurements including CUDA synchronization; eager validation runs outside the timed loops with a
-minimum valid-token cosine of 0.90 and reports maximum absolute logit error. JSON includes
+measurements including CUDA synchronization. The benchmark does not load an eager PyTorch model or
+check correctness. JSON includes
 individual latencies, loaded TensorRT profile shapes, the observed profile per length, and
 speedups versus the AITune ONNX Runtime baseline over the same length interval. Bucket throughput
 divides the number of sequences by total timed seconds across the entire inclusive range. The
 summary labels bucketed profiles at their loaded opt length and the single-profile control at the
 midpoint of its range.
+
+## Optional Correctness Validation
+
+Run this separately to check the saved checkpoints against eager PyTorch. Validation checks
+all tokens in the fixed FiQA batches, requires a minimum cosine of 0.90, and reports maximum
+absolute logit error. Use `--backend` to check just one checkpoint and `--max-length` to cap the
+range (default 256).
+
+```sh
+python examples/ModernBERT/validate.py --checkpoints /path/to/run
+```
+
+To find the last sequence length completed by the ORT timing workload before a CUDA OOM or
+allocator retry, run the ORT-only probe. It does not load the eager reference or any TensorRT
+checkpoints.
+
+```sh
+python examples/ModernBERT/probe_ort_memory.py --checkpoints /path/to/run
+```
 
 ## Plot Bucket Throughput
 
