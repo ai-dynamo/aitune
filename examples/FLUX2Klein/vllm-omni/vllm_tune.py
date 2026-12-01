@@ -15,6 +15,7 @@ import aitune.torch as ait
 from aitune.torch.backend import (
     TorchAOBackend,
     TorchAOBackendConfig,
+    TorchEagerBackend,
     TorchInductorAotBackend,
     TorchInductorJitBackend,
     TorchTensorRTAotBackend,
@@ -24,6 +25,7 @@ from aitune.torch.backend import (
     TorchTensorRTJitBackendConfig,
 )
 from aitune.torch.distributed import coordinator, distributed_output_path
+from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module.wrapper_module import ModuleState
 from aitune.torch.utils.module import is_distributed_module
 
@@ -48,7 +50,7 @@ class Flux2KleinAITuneTuningModelRunner(DiffusionModelRunner):
 
         output = super().execute_model(*args, **kwargs)
         if self._aitune_transformer is not None and self._aitune_transformer.state == ModuleState.RECORDING:
-            self._tune_transformer()
+            self._tune_transformer(self._aitune_transformer)
         return output
 
     def _wrap_transformer(self):
@@ -86,21 +88,26 @@ class Flux2KleinAITuneTuningModelRunner(DiffusionModelRunner):
         )
         self.pipeline.transformer = self._aitune_transformer
 
-    def _tune_transformer(self):
+    def _tune_transformer(self, transformer: ait.Module):
         with (
             set_forward_context(vllm_config=self.vllm_config, omni_diffusion_config=self.od_config),
             set_current_vllm_config(self.vllm_config),
         ):
-            self._aitune_transformer.tune(device=None)
-            self._aitune_transformer.activate()
+            transformer.tune(device=None)
+            transformer.activate()
 
-        if self._aitune_transformer.state != ModuleState.TUNED:
-            raise RuntimeError("AITune did not tune the vLLM transformer")
+        with coordinator.raise_if_any_rank_fails("Checking vLLM transformer backends before saving"):
+            tuned = transformer.module
+            if not isinstance(tuned, TunedModule):
+                raise RuntimeError("AITune did not tune the vLLM transformer")
+            for graph_index, backend in enumerate(tuned.backends.values()):
+                if isinstance(backend, TorchEagerBackend):
+                    raise RuntimeError(f"Graph {graph_index} fell back to TorchEagerBackend; not saving a checkpoint")
 
         checkpoint_path = distributed_output_path(CHECKPOINT_PATH)
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
         with coordinator.raise_if_any_rank_fails("Saving the tuned vLLM transformer"):
-            ait.save(self._aitune_transformer, checkpoint_path)
+            ait.save(transformer, checkpoint_path)
 
 
 def main():
