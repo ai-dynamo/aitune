@@ -36,7 +36,7 @@ class ONNXExportPatch:
         translations: Return Dynamo translations by Torch operator, such as
             ``torch.ops.aten._fused_rms_norm.default``. Return an empty dict if the installed Torch does not
             need them.
-        model_pass: Rewrite the ONNX model that Dynamo exports, before the exporter saves it.
+        onnx_rewrite: Rewrite the ONNX model that Dynamo exports, before the exporter saves it.
 
     Examples:
         >>> import aitune.torch as ait
@@ -50,7 +50,7 @@ class ONNXExportPatch:
     name: str
     symbolics: Mapping[str, tuple[Callable, int]] = field(default_factory=dict)
     translations: Callable[[], dict[Callable, Callable]] | None = None
-    model_pass: Callable[[ir.Model], None] | None = None
+    onnx_rewrite: Callable[[ir.Model], None] | None = None
 
 
 def register_onnx_export_patch(patch: ONNXExportPatch) -> None:
@@ -89,11 +89,11 @@ def merge_dynamo_translations() -> dict[Callable, Callable]:
     ])
 
 
-def apply_model_passes(model: ir.Model) -> None:
-    """Rewrite the model that Dynamo exports with each patch's model pass, in order."""
+def rewrite_onnx_model(model: ir.Model) -> None:
+    """Rewrite the ONNX model that Dynamo exports with each patch's ``onnx_rewrite``, in order."""
     for patch in _patches.values():
-        if patch.model_pass is not None:
-            patch.model_pass(model)
+        if patch.onnx_rewrite is not None:
+            patch.onnx_rewrite(model)
 
 
 def _merge_by_operator(

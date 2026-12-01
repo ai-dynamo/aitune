@@ -15,9 +15,9 @@ from onnx_ir.passes.common import TopologicalSortPass
 from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes, log_dynamic_shapes
 from aitune.torch.libs.exporting.patches.onnx import (
-    apply_model_passes,
     merge_dynamo_translations,
     register_legacy_symbolics,
+    rewrite_onnx_model,
 )
 from aitune.torch.libs.exporting.preparation import TensorExportPreparation, prepare_tensor_export
 from aitune.torch.module.graph_spec import GraphSpec
@@ -126,7 +126,7 @@ class ONNXExporter:
         )
         if onnx_program is None:
             raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
-        apply_model_passes(onnx_program.model)
+        rewrite_onnx_model(onnx_program.model)
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.
         TopologicalSortPass()(onnx_program.model)
         onnx_program.save(self.output_path, external_data=True)

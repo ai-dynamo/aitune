@@ -518,7 +518,7 @@ A patch can define any of these fixes:
 - `symbolics`: legacy tracer translations (`use_dynamo=False`) by operator name, each with its lowest opset.
   AITune registers them only while it exports.
 - `translations`: a function that returns Dynamo translations (`use_dynamo=True`) by Torch operator.
-- `model_pass`: a function that rewrites the ONNX model from Dynamo export before AITune saves it.
+- `onnx_rewrite`: a function that rewrites the ONNX model from Dynamo export before AITune saves it.
 
 A patch that you register replaces a built-in patch's translation of the same operator, for example with your
 own `aten::rms_norm` translation. AITune rejects two registered patches that translate the same operator.

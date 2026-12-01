@@ -9,16 +9,16 @@ Importing this package registers the built-in patches.
 from aitune.torch.libs.exporting.patches.onnx import einsum, rms_norm  # noqa: F401
 from aitune.torch.libs.exporting.patches.onnx.registry import (
     ONNXExportPatch,
-    apply_model_passes,
     merge_dynamo_translations,
     register_legacy_symbolics,
     register_onnx_export_patch,
+    rewrite_onnx_model,
 )
 
 __all__ = [
     "ONNXExportPatch",
-    "apply_model_passes",
     "merge_dynamo_translations",
     "register_legacy_symbolics",
     "register_onnx_export_patch",
+    "rewrite_onnx_model",
 ]

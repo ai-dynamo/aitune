@@ -31,4 +31,4 @@ def lower_bf16_einsum_permutations(model: ir.Model) -> None:
             node.attributes["perm"] = ir.AttrInt64s("perm", [axes.index(axis) for axis in output])
 
 
-register_onnx_export_patch(ONNXExportPatch(name="bf16_einsum", model_pass=lower_bf16_einsum_permutations))
+register_onnx_export_patch(ONNXExportPatch(name="bf16_einsum", onnx_rewrite=lower_bf16_einsum_permutations))

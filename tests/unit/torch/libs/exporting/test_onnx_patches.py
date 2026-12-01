@@ -50,8 +50,8 @@ def test_registered_patch_replaces_the_built_in_translation_of_an_operator(tmp_p
     assert [node.op_type for node in model.graph.node] == ["Neg"]
 
 
-def test_dynamo_export_applies_a_registered_model_pass(tmp_path):
-    register_onnx_export_patch(ONNXExportPatch("mark", model_pass=_mark_model))
+def test_dynamo_export_applies_a_registered_onnx_rewrite(tmp_path):
+    register_onnx_export_patch(ONNXExportPatch("mark", onnx_rewrite=_mark_model))
 
     model = _export(tmp_path, torch.nn.Linear(16, 4).eval(), use_dynamo=True)
 
