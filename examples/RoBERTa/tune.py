@@ -3,6 +3,7 @@
 """Build and save FP16 ONNX Runtime CUDA and TensorRT checkpoints for RoBERTa."""
 
 import argparse
+import logging
 from copy import deepcopy
 from pathlib import Path
 from time import perf_counter
@@ -88,13 +89,14 @@ def main() -> None:
             backend = TensorRTBackend(
                 TensorRTBackendConfig(
                     profiles=profiles,
+                    opset_version=17,
                     enable_tf32=False,
                     quantization_config=ONNXAutoCastConfig(precision="fp16"),
                 )
             )
         strategy = OneBackendStrategy(backend)
         strategy.enable_find_max_batch_size(False)
-        strategy.enable_performance_validation(False)
+        strategy.enable_performance_validation(False)  # if True may select EagerBackend
         strategy.enable_correctness_check(True)
         model = Module(deepcopy(eager), name, strategy=strategy)
         try:
@@ -148,4 +150,5 @@ def check_profiles(name: str, backend: TensorRTBackend, config: TensorRTProfileM
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, force=True)
     main()

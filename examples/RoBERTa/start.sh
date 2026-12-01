@@ -17,7 +17,7 @@ fi
 mkdir -p "$run_dir"
 printf '%s\n' "$note" > "$run_dir/note.txt"
 
-"$venv/bin/python" "$example_dir/tune.py" --output "$run_dir"
+"$venv/bin/python" "$example_dir/tune.py" --output "$run_dir" > "$run_dir/tune.log" 2>&1
 PYTORCH_ALLOC_CONF=expandable_segments:True "$venv/bin/python" "$example_dir/benchmark.py" \
     --checkpoints "$run_dir" --output "$run_dir/results.json" --name "$name" --git-sha "$sha" "$@"
 "$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note"

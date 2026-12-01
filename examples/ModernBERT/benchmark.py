@@ -52,7 +52,7 @@ def main() -> None:
     cases = []
     backends = {}
     for name in BACKENDS:
-        print(f"START {name}", flush=True)
+        print(f"START {name} @ {datetime.now(UTC).isoformat()}", flush=True)
         backend_cases, metadata = _replay(name, batches, args.repeats, storage)
         cases.extend(backend_cases)
         backends[name] = metadata
