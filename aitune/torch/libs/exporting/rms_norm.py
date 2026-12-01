@@ -53,7 +53,13 @@ def has_fused_rms_norm() -> bool:
 
 
 @symbolic_helper.parse_args("v", "is", "v", "f")
-def _rms_norm_symbolic(g, input, normalized_shape: list[int], weight, eps: float | None):  # noqa: A002
+def _rms_norm_symbolic(
+    g,
+    input: torch.Value,  # noqa: A002
+    normalized_shape: list[int],
+    weight: torch.Value,
+    eps: float | None,
+) -> torch.Value:
     """Build RMSNorm for the legacy ONNX tracer."""
     input_type = input.type().scalarType()
     is_double = input_type == "Double"
@@ -76,7 +82,12 @@ def _rms_norm_symbolic(g, input, normalized_shape: list[int], weight, eps: float
     return g.op("Mul", result, weight) if has_weight else result
 
 
-def _fused_rms_norm(input, normalized_shape: Sequence[int], weight=None, eps: float | None = None):  # noqa: A002
+def _fused_rms_norm(
+    input: ir.Value,  # noqa: A002
+    normalized_shape: Sequence[int],
+    weight: ir.Value | None = None,
+    eps: float | None = None,
+) -> tuple[ir.Value, ir.Value]:
     """Build ``aten._fused_rms_norm`` and its inverse RMS output for the Dynamo exporter."""
     is_double = input.dtype == ir.DataType.DOUBLE
     computation_type = ir.DataType.DOUBLE if is_double else ir.DataType.FLOAT
