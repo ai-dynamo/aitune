@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# vLLM 0.28 targets PyTorch 2.13, which is provided by the 26.07 NGC PyTorch image.
-ARG FROM_IMAGE_NAME=nvcr.io/nvidia/pytorch:26.07-py3
+# vLLM 0.34 targets PyTorch 2.14, which is provided by the 26.09 NGC PyTorch image.
+ARG FROM_IMAGE_NAME=nvcr.io/nvidia/pytorch:26.09-py3
 FROM ${FROM_IMAGE_NAME}
 
 ARG AITUNE_VERSION=0.0.0
-ARG VLLM_VERSION=0.28.0
-ARG VLLM_OMNI_VERSION=0.28.0
+ARG VLLM_VERSION=0.34.0
+ARG VLLM_OMNI_VERSION=0.34.0
 ARG MAX_JOBS=2
 
 ENV UV_BREAK_SYSTEM_PACKAGES=1
@@ -32,14 +32,14 @@ print("\n" + "\n".join(sorted( \
     if dist.metadata["Name"].lower().replace("_", "-").startswith(prefixes) \
 )))' >> "${PIP_CONSTRAINT}"
 
-# vLLM 0.28 requires CUTLASS DSL 4.6.2; NGC 26.07 bundles 4.5.2.
+# vLLM 0.34 pins CUTLASS DSL 4.8.0, which differs from the version that NGC pins.
 # Allow its companion packages to resolve together without unpinning the CUDA runtime or PyTorch.
 RUN sed -i -E '/^nvidia[-_]cutlass[-_]dsl/d' "${PIP_CONSTRAINT}"
 
 # Build vLLM against the PyTorch and CUDA stack provided by the NGC image.
 RUN git clone --branch "v${VLLM_VERSION}" --depth 1 https://github.com/vllm-project/vllm.git /tmp/vllm && \
     cd /tmp/vllm && \
-    python use_existing_torch.py && \
+    python tools/use_existing_torch.py && \
     uv pip install -r requirements/build/cuda.txt && \
     uv pip install --no-build-isolation . && \
     rm -rf /tmp/vllm
