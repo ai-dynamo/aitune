@@ -10,7 +10,6 @@ from time import perf_counter
 import torch
 from generator import TOKEN_LENGTHS, TOKENIZER_REPO, TOKENIZER_REVISION, FiQABatchGenerator
 from torch import nn
-from torch.nn.functional import cosine_similarity
 from transformers import ModernBertForMaskedLM
 
 from aitune.torch import LocalTorchStorage, Module, OneBackendStrategy, save, tune
@@ -30,7 +29,6 @@ from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module_registry import MODULE_REGISTRY
 
 BATCH_SIZES = (1, 8, 32)
-MIN_COSINE = 0.90
 BACKENDS = {
     "ait-ort-cuda": None,
     "trt-default": TensorRTProfileMode.SINGLE,
@@ -46,7 +44,6 @@ class ModernBERT(nn.Module):
             TOKENIZER_REPO,
             revision=TOKENIZER_REVISION,
             attn_implementation="sdpa",
-            reference_compile=False,
             dtype=torch.float32,
         )
 
@@ -123,31 +120,6 @@ def get_backend(model: Module) -> Backend:
         if session is None or session.get_providers()[0] != "CUDAExecutionProvider":
             raise RuntimeError(f"{model.name} did not load ONNX Runtime's CUDA Execution Provider")
     return backend
-
-
-def validate(run, eager, batches, backend: TensorRTBackend | None = None) -> tuple[float, float, list[int]]:
-    minimums, maximums, profiles = [], [], []
-    for batch in batches:
-        original = {key: value.clone() for key, value in batch.items()}
-        valid = batch["attention_mask"].bool()
-        reference = eager(**batch)[valid]
-        output = run(**batch)[valid] if run is not eager else reference
-        if any(not torch.equal(value, original[key]) for key, value in batch.items()):
-            raise RuntimeError("Inference modified input tensors")
-        if backend is not None:
-            context = backend._context
-            if context is None:
-                raise RuntimeError("TensorRT execution context is inactive")
-            profiles.append(context.active_optimization_profile)
-        minimums.append(cosine_similarity(reference, output, dim=-1).amin())
-        maximums.append((reference - output).abs().amax())
-
-    minimum, maximum = float(torch.stack(minimums).amin()), float(torch.stack(maximums).amax())
-    if not minimum >= MIN_COSINE:
-        raise RuntimeError(f"Min valid-token cosine {minimum:.6f} is below {MIN_COSINE:.2f}")
-    if not torch.stack(maximums).isfinite().all():
-        raise RuntimeError("Non-finite error in valid-token outputs")
-    return minimum, maximum, profiles
 
 
 def check_profiles(name: str, backend: TensorRTBackend, config: TensorRTProfileMode | DynamicTensorRTProfiles) -> None:

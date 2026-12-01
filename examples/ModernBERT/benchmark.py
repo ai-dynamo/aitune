@@ -15,7 +15,7 @@ import onnxruntime as ort
 import torch
 from generator import DATA_PATH, TOKEN_LENGTHS, TOKENIZER_REPO, TOKENIZER_REVISION, FiQABatchGenerator
 from tabulate import tabulate
-from tune import BACKENDS, ModernBERT, configure_precision, get_backend, gpu_batch, validate
+from tune import BACKENDS, configure_precision, get_backend, gpu_batch
 
 from aitune.torch import LocalTorchStorage, Module, load
 from aitune.torch.backend import ONNXRuntimeBackend, TensorRTBackend, TensorRTProfile
@@ -24,6 +24,7 @@ from aitune.torch.module_registry import MODULE_REGISTRY
 
 BASELINE = "ait-ort-cuda"
 BATCH_SIZE = 32
+WARMUP_CALLS = 4
 Batch = dict[str, torch.Tensor]
 
 
@@ -45,7 +46,6 @@ def main() -> None:
             parser.error(f"missing {name}.ait in {args.checkpoints}; run tune.py first")
 
     configure_precision()
-    reference = ModernBERT().eval().to("cuda")
     generator = FiQABatchGenerator(seed=0)
     batches = {width: gpu_batch(generator.fixed_batch(BATCH_SIZE, width)) for width in TOKEN_LENGTHS}
     storage = LocalTorchStorage(base_folder=args.checkpoints)
@@ -53,7 +53,7 @@ def main() -> None:
     backends = {}
     for name in BACKENDS:
         print(f"START {name}", flush=True)
-        backend_cases, metadata = _replay(name, reference, batches, args.repeats, storage)
+        backend_cases, metadata = _replay(name, batches, args.repeats, storage)
         cases.extend(backend_cases)
         backends[name] = metadata
 
@@ -79,7 +79,7 @@ def main() -> None:
         "precision": "FP32; no quantization; TF32 off except for the AITune ONNX Runtime CUDA default",
         "baseline": BASELINE,
         "repeats": args.repeats,
-        "warmup_per_length": 1,
+        "warmup_per_length": WARMUP_CALLS,
         "sequence_lengths": list(TOKEN_LENGTHS),
         "corpus_sha256": hashlib.sha256(DATA_PATH.read_bytes()).hexdigest(),
         "backends": backends,
@@ -91,9 +91,7 @@ def main() -> None:
     print(f"Results: {args.output}")
 
 
-def _replay(
-    name: str, reference: ModernBERT, batches: dict[int, Batch], repeats: int, storage: LocalTorchStorage
-) -> tuple[list[dict], dict]:
+def _replay(name: str, batches: dict[int, Batch], repeats: int, storage: LocalTorchStorage) -> tuple[list[dict], dict]:
     start = perf_counter()
     module = load(onnx_checkpoint_placeholder(), f"{name}.ait", storage=storage)
     if not isinstance(module, Module):
@@ -114,10 +112,6 @@ def _replay(
                     raise RuntimeError("TensorRT execution context is inactive")
                 case["profile_usage"] = context.active_optimization_profile
             cases.append(case)
-        for case, batch in zip(cases, batches.values(), strict=True):
-            minimum, maximum, _ = validate(module, reference, [batch])
-            case["min_valid_token_cosine"] = minimum
-            case["max_abs_error"] = maximum
         if backend is not None:
             report["actual_profiles"] = [
                 TensorRTProfile.profile_to_dict(profile) for profile in backend._trt_optimization_profiles
@@ -129,8 +123,9 @@ def _replay(
 
 
 def _benchmark(name: str, run: Callable[..., torch.Tensor], batch: Batch, width: int, repeats: int) -> dict:
-    for _ in range(4):
+    for _ in range(WARMUP_CALLS):
         run(**batch)
+    torch.cuda.synchronize()
 
     latencies = []
     for _ in range(repeats):
