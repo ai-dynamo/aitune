@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Patch ONNX export for operators that Torch cannot export.
 
-A patch has a name, which backend configurations use to add it. It can translate operators for the legacy
-tracer, translate operators for the Dynamo exporter, and rewrite the ONNX model that Dynamo exports.
-``ONNXExporter`` applies the built-in patches and the patches that the caller names.
+A patch can translate operators for the legacy tracer, translate operators for the Dynamo exporter, and rewrite
+the ONNX model that Dynamo exports. ``ONNXExporter`` applies every registered patch, in the order of registration.
 """
 
 import contextlib
@@ -17,7 +16,7 @@ import torch
 
 from aitune.exceptions import AITuneUserInputError
 
-# Each built-in patch registers itself in its own module, which the package imports.
+# Each built-in patch registers itself in its own module, which the package imports before any other patch.
 _BUILTIN_PATCHES = ("rms_norm", "bf16_einsum")
 
 _patches: dict[str, "ONNXExportPatch"] = {}
@@ -31,7 +30,7 @@ class ONNXExportPatch:
     """Fix the ONNX export of operators that Torch cannot export.
 
     Args:
-        name: Name that backend configurations use to add the patch.
+        name: Unique name of the patch.
         symbolics: Legacy tracer translations by operator name, such as ``"aten::rms_norm"``, each with the
             lowest opset that it supports. The exporter registers them only while it exports.
         translations: Return Dynamo translations by Torch operator, such as
@@ -47,27 +46,16 @@ class ONNXExportPatch:
 
 
 def register_onnx_export_patch(patch: ONNXExportPatch) -> None:
-    """Register a patch so that backend configurations can add it by name."""
+    """Register a patch, which every later ONNX export applies."""
     if patch.name in _patches:
         raise AITuneUserInputError(f"An ONNX export patch named {patch.name!r} is already registered.")
     _patches[patch.name] = patch
 
 
-def resolve_onnx_export_patches(names: Sequence[str]) -> list[ONNXExportPatch]:
-    """Return the built-in patches, followed by the named patches."""
-    unknown = [name for name in names if name not in _patches]
-    if unknown:
-        raise AITuneUserInputError(
-            f"Unknown ONNX export patches: {unknown}. Register them with register_onnx_export_patch() first. "
-            f"Registered patches: {sorted(_patches)}."
-        )
-    return [_patches[name] for name in dict.fromkeys([*_BUILTIN_PATCHES, *names])]
-
-
 @contextlib.contextmanager
-def legacy_symbolics(patches: Sequence[ONNXExportPatch]) -> Generator[None, None, None]:
+def legacy_symbolics() -> Generator[None, None, None]:
     """Register the patches' legacy tracer translations for the duration of the block."""
-    symbolics = _merge_by_operator([(patch.name, patch.symbolics) for patch in patches])
+    symbolics = _merge_by_operator([(patch.name, patch.symbolics) for patch in _patches.values()])
     with contextlib.ExitStack() as registrations:
         for operator, (symbolic, opset) in symbolics.items():
             torch.onnx.register_custom_op_symbolic(operator, symbolic, opset)
@@ -75,16 +63,16 @@ def legacy_symbolics(patches: Sequence[ONNXExportPatch]) -> Generator[None, None
         yield
 
 
-def dynamo_translations(patches: Sequence[ONNXExportPatch]) -> dict[Callable, Callable]:
+def dynamo_translations() -> dict[Callable, Callable]:
     """Return the patches' Dynamo translations as one ``custom_translation_table``."""
     return _merge_by_operator([
-        (patch.name, patch.translations()) for patch in patches if patch.translations is not None
+        (patch.name, patch.translations()) for patch in _patches.values() if patch.translations is not None
     ])
 
 
-def apply_model_passes(patches: Sequence[ONNXExportPatch], model: ir.Model) -> None:
+def apply_model_passes(model: ir.Model) -> None:
     """Rewrite the model that Dynamo exports with each patch's model pass, in order."""
-    for patch in patches:
+    for patch in _patches.values():
         if patch.model_pass is not None:
             patch.model_pass(model)
 
@@ -104,7 +92,7 @@ def _merge_by_operator(
             owner = owners.get(operator)
             if owner is not None and owner not in _BUILTIN_PATCHES:
                 raise AITuneUserInputError(
-                    f"ONNX export patches {owner!r} and {name!r} both translate {operator}. Add only one of them."
+                    f"ONNX export patches {owner!r} and {name!r} both translate {operator}. Register only one of them."
                 )
             owners[operator] = name
             merged[operator] = translation

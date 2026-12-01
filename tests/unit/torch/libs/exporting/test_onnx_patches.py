@@ -35,18 +35,18 @@ def _mark_model(model):
     model.doc_string = "patched"
 
 
-def _export(tmp_path, model, use_dynamo, patches):
+def _export(tmp_path, model, use_dynamo):
     x = torch.randn(2, 16)
     sample = ((x,), {})
     graph_spec = make_graph_spec(model.forward, sample, model(x))
-    exporter = ONNXExporter(tmp_path / "model.onnx", use_dynamo=use_dynamo, patches=patches)
+    exporter = ONNXExporter(tmp_path / "model.onnx", use_dynamo=use_dynamo)
     return onnx.load(exporter.export(model, sample, graph_spec))
 
 
-def test_added_patch_replaces_the_built_in_translation_of_an_operator(tmp_path):
+def test_registered_patch_replaces_the_built_in_translation_of_an_operator(tmp_path):
     register_onnx_export_patch(ONNXExportPatch("neg_rms_norm", symbolics={"aten::rms_norm": (_neg_symbolic, 18)}))
 
-    model = _export(tmp_path, torch.nn.RMSNorm([16]).eval(), use_dynamo=False, patches=["neg_rms_norm"])
+    model = _export(tmp_path, torch.nn.RMSNorm([16]).eval(), use_dynamo=False)
 
     assert [node.op_type for node in model.graph.node] == ["Neg"]
 
@@ -54,7 +54,7 @@ def test_added_patch_replaces_the_built_in_translation_of_an_operator(tmp_path):
 def test_dynamo_export_applies_a_registered_model_pass(tmp_path):
     register_onnx_export_patch(ONNXExportPatch("mark", model_pass=_mark_model))
 
-    model = _export(tmp_path, torch.nn.Linear(16, 4).eval(), use_dynamo=True, patches=["mark"])
+    model = _export(tmp_path, torch.nn.Linear(16, 4).eval(), use_dynamo=True)
 
     assert model.doc_string == "patched"
 
@@ -62,16 +62,11 @@ def test_dynamo_export_applies_a_registered_model_pass(tmp_path):
 def test_export_removes_legacy_symbolics_afterwards(tmp_path):
     model = torch.nn.RMSNorm([16]).eval()
     x = torch.randn(2, 16)
-    _export(tmp_path, model, use_dynamo=False, patches=[])
+    _export(tmp_path, model, use_dynamo=False)
 
     # Torch keeps an empty function group after unregistering, so the lookup can fail with ValueError.
     with pytest.raises((torch.onnx.errors.UnsupportedOperatorError, ValueError)):
         torch.onnx.export(model, (x,), (tmp_path / "unpatched.onnx").as_posix(), dynamo=False)
-
-
-def test_exporter_rejects_an_unknown_patch(tmp_path):
-    with pytest.raises(AITuneUserInputError, match="Unknown ONNX export patches: \\['missing'\\]"):
-        ONNXExporter(tmp_path / "model.onnx", patches=["missing"])
 
 
 def test_registering_a_patch_name_twice_is_rejected():
@@ -83,12 +78,12 @@ def test_patches_that_translate_the_same_operator_are_rejected():
     def translations() -> dict[Callable, Callable]:
         return {torch.ops.aten.neg.default: _neg_symbolic}
 
-    first, second = (
-        ONNXExportPatch(name, symbolics={"aten::rms_norm": (_neg_symbolic, 18)}, translations=translations)
-        for name in ("first", "second")
-    )
+    for name in ("first", "second"):
+        register_onnx_export_patch(
+            ONNXExportPatch(name, symbolics={"aten::rms_norm": (_neg_symbolic, 18)}, translations=translations)
+        )
 
     with contextlib.ExitStack() as stack, pytest.raises(AITuneUserInputError, match="'first' and 'second' both"):
-        stack.enter_context(legacy_symbolics([first, second]))
+        stack.enter_context(legacy_symbolics())
     with pytest.raises(AITuneUserInputError, match="'first' and 'second' both"):
-        dynamo_translations([first, second])
+        dynamo_translations()

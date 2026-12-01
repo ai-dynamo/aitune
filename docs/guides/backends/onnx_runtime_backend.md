@@ -43,7 +43,7 @@ backend = ONNXRuntimeBackend(config)
 ## Configuration
 
 ```python
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from aitune.torch.backend import BackendConfig, ONNXExecutionProvider
 
@@ -52,10 +52,9 @@ class ONNXRuntimeBackendConfig(BackendConfig):
     use_dynamo: bool = True
     execution_provider: ONNXExecutionProvider | None = None
     opset_version: int | None = None
-    onnx_export_patches: list[str] = field(default_factory=list)
 ```
 
-`use_dynamo`, `opset_version`, and `onnx_export_patches` apply only when exporting PyTorch modules. `OnnxModule` uses its existing graph without re-export.
+`use_dynamo` and `opset_version` apply only when exporting PyTorch modules. `OnnxModule` uses its existing graph without re-export.
 
 ### use_dynamo
 
@@ -75,12 +74,6 @@ Legacy tracing does not support opset 22 or later.
 For BF16 equations that only permute explicitly named axes (such as `nchpwq->nhwcpq`), Dynamo export uses
 `Transpose` rather than `Einsum` at opsets 13–27. General BF16 contractions are not supported by the
 `Einsum` schema at those opsets. Operator schema support does not guarantee a CUDA kernel.
-
-### onnx_export_patches
-
-Adds registered ONNX export patches, which fix the export of operators that PyTorch cannot export, to the
-built-in patches. The `onnx_export_patches` section of the [TensorRT backend guide](tensorrt_backend.md) lists
-the built-in patches and shows how to register your own.
 
 ## Runtime Behavior
 
@@ -176,6 +169,9 @@ Try `use_dynamo=False`:
 config = ONNXRuntimeBackendConfig(use_dynamo=False)
 backend = ONNXRuntimeBackend(config)
 ```
+
+If an operator has no ONNX translation, register an
+[ONNX export patch](tensorrt_backend.md#onnx-export-patches) for it.
 
 ### Issue: Provider is unavailable
 

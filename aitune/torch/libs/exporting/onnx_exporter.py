@@ -4,7 +4,6 @@
 
 import logging
 from collections import defaultdict
-from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
@@ -15,12 +14,7 @@ from onnx_ir.passes.common import TopologicalSortPass
 
 from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes, log_dynamic_shapes
-from aitune.torch.libs.exporting.patches.onnx import (
-    apply_model_passes,
-    dynamo_translations,
-    legacy_symbolics,
-    resolve_onnx_export_patches,
-)
+from aitune.torch.libs.exporting.patches.onnx import apply_model_passes, dynamo_translations, legacy_symbolics
 from aitune.torch.libs.exporting.preparation import TensorExportPreparation, prepare_tensor_export
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
@@ -39,6 +33,7 @@ class ONNXExporter:
 
     Both export modes use the same prepared adapter. Dynamo receives Torch dynamic-shape constraints;
     the legacy tracer receives ONNX dynamic-axis annotations. The selected mode is used without fallback.
+    Both modes apply every registered ONNX export patch.
     Export returns the artifact path after ONNX structural validation, which does not establish numerical
     equivalence with the original module. An incomplete artifact is removed on failure when possible.
 
@@ -51,21 +46,13 @@ class ONNXExporter:
         output_path: Destination for the ONNX artifact.
         use_dynamo: Use Dynamo export if True; otherwise use the legacy tracer.
         opset_version: ONNX operator-set version, or None to use Torch's default.
-        patches: Names of the ONNX export patches to apply in addition to the built-in patches.
     """
 
-    def __init__(
-        self,
-        output_path: Path,
-        use_dynamo: bool = False,
-        opset_version: int | None = None,
-        patches: Sequence[str] = (),
-    ):
-        """Initialize the output path, ONNX export mode, and export patches."""
+    def __init__(self, output_path: Path, use_dynamo: bool = False, opset_version: int | None = None):
+        """Initialize the output path and ONNX export mode."""
         self.use_dynamo = use_dynamo
         self.opset_version = opset_version
         self.output_path = output_path
-        self.patches = resolve_onnx_export_patches(patches)
 
     def export(
         self,
@@ -130,12 +117,12 @@ class ONNXExporter:
             input_names=self._input_names(graph_spec),
             output_names=list(graph_spec.output_names()),
             dynamic_shapes=dynamic_shapes,
-            custom_translation_table=dynamo_translations(self.patches),
+            custom_translation_table=dynamo_translations(),
             verbose=verbose,
         )
         if onnx_program is None:
             raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
-        apply_model_passes(self.patches, onnx_program.model)
+        apply_model_passes(onnx_program.model)
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.
         TopologicalSortPass()(onnx_program.model)
         onnx_program.save(self.output_path, external_data=True)
@@ -149,7 +136,7 @@ class ONNXExporter:
         """Export the prepared adapter with the legacy ONNX tracer."""
         # Torch's annotation separates list and dict forms; our mapping can contain both.
         dynamic_axes = cast(dict[str, list[int]] | dict[str, dict[int, str]], self._create_dynamic_axes(graph_spec))
-        with legacy_symbolics(self.patches):
+        with legacy_symbolics():
             torch.onnx.export(
                 preparation.adapter,
                 args=preparation.flat_inputs,

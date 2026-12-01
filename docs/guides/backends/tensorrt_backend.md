@@ -114,7 +114,6 @@ class TensorRTBackendConfig(BackendConfig):
     use_cuda_graphs: bool = True
     max_cuda_graphs: int = 8
     cuda_graph_cache_policy: Literal["lru", "lfu"] = "lfu"
-    onnx_export_patches: list[str] = field(default_factory=list)
 ```
 
 ### use_dynamo
@@ -169,36 +168,6 @@ config = TensorRTBackendConfig(
 
 - Default: Latest stable opset
 - Specify only if you need a particular opset for compatibility
-
-### onnx_export_patches
-
-ONNX export patches fix the export of operators that PyTorch cannot export to ONNX. AITune always applies the
-built-in patches:
-
-- `rms_norm`: exports RMSNorm (`aten::rms_norm` and `aten._fused_rms_norm`) below opset 23.
-- `bf16_einsum`: exports BF16 `Einsum` axis permutations as `Transpose` in Dynamo export.
-
-To fix another operator, register a patch and add it by name:
-
-```python
-from aitune.torch.backend import ONNXExportPatch, TensorRTBackendConfig, register_onnx_export_patch
-
-def my_op_symbolic(g, input):
-    return g.op("Neg", input)
-
-register_onnx_export_patch(ONNXExportPatch(name="my_op", symbolics={"mylib::my_op": (my_op_symbolic, 18)}))
-config = TensorRTBackendConfig(onnx_export_patches=["my_op"])
-```
-
-A patch can define any of these fixes:
-
-- `symbolics`: legacy tracer translations (`use_dynamo=False`) by operator name, each with its lowest opset.
-  AITune registers them only while it exports.
-- `translations`: a function that returns Dynamo translations (`use_dynamo=True`) by Torch operator.
-- `model_pass`: a function that rewrites the ONNX model from Dynamo export before AITune saves it.
-
-A patch that you add replaces a built-in patch's translation of the same operator, for example with your own
-`aten::rms_norm` translation. AITune rejects two added patches that translate the same operator.
 
 ### optimization_level
 
@@ -525,6 +494,35 @@ while a nested dictionary path uses `inputs["tokens"]`.
 4. **Multiple Profiles**: Use for distinct size categories, not slight variations
 5. **Test Runtime Shapes**: Verify your production shapes are covered
 
+## ONNX Export Patches
+
+ONNX export patches fix the export of operators that PyTorch cannot export to ONNX. The TensorRT and ONNX
+Runtime backends apply the built-in patches and every patch that you register to each ONNX export:
+
+- `rms_norm`: exports RMSNorm (`aten::rms_norm` and `aten._fused_rms_norm`) below opset 23.
+- `bf16_einsum`: exports BF16 `Einsum` axis permutations as `Transpose` in Dynamo export.
+
+To fix another operator, register a patch before you tune:
+
+```python
+from aitune.torch.backend import ONNXExportPatch, register_onnx_export_patch
+
+def my_op_symbolic(g, input):
+    return g.op("Neg", input)
+
+register_onnx_export_patch(ONNXExportPatch(name="my_op", symbolics={"mylib::my_op": (my_op_symbolic, 18)}))
+```
+
+A patch can define any of these fixes:
+
+- `symbolics`: legacy tracer translations (`use_dynamo=False`) by operator name, each with its lowest opset.
+  AITune registers them only while it exports.
+- `translations`: a function that returns Dynamo translations (`use_dynamo=True`) by Torch operator.
+- `model_pass`: a function that rewrites the ONNX model from Dynamo export before AITune saves it.
+
+A patch that you register replaces a built-in patch's translation of the same operator, for example with your
+own `aten::rms_norm` translation. AITune rejects two registered patches that translate the same operator.
+
 
 ## Troubleshooting
 
@@ -535,6 +533,8 @@ while a nested dictionary path uses `inputs["tokens"]`.
 ```python
 config = TensorRTBackendConfig(use_dynamo=False)
 ```
+
+If an operator has no ONNX translation, register an [ONNX export patch](#onnx-export-patches) for it.
 
 ### Issue: Engine build fails due to memory
 

@@ -7,7 +7,7 @@ import json
 import logging
 from collections import OrderedDict
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, ClassVar, Self, cast
@@ -104,7 +104,6 @@ class TensorRTBackendConfig(BackendConfig):
         use_cuda_graphs: Cache CUDA graphs for static profiles (enabled by default), falling back on capture failure.
         max_cuda_graphs: Maximum cached CUDA graphs per backend.
         cuda_graph_cache_policy: Aged LFU admission and eviction by default, or unconditional LRU admission.
-        onnx_export_patches: Names of registered ONNX export patches to apply in addition to the built-in patches.
     """
 
     use_dynamo: bool = True
@@ -120,7 +119,6 @@ class TensorRTBackendConfig(BackendConfig):
     use_cuda_graphs: bool = True
     max_cuda_graphs: int = 8
     cuda_graph_cache_policy: CudaGraphCachePolicy = "lfu"
-    onnx_export_patches: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         """Validate the graph cache capacity and policy."""
@@ -602,7 +600,6 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                     use_dynamo=self._config.use_dynamo,
                     opset_version=self._config.opset_version,
                     output_path=path,
-                    patches=self._config.onnx_export_patches,
                 )
                 exporter.export(module=module, sample=sample, graph_spec=graph_spec, device=self._device)
                 size = path.stat().st_size
