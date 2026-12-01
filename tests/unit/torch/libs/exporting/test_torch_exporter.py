@@ -9,6 +9,7 @@ from functools import partial
 import pytest
 import torch
 import torch.distributed as dist
+from torch._dynamo.exc import UserError
 from torch.distributed.device_mesh import init_device_mesh
 from torch.distributed.tensor._dtensor_spec import DTensorSpec
 from torch.distributed.tensor.parallel import ColwiseParallel, parallelize_module
@@ -30,6 +31,47 @@ _MODULE_GUARD_KWARGS = (
 class BatchMultiplierModel(torch.nn.Module):
     def forward(self, x, doubled):
         return x + 1, doubled + 1
+
+
+class ShapeBranchModel(torch.nn.Module):
+    def __init__(self, axis):
+        super().__init__()
+        self.axis = axis
+
+    def forward(self, x):
+        if x.shape[self.axis] == 4:
+            return x + 1
+        return x - 1
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "non-strict"])
+@pytest.mark.parametrize("axis", [0, 1], ids=["batch", "sequence"])
+def test_export_rejects_specialization_of_observed_varying_axes(strict, axis):
+    model = ShapeBranchModel(axis).eval()
+    first_shape = (4, 3) if axis == 0 else (1, 4)
+    second_shape = (8, 3) if axis == 0 else (1, 8)
+    sample = ((torch.ones(first_shape),), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(*sample[0]), batch_size=first_shape[0])
+    update_input_spec(graph_spec, ((torch.ones(second_shape),), {}), batch_size=second_shape[0])
+
+    with pytest.raises((UserError, ConstraintViolationError)):
+        TorchExporter(strict=strict).export(model, sample, graph_spec)
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "non-strict"])
+def test_export_preserves_dynamic_spatial_axes_with_divisibility_guards(strict):
+    model = torch.nn.PixelUnshuffle(2).eval()
+    sample = ((torch.randn(1, 3, 8, 8),), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(*sample[0]), batch_size=1)
+    update_input_spec(graph_spec, ((torch.randn(1, 3, 16, 16),), {}), batch_size=1)
+
+    result = TorchExporter(strict=strict).export(model, sample, graph_spec)
+    exported_module = result.exported_program.module(**_MODULE_GUARD_KWARGS)
+
+    # Include intermediate and rectangular inputs: valid shapes need not be powers of two or square.
+    for height, width in ((8, 8), (12, 16), (16, 8)):
+        x = torch.randn(1, 3, height, width)
+        torch.testing.assert_close(exported_module(x), (model(x),))
 
 
 def fail_strict_export(real_export, *args, **kwargs):
@@ -94,7 +136,7 @@ def test_export_retries_rejected_constraints_with_bounded_dynamic_hints(mocker):
     export = mocker.patch("torch.export.export", side_effect=reject_explicit_constraints)
 
     result = TorchExporter(
-        use_auto=False,
+        use_dynamic=False,
         strict=False,
         fallback_to_dynamic_hints=True,
     ).export(model, sample, graph_spec)
@@ -111,13 +153,13 @@ def test_export_retries_rejected_constraints_with_bounded_dynamic_hints(mocker):
     assert output[0].shape == (1, 4, 48, 48)
 
 
-@pytest.mark.parametrize("use_auto", [True, False], ids=["automatic", "bounded"])
-def test_export_supports_nested_dynamic_inputs(use_auto):
+@pytest.mark.parametrize("use_dynamic", [True, False], ids=["dynamic-hints", "bounded"])
+def test_export_supports_nested_dynamic_inputs(use_dynamic):
     model = ToyNestedInputModel().eval()
     samples = model.samples(batch_sizes=[2, 4])
     graph_spec = model.graph_spec(batch_sizes=[2, 4])
 
-    export_result = TorchExporter(use_auto=use_auto).export(model, samples[0], graph_spec)
+    export_result = TorchExporter(use_dynamic=use_dynamic).export(model, samples[0], graph_spec)
     exported_module = export_result.exported_program.module(**_MODULE_GUARD_KWARGS)
 
     assert export_result.dynamic_shapes is not None

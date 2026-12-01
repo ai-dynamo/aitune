@@ -82,11 +82,14 @@ def get_module_device(module: nn.Module) -> Optional["torch.device"]:
         return None
 
 
-def is_distributed_module(module: nn.Module) -> bool:
-    """Return whether a module requires distributed backend execution.
+def has_distributed_placement(module: nn.Module) -> bool:
+    """Return whether a module holds state whose placement the application owns.
 
-    DTensor state, modules implemented by ``torch.distributed``, and structures
-    recognized by enabled integrations are detected automatically.
+    DistributedDataParallel wrappers, DTensor parameters or buffers, and modules
+    implemented by ``torch.distributed`` must not be moved by AITune. Modules that
+    are only recognized by an integration (for example Diffusers context
+    parallelism) replicate ordinary tensors on every rank and can be moved between
+    the rank device, host memory, and ``meta``.
     """
     if isinstance(module, DistributedDataParallel):
         return True
@@ -97,15 +100,24 @@ def is_distributed_module(module: nn.Module) -> bool:
     ):
         return True
 
-    if any(type(child).__module__.startswith("torch.distributed") for child in module.modules()):
-        return True
+    return any(
+        isinstance(child, DistributedDataParallel) or type(child).__module__.startswith("torch.distributed")
+        for child in module.modules()
+    )
 
-    return is_integration_distributed_module(module)
+
+def is_distributed_module(module: nn.Module) -> bool:
+    """Return whether a module requires distributed backend execution.
+
+    DTensor state, modules implemented by ``torch.distributed``, and structures
+    recognized by enabled integrations are detected automatically.
+    """
+    return has_distributed_placement(module) or is_integration_distributed_module(module)
 
 
 def move_module_to_device(module: nn.Module, device: str | torch.device) -> None:
-    """Move an ordinary module while preserving distributed module placement."""
-    if not is_distributed_module(module):
+    """Move a module while preserving application-owned distributed placement."""
+    if not has_distributed_placement(module):
         module.to(device)
 
 
@@ -173,7 +185,10 @@ def clear_kept_on_device() -> None:
 
 
 def offload(model: nn.Module, device: str | torch.device = "meta") -> None:
-    """Offload an ordinary module while preserving distributed placement.
+    """Offload a module while preserving application-owned distributed placement.
+
+    Integration-detected distributed modules with replicated weights, such as
+    Diffusers context-parallel modules, are offloaded like ordinary modules.
 
     Parameters and buffers registered with ``keep_on_device`` are not moved, so modules that share them keep working.
 
@@ -181,7 +196,7 @@ def offload(model: nn.Module, device: str | torch.device = "meta") -> None:
         model: Model to offload, including any nested ONNX Runtime sessions.
         device: Device to offload to. ONNX modules use CPU for meta.
     """
-    if is_distributed_module(model):
+    if has_distributed_placement(model):
         return
 
     with annotate("Offloading module"):
