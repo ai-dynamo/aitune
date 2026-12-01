@@ -750,6 +750,28 @@ Tune the module on init.
 
 
 </Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_tune_recorded_graphs">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.tune_strategy.TuneStrategy":"../tune_strategy/tune_strategy.mdx#aitune-torch-tune_strategy-tune_strategy-TuneStrategy","aitune.torch.jit.patched_module.PatchedModule":"#aitune-torch-jit-patched_module-PatchedModule","aitune.torch.module.recording_module.RecordingModule":"../module/recording_module.mdx#aitune-torch-module-recording_module-RecordingModule","aitune.torch.module.sample_metadata.SampleMetadata":"../module/sample_metadata.mdx#aitune-torch-module-sample_metadata-SampleMetadata","aitune.torch.backend.backend.Backend":"../backend/backend.mdx#aitune-torch-backend-backend-Backend"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._tune_recorded_graphs(
+    strategy: aitune.torch.tune_strategy.tune_strategy.TuneStrategy,
+    module: aitune.torch.jit.patched_module.PatchedModule,
+    recording: aitune.torch.module.recording_module.RecordingModule,
+    device: torch.device
+) -> collections.OrderedDict[aitune.torch.module.sample_metadata.SampleMetadata, aitune.torch.backend.backend.Backend]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tune each recorded graph and release its samples from the page cache.
+
+
+</Indent>
 <Anchor id="aitune-torch-jit-patched_module-PatchedModule-_unpatch">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
