@@ -26,11 +26,30 @@ _RMS_NORM_SYMBOLIC_OPSET = 18
 op: Any = onnxscript.opset18
 
 
-def _epsilon(eps: float | None, is_double: bool) -> float:
-    """Return Torch's default epsilon for the computation type if the call has none."""
-    if eps is not None:
-        return eps
-    return torch.finfo(torch.float64 if is_double else torch.float32).eps
+@contextlib.contextmanager
+def rms_norm_symbolic() -> Generator[None, None, None]:
+    """Register the RMSNorm translation with the legacy ONNX tracer for the duration of the block."""
+    torch.onnx.register_custom_op_symbolic("aten::rms_norm", _rms_norm_symbolic, _RMS_NORM_SYMBOLIC_OPSET)
+    try:
+        yield
+    finally:
+        torch.onnx.unregister_custom_op_symbolic("aten::rms_norm", _RMS_NORM_SYMBOLIC_OPSET)
+
+
+def rms_norm_translations() -> dict[Callable, Callable]:
+    """Return Dynamo custom translations for the RMSNorm operators that this Torch version has."""
+    if not has_fused_rms_norm():
+        return {}
+    return {torch.ops.aten._fused_rms_norm.default: _fused_rms_norm}
+
+
+def has_fused_rms_norm() -> bool:
+    """Return whether Torch has the ``aten._fused_rms_norm`` schema that the Dynamo translation handles."""
+    # Torch 2.8 has an MPS-only _fused_rms_norm(input, int normalized_shape_ndim, weight, eps) -> Tensor.
+    # From Torch 2.9, it takes the normalized shape and also returns the inverse RMS.
+    if not hasattr(torch.ops.aten, "_fused_rms_norm"):
+        return False
+    return len(torch.ops.aten._fused_rms_norm.default._schema.returns) == 2
 
 
 @symbolic_helper.parse_args("v", "is", "v", "f")
@@ -57,16 +76,6 @@ def _rms_norm_symbolic(g, input, normalized_shape: list[int], weight, eps: float
     return g.op("Mul", result, weight) if has_weight else result
 
 
-@contextlib.contextmanager
-def rms_norm_symbolic() -> Generator[None, None, None]:
-    """Register the RMSNorm translation with the legacy ONNX tracer for the duration of the block."""
-    torch.onnx.register_custom_op_symbolic("aten::rms_norm", _rms_norm_symbolic, _RMS_NORM_SYMBOLIC_OPSET)
-    try:
-        yield
-    finally:
-        torch.onnx.unregister_custom_op_symbolic("aten::rms_norm", _RMS_NORM_SYMBOLIC_OPSET)
-
-
 def _fused_rms_norm(input, normalized_shape: Sequence[int], weight=None, eps: float | None = None):  # noqa: A002
     """Build ``aten._fused_rms_norm`` and its inverse RMS output for the Dynamo exporter."""
     is_double = input.dtype == ir.DataType.DOUBLE
@@ -87,17 +96,8 @@ def _fused_rms_norm(input, normalized_shape: Sequence[int], weight=None, eps: fl
     return result, op.Reciprocal(rms)
 
 
-def rms_norm_translations() -> dict[Callable, Callable]:
-    """Return Dynamo custom translations for the RMSNorm operators that this Torch version has."""
-    if not has_fused_rms_norm():
-        return {}
-    return {torch.ops.aten._fused_rms_norm.default: _fused_rms_norm}
-
-
-def has_fused_rms_norm() -> bool:
-    """Return whether Torch has the ``aten._fused_rms_norm`` schema that the Dynamo translation handles."""
-    # Torch 2.8 has an MPS-only _fused_rms_norm(input, int normalized_shape_ndim, weight, eps) -> Tensor.
-    # From Torch 2.9, it takes the normalized shape and also returns the inverse RMS.
-    if not hasattr(torch.ops.aten, "_fused_rms_norm"):
-        return False
-    return len(torch.ops.aten._fused_rms_norm.default._schema.returns) == 2
+def _epsilon(eps: float | None, is_double: bool) -> float:
+    """Return Torch's default epsilon for the computation type if the call has none."""
+    if eps is not None:
+        return eps
+    return torch.finfo(torch.float64 if is_double else torch.float32).eps
