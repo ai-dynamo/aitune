@@ -505,12 +505,12 @@ Runtime backends apply the built-in patches and every patch that you register to
 To fix another operator, register a patch before you tune:
 
 ```python
-from aitune.torch.backend import ONNXExportPatch, register_onnx_export_patch
+import aitune.torch as ait
 
 def my_op_symbolic(g, input):
     return g.op("Neg", input)
 
-register_onnx_export_patch(ONNXExportPatch(name="my_op", symbolics={"mylib::my_op": (my_op_symbolic, 18)}))
+ait.register_onnx_export_patch(ait.ONNXExportPatch(name="my_op", symbolics={"mylib::my_op": (my_op_symbolic, 18)}))
 ```
 
 A patch can define any of these fixes:

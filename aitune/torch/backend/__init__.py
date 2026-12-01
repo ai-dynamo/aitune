@@ -32,7 +32,6 @@ from aitune.torch.backend.torch_tensorrt_jit_backend import (
 )
 from aitune.torch.backend.torchao_backend import TorchAOBackend, TorchAOBackendConfig
 from aitune.torch.checkpoint.artifact import ArtifactPath
-from aitune.torch.libs.exporting.patches.onnx import ONNXExportPatch, register_onnx_export_patch
 
 __all__ = [
     "ArtifactPath",
@@ -45,7 +44,6 @@ __all__ = [
     "KernelSelectorBackendConfig",
     "ONNXAutoCastConfig",
     "ONNXExecutionProvider",
-    "ONNXExportPatch",
     "ONNXQuantizationConfig",
     "ONNXRuntimeBackend",
     "ONNXRuntimeBackendConfig",
@@ -66,5 +64,4 @@ __all__ = [
     "TorchTensorRTJitBackend",
     "TorchTensorRTJitBackendConfig",
     "TorchQuantizationConfig",
-    "register_onnx_export_patch",
 ]

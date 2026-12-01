@@ -37,6 +37,14 @@ class ONNXExportPatch:
             ``torch.ops.aten._fused_rms_norm.default``. Return an empty dict if the installed Torch does not
             need them.
         model_pass: Rewrite the ONNX model that Dynamo exports, before the exporter saves it.
+
+    Examples:
+        >>> import aitune.torch as ait
+        >>> def neg_symbolic(g, x):
+        ...     return g.op("Neg", x)
+        >>> patch = ait.ONNXExportPatch(name="my_op", symbolics={"mylib::my_op": (neg_symbolic, 18)})
+        >>> patch.name
+        'my_op'
     """
 
     name: str
@@ -46,7 +54,16 @@ class ONNXExportPatch:
 
 
 def register_onnx_export_patch(patch: ONNXExportPatch) -> None:
-    """Register a patch, which every later ONNX export applies."""
+    """Register a patch, which every later ONNX export applies.
+
+    Examples:
+        >>> import aitune.torch as ait
+        >>> def neg_symbolic(g, x):
+        ...     return g.op("Neg", x)
+        >>> ait.register_onnx_export_patch(
+        ...     ait.ONNXExportPatch(name="neg_example", symbolics={"example::neg": (neg_symbolic, 18)})
+        ... )
+    """
     if patch.name in _patches:
         raise AITuneUserInputError(f"An ONNX export patch named {patch.name!r} is already registered.")
     _patches[patch.name] = patch
