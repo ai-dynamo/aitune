@@ -32,8 +32,8 @@ BATCH_SIZES = (1, 8, 32)
 BACKENDS = {
     "ait-ort-cuda": None,
     "trt-default": TensorRTProfileMode.SINGLE,
-    "trt-linear-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=4),
-    "trt-log-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=4),
+    "trt-linear-8": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=8),
+    "trt-log-8": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=8),
 }
 
 
