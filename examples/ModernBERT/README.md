@@ -30,34 +30,33 @@ passage text and joins titles and bodies with a newline when both are present. S
 
 Clone the AITune branch. Keep `start.sh`, `tune.py`, `generator.py`, `benchmark.py` and
 `data/fiqa_32_256.jsonl` in this directory. `prepare_dataset.py` is only needed to regenerate the data.
-Use an NVIDIA GPU and driver supported by TensorRT 11 and CUDA 13, and install `uv`.
+Use an NVIDIA GPU and a driver compatible with your CUDA and TensorRT versions. The launcher uses
+the repository's `.venv`, which must already provide CUDA PyTorch, TensorRT, CUDA ONNX Runtime,
+Transformers, tokenizers, huggingface-hub, tabulate, Matplotlib, and editable AITune.
 From the repository root, run:
 
 ```sh
-bash examples/ModernBERT/start.sh
+bash examples/ModernBERT/start.sh /path/to/run --repeats 10
 ```
 
-The launcher installs the example dependencies and editable AITune in `examples/ModernBERT/.venv`.
-It selects CUDA 13.0 PyTorch by default; set `TORCH_BACKEND=auto` to let `uv` pick a wheel.
-The launcher installs CUDA 13 ONNX Runtime and downloads the official FP32 `onnx/model.onnx` at the
-pinned revision. Set `MODERNBERT_ONNX` to use a local copy. The first run also needs Hugging Face
-access for the weights and tokenizer. Pass a run directory as the first argument, or use the timestamped
+Arguments after the run directory are passed to `benchmark.py`. The first run needs Hugging Face
+access for the weights and tokenizer. Omit the run directory to use a timestamped
 `examples/ModernBERT/checkpoints/` subdirectory.
 
-To run the steps separately in an environment with the same dependencies:
+To run the steps separately in the same environment:
 
 ```sh
 python examples/ModernBERT/tune.py --output /path/to/run
-python examples/ModernBERT/benchmark.py --onnx /path/to/model.onnx \
-    --checkpoints /path/to/run --output /path/to/run/results.json
+python examples/ModernBERT/benchmark.py --checkpoints /path/to/run \
+    --output /path/to/run/results.json --repeats 10
 ```
 
 AITune builds ONNX Runtime CUDA and TensorRT checkpoints from the same pinned PyTorch model. The
-official ONNX baseline and the TensorRT cases disable TF32. The AITune ONNX Runtime checkpoint uses
-that backend's default CUDA settings, which allow TF32. All cases return FP32 logits without
-quantization. The tuning dataset has exactly two FiQA passages: one of 32 tokens and one of 256
-tokens. AITune repeats each sample at batch sizes 1, 8, and 32. For TensorRT, it prints every
-min/opt/max shape and checks full coverage of batch 1–32 and length 32–256 before saving.
+AITune ONNX Runtime checkpoint is the timing baseline; it uses that backend's default CUDA
+settings, which allow TF32. TensorRT and the eager validation model disable TF32. All cases
+return FP32 logits without quantization. The tuning dataset has exactly two FiQA passages: one of
+32 tokens and one of 256 tokens. AITune repeats each sample at batch sizes 1, 8, and 32. For TensorRT,
+it prints every min/opt/max shape and checks full coverage of batch 1–32 and length 32–256 before saving.
 Rebuild the TensorRT checkpoints on the GPU where you benchmark them.
 
 | Checkpoint | Inclusive sequence-length buckets |
@@ -67,20 +66,17 @@ Rebuild the TensorRT checkpoints on the GPU where you benchmark them.
 | `trt-linear-4.ait` | 32–88, 89–144, 145–200, 201–256 |
 | `trt-log-4.ait` | 32–54, 55–91, 92–153, 154–256 |
 
-The benchmark runs two workloads at batch sizes 1, 8, and 32:
-
-1. **Whole distribution:** Replay the same 128 seeded FiQA batches per batch size on every runtime.
-2. **Bucket edges:** Repeat one fixed FiQA batch 64 times at each bucket start and end:
-   32, 54, 55, 88, 89, 91, 92, 144, 145, 153, 154, 200, 201, and 256.
-
-The baseline must load ONNX Runtime's CUDA Execution Provider. CUDA I/O binding keeps inputs and
-logits on-device, although ONNX Runtime may schedule some shape operations on the CPU. The AITune
-ONNX Runtime checkpoint instead copies logits into Torch-owned CUDA buffers, so its measured
-latency includes that copy overhead. Latencies include CUDA synchronization but exclude warmup,
-validation, and input transfers. The benchmark
-reports throughput and speedups against ONNX Runtime. It requires a minimum cosine of 0.99 on
-non-padding tokens and reports maximum absolute logit error. JSON includes individual latencies,
-loaded profile shapes, and profile usage.
+The benchmark replays batch size 32 at every inclusive sequence length 32–256, using the same
+fixed FiQA batch per length for all four backends: one untimed warmup call followed by `--repeats`
+timed calls (default 10). The AITune ONNX Runtime checkpoint copies logits into Torch-owned CUDA
+buffers, so its measured latency includes that copy overhead. Latencies are raw per-call
+measurements including CUDA synchronization; eager validation runs outside the timed loops with a
+minimum valid-token cosine of 0.90 and reports maximum absolute logit error. JSON includes
+individual latencies, loaded TensorRT profile shapes, the observed profile per length, and
+speedups versus the AITune ONNX Runtime baseline over the same length interval. Bucket throughput
+divides the number of sequences by total timed seconds across the entire inclusive range. The
+summary labels bucketed profiles at their loaded opt length and the single-profile control at the
+midpoint of its range.
 
 ## Plot Bucket Throughput
 
@@ -91,7 +87,9 @@ python examples/ModernBERT/plot_benchmark.py /path/to/run/results.json
 python examples/ModernBERT/plot_benchmark.py /path/to/run/results.json --log-y --output throughput-log.png
 ```
 
-The chart shows sequences per second at every measured bucket edge, with one color per backend
-and one line style per batch size. Edge labels are equally spaced so adjacent lengths stay readable.
-The script skips mixed-length results. By default it saves `bucket-throughput.png` (or
-`bucket-throughput-log.png` with `--log-y`) next to the JSON. No GPU is needed.
+The chart shows sequences per second at every measured sequence length, with one color per backend
+and one line style per batch size. Current reports sweep the full 32–256 length range; for older
+reports that recorded only TensorRT bucket edges, edge labels are equally spaced so adjacent
+lengths stay readable. The script skips mixed-length results. By default it saves
+`bucket-throughput.png` (or `bucket-throughput-log.png` with `--log-y`) next to the JSON.
+No GPU is needed.

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Plot ModernBERT throughput at the measured TensorRT bucket edges."""
+"""Plot ModernBERT throughput by sequence length."""
 
 import argparse
 import json
@@ -17,25 +17,27 @@ def main() -> None:
     parser.add_argument("results", type=Path, help="Path to benchmark.py's results.json.")
     parser.add_argument("--output", type=Path, help="Output image path (default: next to the results file).")
     parser.add_argument("--log-y", action="store_true", help="Use a logarithmic throughput axis.")
+    parser.add_argument("--note", help="Text to display below the plot title.")
     args = parser.parse_args()
 
     series: dict[tuple[str, int], dict[int, float]] = defaultdict(dict)
     try:
         report = json.loads(args.results.read_text(encoding="utf-8"))
-        edges = sorted(set(report["bucket_edges"]))
+        is_sweep = "sequence_lengths" in report
+        lengths = sorted(set(report["sequence_lengths" if is_sweep else "bucket_edges"]))
         for case in report["cases"]:
-            if (edge := case["sequence_length"]) is None:
+            if (length := case["sequence_length"]) is None:
                 continue
             rates = series[case["backend"], case["batch_size"]]
             rate = case["samples_per_second"]
-            label = f"{case['backend']}, batch {case['batch_size']}, edge {edge}"
-            if edge in rates or edge not in edges or not isfinite(rate) or rate <= 0:
-                raise ValueError(f"Invalid or duplicate bucket-edge measurement: {label}")
-            rates[edge] = rate
+            label = f"{case['backend']}, batch {case['batch_size']}, length {length}"
+            if length in rates or length not in lengths or not isfinite(rate) or rate <= 0:
+                raise ValueError(f"Invalid or duplicate fixed-length measurement: {label}")
+            rates[length] = rate
     except (OSError, KeyError, TypeError, ValueError) as exc:
         parser.error(f"Could not read {args.results}: {exc}")
     if not series:
-        parser.error("No fixed bucket-edge results found; run benchmark.py first.")
+        parser.error("No fixed-length results found; run benchmark.py first.")
 
     backends = sorted({backend for backend, _ in series})
     batches = sorted({batch for _, batch in series})
@@ -59,20 +61,23 @@ def main() -> None:
 
     figure = Figure(figsize=(13, 6), layout="constrained")
     ax = figure.subplots()
+    positions = lengths if is_sweep else range(len(lengths))
     for (backend, batch), rates in sorted(series.items()):
         ax.plot(
-            range(len(edges)),
-            [rates.get(edge, float("nan")) for edge in edges],
+            positions,
+            [rates.get(length, float("nan")) for length in lengths],
             color=colors[backend],
             linestyle=styles[batch],
-            marker="o",
+            marker=None if is_sweep else "o",
             markersize=3,
         )
-    ax.set_xticks(range(len(edges)), [str(edge) for edge in edges])
+    if not is_sweep:
+        ax.set_xticks(range(len(lengths)), [str(length) for length in lengths])
+    title = "ModernBERT throughput across sequence lengths" if is_sweep else "ModernBERT throughput at bucket edges"
     ax.set(
-        xlabel="Bucket edge (tokens; equally spaced)",
+        xlabel="Sequence length (tokens)" if is_sweep else "Bucket edge (tokens; equally spaced)",
         ylabel="Throughput (seq/s)",
-        title="ModernBERT throughput at bucket edges",
+        title=f"{title}\n{args.note}" if args.note else title,
         yscale="log" if args.log_y else "linear",
     )
     ax.grid(axis="y", which="both", alpha=0.25)
