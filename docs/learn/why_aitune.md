@@ -14,7 +14,7 @@ Teams can try another backend without building and maintaining a separate infere
 
 This workflow addresses practical questions that arise when optimizing an application:
 
-- Which modules account for enough inference time to make optimizing them worthwhile?
+- Which modules account for enough inference time to justify optimization?
 - Which backend and configuration work well for each module's computation, input shapes, and memory requirements?
 - How can intermediate module inputs be collected for compilation, testing, and performance measurement?
 - Will the optimized implementation support the application's input variation and preserve the required behavior?
