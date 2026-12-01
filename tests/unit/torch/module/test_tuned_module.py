@@ -148,7 +148,7 @@ def test_serialization(tmp_path):
     backend2._orig_module = Mock(spec=torch.nn.Module)
     backend1._samples = SampleStore.from_samples([((1,), {})], tmp_path, "graph1")
     backend2._samples = SampleStore.from_samples([((torch.randn(2),), {})], tmp_path, "graph2")
-    backends = OrderedDict({graph1: backend1, graph2: backend2})
+    backends: OrderedDict[SampleMetadata, Backend] = OrderedDict({graph1: backend1, graph2: backend2})
 
     module = TunedModule(
         backends=backends,
