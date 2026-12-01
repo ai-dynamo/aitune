@@ -1,0 +1,40 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+title: "RoBERTa"
+---
+
+# RoBERTa
+
+Benchmark the MIT-licensed [FacebookAI/roberta-base](https://huggingface.co/FacebookAI/roberta-base)
+masked language model at revision `e2da8e2f`. All six backends use FP16 weights and return FP16 logits.
+
+| Backend | Execution path |
+|---|---|
+| `torch-eager` | PyTorch eager |
+| `torchinductor` | PyTorch with TorchInductor and dynamic shapes |
+| `ait-ort-cuda` | PyTorch → ONNX → ONNX Runtime CUDA |
+| `trt-default` | PyTorch → ONNX → TensorRT with one dynamic profile |
+| `trt-linear-4` | PyTorch → ONNX → TensorRT with four linear buckets |
+| `trt-log-4` | PyTorch → ONNX → TensorRT with four logarithmic buckets |
+
+Use an NVIDIA GPU and an active environment with editable AITune, CUDA PyTorch, TensorRT,
+CUDA ONNX Runtime, Transformers 4.57.6, and Matplotlib. If no environment is active, the
+launcher uses the repository's `.venv`. The first run needs access to Hugging Face.
+
+Commit your changes before starting the benchmark so the plot label identifies the code you run.
+From this directory, run:
+
+```sh
+bash start.sh "baseline"
+```
+
+The benchmark repeats one [FiQA](../ModernBERT/README.md) passage per batch at batch size 32.
+For each length from 32 through 256, it uses the shortest RoBERTa-tokenized passage that is
+long enough, truncating it when necessary and preserving the end-of-sequence token.
+It checks endpoint outputs against FP16 eager and measures ten CUDA-synchronized calls
+after four warmup calls at each length. Pass `--repeats N` after the run label to change the count.
+
+The launcher saves `results.json`, linear and log throughput plots, and the four AITune
+checkpoints under `checkpoints/<UTC timestamp>/`. The summary reports the median latency
+over the full sweep and the total sequences divided by the total measured time.

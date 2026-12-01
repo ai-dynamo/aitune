@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Build fixed-length RoBERTa batches from the ModernBERT FiQA corpus."""
+
+import json
+from bisect import bisect_left
+from pathlib import Path
+
+import torch
+from tokenizers import Tokenizer
+
+DATA_PATH = Path(__file__).resolve().parents[1] / "ModernBERT" / "data" / "fiqa_32_256.jsonl"
+MODEL_ID = "FacebookAI/roberta-base"
+REVISION = "e2da8e2f"
+TOKEN_LENGTHS = range(32, 257)
+
+
+class FiQABatches:
+    def __init__(self) -> None:
+        passages = [json.loads(line)["text"] for line in DATA_PATH.read_text(encoding="utf-8").splitlines()]
+        tokenizer = Tokenizer.from_pretrained(MODEL_ID, revision=REVISION)
+        tokenizer.no_truncation()
+        tokenizer.no_padding()
+        self._passages = sorted((encoding.ids for encoding in tokenizer.encode_batch(passages)), key=len)
+        if len(self._passages[-1]) < TOKEN_LENGTHS[-1]:
+            raise ValueError("The FiQA corpus does not cover the longest RoBERTa sequence length.")
+
+    def fixed_batch(self, batch_size: int, width: int) -> dict[str, torch.Tensor]:
+        tokens = self._passages[bisect_left(self._passages, width, key=len)]
+        # Keep the end-of-sequence token when truncating.
+        ids = torch.tensor(tokens[: width - 1] + tokens[-1:], device="cuda").repeat(batch_size, 1)
+        return {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
