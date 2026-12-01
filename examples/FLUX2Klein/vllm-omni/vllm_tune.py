@@ -25,6 +25,7 @@ from aitune.torch.backend import (
 )
 from aitune.torch.distributed import coordinator, distributed_output_path
 from aitune.torch.module.wrapper_module import ModuleState
+from aitune.torch.utils.module import is_distributed_module
 
 
 class Flux2KleinAITuneTuningEngine(DiffusionEngine):
@@ -51,6 +52,13 @@ class Flux2KleinAITuneTuningModelRunner(DiffusionModelRunner):
         return output
 
     def _wrap_transformer(self):
+        tensor_parallel_size = self.od_config.parallel_config.tensor_parallel_size
+        with coordinator.raise_if_any_rank_fails("Checking vLLM transformer tensor parallelism"):
+            if tensor_parallel_size > 1 and not is_distributed_module(self.pipeline.transformer):
+                raise RuntimeError(
+                    f"AITune did not detect the tensor-parallel vLLM transformer (TP={tensor_parallel_size})"
+                )
+
         strategy = ait.MaxThroughputStrategy(
             backends=[
                 # Native FLUX2 RoPE uses float64 constants, which TensorRT does not support.
@@ -58,7 +66,7 @@ class Flux2KleinAITuneTuningModelRunner(DiffusionModelRunner):
                     TorchTensorRTAotBackendConfig(
                         compile_config=TorchTensorRTConfig(
                             truncate_double=True,
-                            use_distributed_mode_trace=NUM_GPUS > 1,
+                            use_distributed_mode_trace=tensor_parallel_size > 1,
                         )
                     )
                 ),
