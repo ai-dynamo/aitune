@@ -45,6 +45,9 @@ enabled, AITune runs the candidate on recorded samples and checks that outputs h
 output values are finite. It also checks the state of inputs after the call, including tensor shapes and non-tensor
 values that the original module changed.
 
+These built-in checks do not compare output values between the original eager module and the candidate backend.
+A candidate can therefore pass them even when its finite outputs differ substantially from the original module's outputs.
+
 For graphs with detected dynamic axes, AITune also runs the candidate at the recorded minimum and maximum input
 shapes and checks the output shapes. If the denoiser's recorded batch range is 1 to 4, this exercises batches of
 1 and 4. Compare the tuned and original pipelines on representative requests to assess numerical agreement and
