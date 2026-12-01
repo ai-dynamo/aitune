@@ -23,8 +23,10 @@ import onnxscript
 import torch
 from torch.onnx import symbolic_helper
 
+from aitune.torch.libs.exporting.patches.onnx.registry import ONNXExportPatch, register_onnx_export_patch
+
 # ReduceMean takes axes as an input from opset 18. The legacy exporter uses this function for opsets 18 to 20.
-RMS_NORM_SYMBOLIC_OPSET = 18
+_RMS_NORM_SYMBOLIC_OPSET = 18
 
 # onnxscript types its operators for script mode, but the Dynamo exporter traces them with ONNX IR values.
 op: Any = onnxscript.opset18
@@ -106,3 +108,12 @@ def _fused_rms_norm(
     if weight is not None:
         result = op.Mul(result, weight)
     return result, op.Reciprocal(rms)
+
+
+register_onnx_export_patch(
+    ONNXExportPatch(
+        name="rms_norm",
+        symbolics={"aten::rms_norm": (rms_norm_symbolic, _RMS_NORM_SYMBOLIC_OPSET)},
+        translations=rms_norm_translations,
+    )
+)

@@ -10,12 +10,13 @@ import pytest
 import torch
 
 from aitune.exceptions import AITuneUserInputError
-from aitune.torch.libs.exporting import ONNXExporter, onnx_patches
-from aitune.torch.libs.exporting.onnx_patches import (
+from aitune.torch.libs.exporting import ONNXExporter
+from aitune.torch.libs.exporting.patches.onnx import (
     ONNXExportPatch,
     dynamo_translations,
     legacy_symbolics,
     register_onnx_export_patch,
+    registry,
 )
 from tests.utilities.helpers import make_graph_spec
 
@@ -23,7 +24,7 @@ from tests.utilities.helpers import make_graph_spec
 @pytest.fixture(autouse=True)
 def isolated_patches(monkeypatch):
     """Keep the patches that a test registers out of the other tests."""
-    monkeypatch.setattr(onnx_patches, "_patches", dict(onnx_patches._patches))
+    monkeypatch.setattr(registry, "_patches", dict(registry._patches))
 
 
 def _neg_symbolic(g, input, normalized_shape, weight, eps):  # noqa: A002

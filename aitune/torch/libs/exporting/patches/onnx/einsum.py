@@ -4,6 +4,8 @@
 
 import onnx_ir as ir
 
+from aitune.torch.libs.exporting.patches.onnx.registry import ONNXExportPatch, register_onnx_export_patch
+
 
 def lower_bf16_einsum_permutations(model: ir.Model) -> None:
     """Use a lossless Transpose for unary axis permutations unsupported by Einsum-12."""
@@ -24,3 +26,6 @@ def lower_bf16_einsum_permutations(model: ir.Model) -> None:
             node.op_type = "Transpose"
             del node.attributes["equation"]
             node.attributes["perm"] = ir.AttrInt64s("perm", [axes.index(axis) for axis in output])
+
+
+register_onnx_export_patch(ONNXExportPatch(name="bf16_einsum", model_pass=lower_bf16_einsum_permutations))

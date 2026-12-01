@@ -16,13 +16,8 @@ import onnx_ir as ir
 import torch
 
 from aitune.exceptions import AITuneUserInputError
-from aitune.torch.libs.exporting.patches.onnx.einsum import lower_bf16_einsum_permutations
-from aitune.torch.libs.exporting.patches.onnx.rms_norm import (
-    RMS_NORM_SYMBOLIC_OPSET,
-    rms_norm_symbolic,
-    rms_norm_translations,
-)
 
+# Each built-in patch registers itself in its own module, which the package imports.
 _BUILTIN_PATCHES = ("rms_norm", "bf16_einsum")
 
 _patches: dict[str, "ONNXExportPatch"] = {}
@@ -114,13 +109,3 @@ def _merge_by_operator(
             owners[operator] = name
             merged[operator] = translation
     return merged
-
-
-register_onnx_export_patch(
-    ONNXExportPatch(
-        name="rms_norm",
-        symbolics={"aten::rms_norm": (rms_norm_symbolic, RMS_NORM_SYMBOLIC_OPSET)},
-        translations=rms_norm_translations,
-    )
-)
-register_onnx_export_patch(ONNXExportPatch(name="bf16_einsum", model_pass=lower_bf16_einsum_permutations))

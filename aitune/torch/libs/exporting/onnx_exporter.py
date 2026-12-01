@@ -15,7 +15,7 @@ from onnx_ir.passes.common import TopologicalSortPass
 
 from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes, log_dynamic_shapes
-from aitune.torch.libs.exporting.onnx_patches import (
+from aitune.torch.libs.exporting.patches.onnx import (
     apply_model_passes,
     dynamo_translations,
     legacy_symbolics,

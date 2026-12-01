@@ -32,7 +32,7 @@ from aitune.torch.backend.torch_tensorrt_jit_backend import (
 )
 from aitune.torch.backend.torchao_backend import TorchAOBackend, TorchAOBackendConfig
 from aitune.torch.checkpoint.artifact import ArtifactPath
-from aitune.torch.libs.exporting.onnx_patches import ONNXExportPatch, register_onnx_export_patch
+from aitune.torch.libs.exporting.patches.onnx import ONNXExportPatch, register_onnx_export_patch
 
 __all__ = [
     "ArtifactPath",
