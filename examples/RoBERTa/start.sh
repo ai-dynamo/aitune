@@ -9,7 +9,8 @@ run_dir="$example_dir/checkpoints/$(date -u +%Y%m%dT%H%M%SZ)"
 venv="${VIRTUAL_ENV:-$repo_dir/.venv}"
 sha="$(git -C "$repo_dir" rev-parse HEAD)"
 name="RoBERTa ${1:-baseline}"
-note="$name (${sha:0:7})"
+gpu=$(nvidia-smi --query-gpu=name,compute_cap --format=csv,noheader)
+note="$name (${sha:0:7}) - $gpu"
 if (( $# > 0 )); then
     shift
 fi
@@ -22,3 +23,4 @@ PYTORCH_ALLOC_CONF=expandable_segments:True "$venv/bin/python" "$example_dir/ben
     --checkpoints "$run_dir" --output "$run_dir/results.json" --name "$name" --git-sha "$sha" "$@"
 "$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note"
 "$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note" --log-y
+"$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note" --baseline trt-default
