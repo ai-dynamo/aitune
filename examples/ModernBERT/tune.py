@@ -28,7 +28,7 @@ from aitune.torch.dataloader import DynamicShapeDataset
 from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module_registry import MODULE_REGISTRY
 
-BATCH_SIZES = (1, 8, 32)
+BATCH_SIZES = (32,)
 BACKENDS = {
     "ait-ort-cuda": None,
     "trt-default": TensorRTProfileMode.SINGLE,
