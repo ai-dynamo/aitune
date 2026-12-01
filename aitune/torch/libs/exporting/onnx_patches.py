@@ -16,8 +16,12 @@ import onnx_ir as ir
 import torch
 
 from aitune.exceptions import AITuneUserInputError
-from aitune.torch.libs.exporting.einsum import lower_bf16_einsum_permutations
-from aitune.torch.libs.exporting.rms_norm import RMS_NORM_SYMBOLIC_OPSET, rms_norm_symbolic, rms_norm_translations
+from aitune.torch.libs.exporting.patches.onnx.einsum import lower_bf16_einsum_permutations
+from aitune.torch.libs.exporting.patches.onnx.rms_norm import (
+    RMS_NORM_SYMBOLIC_OPSET,
+    rms_norm_symbolic,
+    rms_norm_translations,
+)
 
 _BUILTIN_PATCHES = ("rms_norm", "bf16_einsum")
 

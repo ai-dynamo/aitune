@@ -10,7 +10,7 @@ import torch
 
 from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
 from aitune.torch.libs.exporting import ONNXExporter
-from aitune.torch.libs.exporting.einsum import lower_bf16_einsum_permutations
+from aitune.torch.libs.exporting.patches.onnx.einsum import lower_bf16_einsum_permutations
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.utils.tensor import format_tensor_name
 from tests.toy_models import ToyNestedInputModel

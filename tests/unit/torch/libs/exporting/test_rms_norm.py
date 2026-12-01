@@ -9,7 +9,7 @@ import torch
 from onnx.reference import ReferenceEvaluator
 
 from aitune.torch.libs.exporting import ONNXExporter
-from aitune.torch.libs.exporting.rms_norm import has_fused_rms_norm
+from aitune.torch.libs.exporting.patches.onnx.rms_norm import has_fused_rms_norm
 from aitune.torch.utils.tensor import format_tensor_name
 from tests.utilities.helpers import make_graph_spec, requires_cuda
 
