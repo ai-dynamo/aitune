@@ -30,7 +30,7 @@ global_config.max_num_samples_stored = 100
 ### Use the `TensorRTProfileMode.SAMPLES_USED` mode
 
 `TensorRTProfileMode.SAMPLES_USED` creates an exact profile for each distinct shape among the retained samples. When input shapes vary, it also adds a
-wide fallback spanning their range, including the discovered maximum batch size when find-max-batch-size is enabled.
+wide fallback spanning the graph’s full observed shape range, including the discovered maximum batch size when find-max-batch-size is enabled.
 
 When the module defines explicit dynamic shapes, those definitions take precedence and produce one graph-derived
 profile instead of sample profiles.
