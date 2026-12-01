@@ -81,7 +81,7 @@ def main() -> None:
             backend = ONNXRuntimeBackend()
         else:
             backend = TensorRTBackend(
-                TensorRTBackendConfig(profiles=profiles, enable_tf32=False, use_cuda_graphs=False)
+                TensorRTBackendConfig(profiles=profiles)
             )
         strategy = OneBackendStrategy(backend)
         strategy.enable_find_max_batch_size(False)
