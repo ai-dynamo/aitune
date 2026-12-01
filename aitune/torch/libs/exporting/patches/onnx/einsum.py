@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Export BF16 axis permutations that ONNX Einsum rejects below opset 28."""
+"""Export BF16 axis permutations that ONNX Einsum rejects below opset 28.
+
+Remove this patch when AITune exports at opset 28 or later.
+"""
 
 import onnx_ir as ir
 

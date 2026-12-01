@@ -7,12 +7,15 @@ module adds a translation for each. The built-in ``rms_norm`` ONNX export patch 
 
 - ``dynamo=False``: the legacy tracer rejects ``aten::rms_norm``. ``rms_norm_symbolic`` translates it.
 - ``dynamo=True``: Dynamo export on CUDA keeps ``aten._fused_rms_norm``, which has no ONNX translation in
-  Torch 2.14. ``rms_norm_translations()`` returns a translation for it to pass as ``custom_translation_table``.
+  Torch 2.14. ``get_rms_norm_translations()`` returns a translation for it to pass as ``custom_translation_table``.
 
 Both translations normalize in float32, or in float64 for float64 inputs, and cast the result back to the
 input type before they multiply by the weight, as ONNX ``RMSNormalization`` does. ONNX Runtime fuses this
 operator pattern into one kernel. A weight of another type is multiplied in the computation type before the
 cast, as Torch does, because casting it to the input type could overflow it.
+
+Remove this patch when AITune exports at opset 23 or later and no longer supports the legacy tracer, which stops
+at opset 20.
 """
 
 from collections.abc import Callable, Sequence
@@ -35,6 +38,7 @@ op: Any = onnxscript.opset18
 @symbolic_helper.parse_args("v", "is", "v", "f")
 def rms_norm_symbolic(
     g,
+    # The argument names follow the aten::rms_norm schema.
     input: torch.Value,  # noqa: A002
     normalized_shape: list[int],
     weight: torch.Value,
@@ -62,7 +66,7 @@ def rms_norm_symbolic(
     return g.op("Mul", result, weight) if has_weight else result
 
 
-def rms_norm_translations() -> dict[Callable, Callable]:
+def get_rms_norm_translations() -> dict[Callable, Callable]:
     """Return Dynamo custom translations for the RMSNorm operators that this Torch version has."""
     if not has_fused_rms_norm():
         return {}
@@ -86,6 +90,7 @@ def _epsilon(eps: float | None, is_double: bool) -> float:
 
 
 def _fused_rms_norm(
+    # The argument names follow the aten._fused_rms_norm schema.
     input: ir.Value,  # noqa: A002
     normalized_shape: Sequence[int],
     weight: ir.Value | None = None,
@@ -114,6 +119,6 @@ register_onnx_export_patch(
     ONNXExportPatch(
         name="rms_norm",
         symbolics={"aten::rms_norm": (rms_norm_symbolic, _RMS_NORM_SYMBOLIC_OPSET)},
-        translations=rms_norm_translations,
+        translations=get_rms_norm_translations,
     )
 )
