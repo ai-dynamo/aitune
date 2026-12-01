@@ -29,6 +29,7 @@ def _inspect(model, fn, dataset, call_tree: bool):
             number_of_iterations=ITERATIONS,
             warmup_iterations=1,
             call_tree=call_tree,
+            max_timing_depth=None,
         )
 
 
