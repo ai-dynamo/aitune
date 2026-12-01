@@ -25,6 +25,7 @@ from aitune.torch.backend import (
     TensorRTProfile,
     TensorRTProfileMode,
 )
+from aitune.torch.backend.tensorrt import ONNXAutoCastConfig
 from aitune.torch.config import config as global_config
 from aitune.torch.dataloader import DynamicShapeDataset
 from aitune.torch.module.tuned_module import TunedModule
@@ -80,17 +81,21 @@ def main() -> None:
         if profiles is None:
             backend = ONNXRuntimeBackend(
                 ONNXRuntimeBackendConfig(
-                    execution_provider=ONNXExecutionProvider.CUDA, use_dynamo=False, opset_version=17
+                    execution_provider=ONNXExecutionProvider.CUDA,
                 )
             )
         else:
             backend = TensorRTBackend(
-                TensorRTBackendConfig(profiles=profiles, use_dynamo=False, opset_version=17, enable_tf32=False)
+                TensorRTBackendConfig(
+                    profiles=profiles,
+                    enable_tf32=False,
+                    quantization_config=ONNXAutoCastConfig(precision="fp16"),
+                )
             )
         strategy = OneBackendStrategy(backend)
         strategy.enable_find_max_batch_size(False)
         strategy.enable_performance_validation(False)
-        strategy.enable_correctness_check(False)
+        strategy.enable_correctness_check(True)
         model = Module(deepcopy(eager), name, strategy=strategy)
         try:
             start = perf_counter()
