@@ -35,6 +35,7 @@ long enough, truncating it when necessary and preserving the end-of-sequence tok
 It checks endpoint outputs against FP16 eager and measures ten CUDA-synchronized calls
 after four warmup calls at each length. Pass `--repeats N` after the run label to change the count.
 
-The launcher saves `results.json`, linear and log throughput plots, and the four AITune
+The launcher saves `results.json`, linear and log throughput plots, a linear speedup plot
+(`bucket-speedup.png`, relative to `trt-default`), and the four AITune
 checkpoints under `checkpoints/<UTC timestamp>/`. The summary reports the median latency
 over the full sweep and the total sequences divided by the total measured time.

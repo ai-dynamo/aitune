@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Plot RoBERTa throughput by sequence length."""
+"""Plot RoBERTa throughput or speedup by sequence length."""
 
 import argparse
 import json
@@ -16,7 +16,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path, help="Path to benchmark.py's results.json.")
     parser.add_argument("--output", type=Path, help="Output image path (default: next to the results file).")
-    parser.add_argument("--log-y", action="store_true", help="Use a logarithmic throughput axis.")
+    plot_mode = parser.add_mutually_exclusive_group()
+    plot_mode.add_argument("--log-y", action="store_true", help="Use a logarithmic throughput axis.")
+    plot_mode.add_argument("--baseline", help="Plot speedup over this backend name on a linear axis.")
     parser.add_argument("--note", help="Text to display below the plot title.")
     args = parser.parse_args()
 
@@ -38,6 +40,8 @@ def main() -> None:
         parser.error(f"Could not read {args.results}: {exc}")
     if not series:
         parser.error("No fixed-length results found; run benchmark.py first.")
+    if args.baseline:
+        series = _relative_throughput(series, args.baseline, parser)
 
     backends = sorted({backend for backend, _ in series})
     batches = sorted({batch for _, batch in series})
@@ -74,9 +78,10 @@ def main() -> None:
     if not is_sweep:
         ax.set_xticks(range(len(lengths)), [str(length) for length in lengths])
     title = "RoBERTa throughput across sequence lengths" if is_sweep else "RoBERTa throughput at bucket edges"
+    title, ylabel, filename = _plot_labels(title, args)
     ax.set(
         xlabel="Sequence length (tokens)" if is_sweep else "Bucket edge (tokens; equally spaced)",
-        ylabel="Throughput (seq/s)",
+        ylabel=ylabel,
         title=f"{title}\n{args.note}" if args.note else title,
         yscale="log" if args.log_y else "linear",
     )
@@ -95,10 +100,31 @@ def main() -> None:
         bbox_to_anchor=(1.01, 0.72),
     )
 
-    suffix = "-log" if args.log_y else ""
-    output = args.output or args.results.with_name(f"bucket-throughput{suffix}.png")
+    output = args.output or args.results.with_name(filename)
     figure.savefig(output, dpi=160, bbox_inches="tight", bbox_extra_artists=[backend_legend])
     print(f"Saved {output}")
+
+
+def _plot_labels(title: str, args: argparse.Namespace) -> tuple[str, str, str]:
+    ylabel = "Throughput (seq/s)"
+    if args.baseline:
+        title = title.replace("throughput", "speedup")
+        ylabel = f"Speedup vs {args.baseline} (x)"
+    suffix = "-log" if args.log_y else ""
+    filename = "bucket-speedup.png" if args.baseline else f"bucket-throughput{suffix}.png"
+    return title, ylabel, filename
+
+
+def _relative_throughput(
+    series: dict[tuple[str, int], dict[int, float]], baseline: str, parser: argparse.ArgumentParser
+) -> dict[tuple[str, int], dict[int, float]]:
+    speedups = {}
+    for (backend, batch), rates in series.items():
+        baseline_rates = series.get((baseline, batch), {})
+        if missing := rates.keys() - baseline_rates.keys():
+            parser.error(f"Baseline {baseline!r} has no measurement for batch {batch}, length {min(missing)}.")
+        speedups[backend, batch] = {length: rate / baseline_rates[length] for length, rate in rates.items()}
+    return speedups
 
 
 if __name__ == "__main__":
