@@ -43,7 +43,7 @@ def inspect(
     min_depth: int = 0,
     max_depth: int = 5,
     call_tree: bool = False,
-    max_timing_depth: int | None = None,
+    max_timing_depth: int | None = 1,
 ) -> InspectedModulesInfo:
     """Inspect provided callable object searching for nn.Module members executed as part of forward pass.
 
@@ -62,10 +62,10 @@ def inspect(
             a timing pass, which logs its number of replays before it starts. Calls inside parts compiled with
             ``torch.compile`` get no time. For deep models the walk must reach the linear layers, for example
             ``max_depth=8``. Details are in ``docs/guides/aot_inspect.md``.
-        max_timing_depth: Deepest call-path depth the timing pass times, with the root call at depth 1; None times
-            every depth, and 0 skips the timing pass, so every node keeps ``total_time_ms`` None. Deeper nodes are
-            still recorded but keep ``total_time_ms`` None. Limits the timing pass to at most ``max_timing_depth``
-            replays per sample.
+        max_timing_depth: Deepest call-path depth the timing pass times, with the root call at depth 1. The default,
+            1, times only the root calls, one replay per sample; None times every depth, and 0 skips the timing pass,
+            so every node keeps ``total_time_ms`` None. Deeper nodes are still recorded but keep ``total_time_ms``
+            None. Limits the timing pass to at most ``max_timing_depth`` replays per sample.
 
     Returns:
         InspectedModulesInfo object.

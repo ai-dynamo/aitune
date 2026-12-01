@@ -2,8 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Export RMSNorm to ONNX as standard operators.
 
-Torch has no ONNX translation for RMSNorm below opset 23. The legacy tracer rejects ``aten::rms_norm``,
-and Dynamo export on CUDA keeps ``aten._fused_rms_norm``, which has no ONNX translation in Torch 2.14.
+Torch has no ONNX translation for RMSNorm below opset 23. ``torch.onnx.export`` has two export paths, and this
+module adds a translation for each. The built-in ``rms_norm`` ONNX export patch applies them:
+
+- ``dynamo=False``: the legacy tracer rejects ``aten::rms_norm``. ``rms_norm_symbolic`` translates it.
+- ``dynamo=True``: Dynamo export on CUDA keeps ``aten._fused_rms_norm``, which has no ONNX translation in
+  Torch 2.14. ``rms_norm_translations()`` returns a translation for it to pass as ``custom_translation_table``.
+
 Both translations normalize in float32, or in float64 for float64 inputs, and cast the result back to the
 input type before they multiply by the weight, as ONNX ``RMSNormalization`` does. ONNX Runtime fuses this
 operator pattern into one kernel. A weight of another type is multiplied in the computation type before the
@@ -26,7 +31,13 @@ op: Any = onnxscript.opset18
 
 
 @symbolic_helper.parse_args("v", "is", "v", "f")
-def rms_norm_symbolic(g, input, normalized_shape: list[int], weight, eps: float | None):  # noqa: A002
+def rms_norm_symbolic(
+    g,
+    input: torch.Value,  # noqa: A002
+    normalized_shape: list[int],
+    weight: torch.Value,
+    eps: float | None,
+) -> torch.Value:
     """Build ``aten::rms_norm`` for the legacy ONNX tracer."""
     input_type = input.type().scalarType()
     is_double = input_type == "Double"
@@ -72,7 +83,12 @@ def _epsilon(eps: float | None, is_double: bool) -> float:
     return torch.finfo(torch.float64 if is_double else torch.float32).eps
 
 
-def _fused_rms_norm(input, normalized_shape: Sequence[int], weight=None, eps: float | None = None):  # noqa: A002
+def _fused_rms_norm(
+    input: ir.Value,  # noqa: A002
+    normalized_shape: Sequence[int],
+    weight: ir.Value | None = None,
+    eps: float | None = None,
+) -> tuple[ir.Value, ir.Value]:
     """Build ``aten._fused_rms_norm`` and its inverse RMS output for the Dynamo exporter."""
     is_double = input.dtype == ir.DataType.DOUBLE
     computation_type = ir.DataType.DOUBLE if is_double else ir.DataType.FLOAT

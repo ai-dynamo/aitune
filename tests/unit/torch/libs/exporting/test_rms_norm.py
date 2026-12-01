@@ -11,7 +11,7 @@ from onnx.reference import ReferenceEvaluator
 from aitune.torch.libs.exporting import ONNXExporter
 from aitune.torch.libs.exporting.rms_norm import has_fused_rms_norm
 from aitune.torch.utils.tensor import format_tensor_name
-from tests.utilities.helpers import make_graph_spec
+from tests.utilities.helpers import make_graph_spec, requires_cuda
 
 
 class RMSNorm(torch.nn.Module):
@@ -67,10 +67,11 @@ def _export_and_run(tmp_path, model: torch.nn.Module, x: torch.Tensor, use_dynam
     graph_spec = make_graph_spec(model.forward, sample, model(x))
     output_path = ONNXExporter(tmp_path / "model.onnx", use_dynamo=use_dynamo).export(model, sample, graph_spec)
     session = ort.InferenceSession(output_path.as_posix(), providers=["CPUExecutionProvider"])
-    (actual,) = session.run(None, {format_tensor_name("x", "input"): x.numpy()})
+    (actual,) = session.run(None, {format_tensor_name("x", "input"): x.cpu().numpy()})
     return torch.from_numpy(actual)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=requires_cuda)])
 @pytest.mark.parametrize("use_dynamo", [False, True], ids=["trace", "dynamo"])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16], ids=["fp32", "fp16"])
 @pytest.mark.parametrize(
@@ -78,14 +79,15 @@ def _export_and_run(tmp_path, model: torch.nn.Module, x: torch.Tensor, use_dynam
     [([16], True, 1e-6), ([4, 16], False, None)],
     ids=["last-dim-weight", "two-dims-default-eps"],
 )
-def test_export_matches_torch_rms_norm(tmp_path, use_dynamo, dtype, normalized_shape, elementwise_affine, eps):
-    model = RMSNorm(normalized_shape, elementwise_affine, eps).to(dtype).eval()
-    x = torch.randn(2, 4, 16, dtype=dtype)
+def test_export_matches_torch_rms_norm(tmp_path, device, use_dynamo, dtype, normalized_shape, elementwise_affine, eps):
+    """On CPU, Dynamo decomposes RMSNorm. On CUDA, it keeps ``aten._fused_rms_norm``, which needs the translation."""
+    model = RMSNorm(normalized_shape, elementwise_affine, eps).to(device, dtype).eval()
+    x = torch.randn(2, 4, 16, dtype=dtype, device=device)
 
     actual = _export_and_run(tmp_path, model, x, use_dynamo)
 
     assert actual.dtype == dtype
-    torch.testing.assert_close(actual, model(x))
+    torch.testing.assert_close(actual, model(x).cpu())
 
 
 @pytest.mark.parametrize(("model", "use_dynamo"), _export_paths())
