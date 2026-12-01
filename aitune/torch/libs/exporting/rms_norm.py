@@ -2,8 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Export RMSNorm to ONNX as standard operators.
 
-Torch has no ONNX translation for RMSNorm below opset 23. The legacy tracer rejects ``aten::rms_norm``,
-and Dynamo export on CUDA keeps ``aten._fused_rms_norm``, which has no ONNX translation in Torch 2.14.
+Torch has no ONNX translation for RMSNorm below opset 23. ``torch.onnx.export`` has two export paths, and this
+module adds a translation for each:
+
+- ``dynamo=False``: the legacy tracer rejects ``aten::rms_norm``. ``rms_norm_symbolic()`` registers a translation
+  for it for the duration of the export.
+- ``dynamo=True``: Dynamo export on CUDA keeps ``aten._fused_rms_norm``, which has no ONNX translation in
+  Torch 2.14. ``rms_norm_translations()`` returns a translation for it to pass as ``custom_translation_table``.
+
 Both translations normalize in float32, or in float64 for float64 inputs, and cast the result back to the
 input type before they multiply by the weight, as ONNX ``RMSNormalization`` does. ONNX Runtime fuses this
 operator pattern into one kernel. A weight of another type is multiplied in the computation type before the
