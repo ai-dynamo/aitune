@@ -15,8 +15,9 @@ from aitune.utils import validation
 class BoundaryLatencies:
     """Mean latencies in milliseconds at the two shapes of a single batch.
 
-    Static shapes have equal values. Combined scores are internal ranking values;
-    callers report min_shape and use it for the existing eager speedup output.
+    Static shapes have equal values. The aggregate latency is their geometric
+    mean, so one sample and two boundary samples use the same calculation.
+    Raw boundary latencies remain available for independent validation.
     """
 
     min_shape: float
@@ -30,8 +31,10 @@ class BoundaryLatencies:
         return cls(latencies[0], latencies[-1])
 
     @property
-    def latency_score(self) -> float:
-        """Return the geometric-mean latency used to rank candidates; lower is better."""
+    def latency(self) -> float:
+        """Return the aggregate latency used for selection, reports, and speedup."""
+        if self.min_shape == self.max_shape:
+            return self.min_shape
         return geometric_mean((self.min_shape, self.max_shape))
 
 

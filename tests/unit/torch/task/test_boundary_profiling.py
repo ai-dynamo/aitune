@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import logging
 from functools import partial
 from unittest.mock import Mock
 
@@ -11,12 +12,13 @@ from aitune.torch.backend import Backend
 from aitune.torch.backend.torch_eager import TorchEagerBackend
 from aitune.torch.task.profiling import NumStepsMeasuringStopStrategy, ProfilingConfig, ProfilingResultEvent
 from aitune.torch.task.profiling.measuring_strategy import MeasuringStrategy
+from aitune.torch.task.profiling.metrics import BoundaryLatencies
 from aitune.torch.task.profiling.profiling import ProfilingStatus, profile, profile_backend
 from aitune.torch.task.profiling.profiling_stop_strategy import (
     AllSamplesProfilingStopStrategy,
     ThroughputSaturatedProfilingStopStrategy,
 )
-from aitune.torch.tune_strategy.min_latency_strategy import MinLatencyStrategy
+from aitune.torch.tune_strategy.min_latency_strategy import MinLatencyProfilingResult, MinLatencyStrategy
 from aitune.torch.utils.shape_samples import shape_boundary_samples
 from tests.toy_backends import SleepBackend
 from tests.utilities.helpers import make_graph_spec, make_sample_store, update_input_spec
@@ -212,22 +214,44 @@ def test_saturation_uses_min_shape_after_collecting_both(tmp_path, latencies, ex
     assert timings.order == [(batch, width) for batch in expected_batches for width in (4, 8)]
 
 
-def test_min_latency_score_and_report_are_separate(tmp_path):
-    backend, graph, samples, config, _ = setup_profile(tmp_path, {1: (2, 18)})
+@pytest.mark.parametrize("static,latencies,expected_latency", [(False, (2, 18), 6), (True, (2, 2), 2)])
+def test_min_latency_uses_one_metric_for_selection_and_reports(tmp_path, static, latencies, expected_latency):
+    backend, graph, samples, config, _ = setup_profile(tmp_path, {1: latencies}, static=static)
     strategy = MinLatencyStrategy(backends=[backend], profiling_config=config)
     result = strategy._measure(backend, "model", graph, samples, config)
 
-    assert result.metric == pytest.approx(2)
-    assert result.selection_score == pytest.approx(6)
-    assert strategy._fmt_result(result) == "2.000 ms"
+    assert result.metric == pytest.approx(expected_latency)
+    assert result.to_json_dict("latency")["latency"] == pytest.approx(expected_latency)
+    assert strategy._fmt_result(result) == f"{expected_latency:.3f} ms"
+
+
+def test_min_latency_combines_shapes_after_reducing_each_shape_across_ranks():
+    strategy = MinLatencyStrategy(backends=[SleepBackend(sleep_time=0)])
+
+    result = strategy._aggregate_result([
+        MinLatencyProfilingResult(boundary_latencies=BoundaryLatencies(1, 9)),
+        MinLatencyProfilingResult(boundary_latencies=BoundaryLatencies(4, 4)),
+    ])
+
+    assert result.boundary_latencies == BoundaryLatencies(4, 9)
+    assert result.metric == pytest.approx(6)
+    assert result.to_json_dict("latency")["latency"] == pytest.approx(6)
 
 
 @pytest.mark.parametrize(
-    "latencies,number,label,passed",
-    [((5, 20), "2.00x", "faster", False), ((10.4, 5), "0.96x", "slower", True)],
+    "latencies,expected_speedup,passed,static",
+    [
+        ((5, 20), 1.0, False, False),
+        ((10.4, 5), (100 / 52) ** 0.5, True, False),
+        ((20, 20), 0.5, False, False),
+        ((10, 2.5), 2.0, True, False),
+        ((5, 5), 2.0, True, True),
+    ],
 )
-def test_min_latency_log_labels_min_shape_speedup(tmp_path, latencies, number, label, passed):
-    _, graph, samples, config, candidate_timings = setup_profile(tmp_path, {1: latencies})
+@pytest.mark.parametrize("mode", ["enabled", "diagnostic"])
+def test_min_latency_logs_geometric_mean_speedup(tmp_path, caplog, latencies, expected_speedup, passed, static, mode):
+    caplog.set_level(logging.INFO)
+    _, graph, samples, config, candidate_timings = setup_profile(tmp_path, {1: latencies}, static=static)
     eager_timings = ShapeTimings({1: (10, 10)})
 
     class BackendTimings(MeasuringStrategy):
@@ -243,10 +267,25 @@ def test_min_latency_log_labels_min_shape_speedup(tmp_path, latencies, number, l
         sink=lambda message, *args: messages.append(message % args if args else message),
     )
     strategy.enable_correctness_check(False)
+    strategy.enable_performance_validation(mode)
     selected = strategy.tune(torch.nn.Identity(), "model", graph, samples, torch.device("cpu"), tmp_path)
 
     message = next(message for message in messages if "backend profiled" in message)
+    number = f"{expected_speedup:.2f}x"
+    label = "faster" if expected_speedup >= 1.0 else "slower"
     assert f"speedup={number}" in message
     assert label in message
+    expected_latency = 10 / expected_speedup
+    assert f"latency: {expected_latency:.3f} ms" in message
+    assert strategy.backend_results[0]["latency"] == pytest.approx(expected_latency)
+    assert strategy.perf_validation_results[0].metric == pytest.approx(expected_latency)
+    assert strategy.perf_validation_results[0].speedup == pytest.approx(expected_speedup)
     assert strategy.perf_validation_results[0].passed is passed
-    assert isinstance(selected, TorchEagerBackend if not passed else SleepBackend)
+    candidate_selected = passed or mode == "diagnostic"
+    assert isinstance(selected, SleepBackend if candidate_selected else TorchEagerBackend)
+    if candidate_selected:
+        best = next(message for message in messages if "new best" in message)
+        assert f"speedup={number}" in best
+        summary = next(message for message in messages if "speedup:" in message)
+        assert f"speedup: {number}" in summary
+        assert f"10.000 → {expected_latency:.3f} ms" in summary
