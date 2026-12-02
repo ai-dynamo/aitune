@@ -7,6 +7,7 @@ title: "Changelog"
 
 ## 0.8.0 (unreleased)
 
+- fix: release replicated Diffusers context-parallel weights before loading a compiled AOT artifact while preserving application-owned distributed placement
 - feat: export nested Python inputs and structured outputs through a shared flat tensor interface for Torch Export and ONNX
 - feat: restore recorded input mutations and output-to-input object identity across TorchInductor AOT, Torch-TensorRT AOT, ONNX Runtime, and TensorRT execution, including checkpoint save/load
 - feat: restore Transformers 4.x and 5.x `StaticCache` tensors and initialization metadata across compiled calls and checkpoint save/load

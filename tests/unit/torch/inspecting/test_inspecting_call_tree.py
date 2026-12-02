@@ -87,7 +87,15 @@ def test_call_tree_adds_one_broadcast(mocker, dataset):
         "aitune.torch.inspecting.inspecting.coordinator.broadcast_from_rank0", side_effect=lambda value: value
     )
 
-    info = inspect(model, dataset, inference_function=fn, number_of_iterations=3, warmup_iterations=2, call_tree=True)
+    info = inspect(
+        model,
+        dataset,
+        inference_function=fn,
+        number_of_iterations=3,
+        warmup_iterations=2,
+        call_tree=True,
+        max_timing_depth=None,
+    )
 
     # warmup, per-module and structure passes run number_of_iterations; the timing pass one inference per planned depth
     assert barrier.call_count == 2 * (2 + 3 + 3 + sum(map(len, TimingRecorder(_tree(info)).depths_per_sample())))
@@ -178,7 +186,15 @@ def test_every_timeable_node_is_timed(mocker, dataset):
     model, fn = _vla()
     warning = mocker.patch("aitune.torch.call_tree.recording.timing_recorder.logger.warning")
 
-    info = inspect(model, dataset, inference_function=fn, number_of_iterations=2, warmup_iterations=1, call_tree=True)
+    info = inspect(
+        model,
+        dataset,
+        inference_function=fn,
+        number_of_iterations=2,
+        warmup_iterations=1,
+        call_tree=True,
+        max_timing_depth=None,
+    )
 
     tree = _tree(info)
     assert max(len(path) for path in tree.nodes) > 2
@@ -195,7 +211,15 @@ def test_the_timing_pass_runs_each_sample_once_per_its_depths(mocker, dataset):
     model, fn = _vla()
     begin = mocker.spy(TimingRecorder, "time_replay")
 
-    info = inspect(model, dataset, inference_function=fn, number_of_iterations=2, warmup_iterations=1, call_tree=True)
+    info = inspect(
+        model,
+        dataset,
+        inference_function=fn,
+        number_of_iterations=2,
+        warmup_iterations=1,
+        call_tree=True,
+        max_timing_depth=None,
+    )
 
     tree = _tree(info)
     assert [c.args[1] for c in begin.call_args_list] == list(
@@ -207,7 +231,15 @@ def test_ranks_verify_the_same_timing_depths(mocker, dataset):
     model, fn = _vla()
     verify = mocker.spy(coordinator, "verify_equal")
 
-    info = inspect(model, dataset, inference_function=fn, number_of_iterations=2, warmup_iterations=1, call_tree=True)
+    info = inspect(
+        model,
+        dataset,
+        inference_function=fn,
+        number_of_iterations=2,
+        warmup_iterations=1,
+        call_tree=True,
+        max_timing_depth=None,
+    )
 
     verify.assert_called_once_with(TimingRecorder(_tree(info)).depths_per_sample(), "call tree timing depths")
 
@@ -244,6 +276,7 @@ def test_calls_that_only_some_samples_make_are_timed(mocker):
         number_of_iterations=4,
         warmup_iterations=1,
         call_tree=True,
+        max_timing_depth=None,
     )
 
     tree = _tree(info)
@@ -321,6 +354,7 @@ def test_a_part_compiled_through_its_forward_logs_no_timing_warning(mocker, data
         number_of_iterations=4,
         warmup_iterations=1,
         call_tree=True,
+        max_timing_depth=None,
     )
 
     assert ("root.forward", "root.child.forward", "root.child.lin.forward") in _tree(info).nodes
@@ -352,6 +386,7 @@ def test_a_compiled_sequential_gets_a_timed_node_and_its_children_stay_untimed(m
         number_of_iterations=4,
         warmup_iterations=1,
         call_tree=True,
+        max_timing_depth=None,
     )
 
     tree = _tree(info)
@@ -386,6 +421,7 @@ def test_a_sequential_with_a_compiled_forward_gets_a_timed_node_and_its_children
         number_of_iterations=4,
         warmup_iterations=1,
         call_tree=True,
+        max_timing_depth=None,
     )
 
     tree = _tree(info)
@@ -422,6 +458,7 @@ def test_a_compiled_sequential_times_its_own_node(mocker, dataset):
         number_of_iterations=1,
         warmup_iterations=1,
         call_tree=True,
+        max_timing_depth=None,
     )
 
     tree = _tree(info)
@@ -470,6 +507,7 @@ def test_a_compiled_part_times_its_own_node(mocker, dataset, how):
         number_of_iterations=2,
         warmup_iterations=1,
         call_tree=True,
+        max_timing_depth=None,
     )
 
     tree = _tree(info)
@@ -554,6 +592,7 @@ def test_a_torch_compiled_sequential_gets_a_timed_node(mocker, dataset):
         number_of_iterations=4,
         warmup_iterations=1,
         call_tree=True,
+        max_timing_depth=None,
     )
     torch._dynamo.reset()
 
@@ -600,6 +639,7 @@ def test_a_compiled_modules_encode_call_exposes_its_children(mocker, dataset):
         number_of_iterations=4,
         warmup_iterations=1,
         call_tree=True,
+        max_timing_depth=None,
     )
 
     tree = _tree(info)
@@ -650,7 +690,15 @@ def test_timing_pass_ends_every_run(mocker, dataset):
     model, fn = _vla()
     spy = mocker.spy(TimingRecorder, "_resolve_events")
 
-    info = inspect(model, dataset, inference_function=fn, number_of_iterations=3, warmup_iterations=2, call_tree=True)
+    info = inspect(
+        model,
+        dataset,
+        inference_function=fn,
+        number_of_iterations=3,
+        warmup_iterations=2,
+        call_tree=True,
+        max_timing_depth=None,
+    )
 
     # once per timing replay, plus one when the timing pass ends
     assert spy.call_count == sum(map(len, TimingRecorder(_tree(info)).depths_per_sample())) + 1
@@ -1004,6 +1052,30 @@ def test_max_timing_depth_leaves_deep_nodes_untimed_without_a_warning(mocker, da
     warning.assert_not_called()
 
 
+def test_default_max_timing_depth_times_only_the_root(mocker, dataset):
+    """Without ``max_timing_depth``, only the root calls are timed; deeper nodes keep ``total_time_ms`` None."""
+    model, fn = _vla()
+    warning = mocker.patch("aitune.torch.call_tree.recording.timing_recorder.logger.warning")
+
+    info = inspect(
+        model,
+        dataset,
+        inference_function=fn,
+        number_of_iterations=2,
+        warmup_iterations=1,
+        call_tree=True,
+    )
+
+    tree = _tree(info)
+    assert max(len(path) for path in tree.nodes) > 1  # the structure pass still records the whole tree
+    roots = [node for node in tree.nodes.values() if len(node.path) == 1]
+    assert roots and all(node.total_time_ms is not None for node in roots)
+    deep = [node for node in tree.nodes.values() if len(node.path) >= 2]
+    assert deep and all(node.total_calls > 0 for node in deep)
+    assert all(node.total_time_ms is None for node in deep)
+    warning.assert_not_called()
+
+
 @pytest.mark.parametrize("bad", [-1, -5])
 def test_max_timing_depth_rejects_negative_values(bad, dataset):
     model, fn = _vla()
@@ -1170,6 +1242,7 @@ def test_an_inference_changing_its_inputs_in_place_warns(mocker):
         number_of_iterations=1,
         warmup_iterations=0,
         call_tree=True,
+        max_timing_depth=None,
     )
     assert max(len(path) for path in _tree(info).nodes) >= 2  # the sample is replayed more than once
 

@@ -170,6 +170,9 @@ config = ONNXRuntimeBackendConfig(use_dynamo=False)
 backend = ONNXRuntimeBackend(config)
 ```
 
+If an operator has no ONNX translation, register an
+[ONNX export patch](tensorrt_backend.md#onnx-export-patches) for it.
+
 ### Issue: Provider is unavailable
 
 Install an ONNX Runtime GPU package matching your CUDA, cuDNN, and TensorRT environment. ONNX Runtime publishes the current GPU install matrix in its [official install guide](https://onnxruntime.ai/docs/install/#install-onnx-runtime-gpu-cuda-or-tensorrt).
