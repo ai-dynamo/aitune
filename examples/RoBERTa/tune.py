@@ -92,6 +92,7 @@ def main() -> None:
                     opset_version=18,
                     enable_tf32=False,
                     quantization_config=ONNXAutoCastConfig(precision="fp16"),
+                    optimization_level=5,
                 )
             )
         strategy = OneBackendStrategy(backend)
