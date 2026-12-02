@@ -194,9 +194,10 @@ def _check_unit_forward(
     module: torch.nn.Module, original: tuple[object, object], patched: PatchedModule | None
 ) -> None:
     """Require the original prepared forward beneath any active AITune dispatcher."""
-    if patched is None or patched._state.value in ("eager", "skipped"):
-        if not _same_forward(module.forward, original):
-            raise RuntimeError("FlexTensor strategy replanning replaced a prepared forward; use a fresh worker")
+    if (patched is None or patched._state.value in ("eager", "skipped")) and not _same_forward(
+        module.forward, original
+    ):
+        raise RuntimeError("FlexTensor strategy replanning replaced a prepared forward; use a fresh worker")
     if patched is not None:
         if not _same_forward(patched._original_forward, original):
             raise RuntimeError("FlexTensor strategy replanning replaced a prepared forward; use a fresh worker")

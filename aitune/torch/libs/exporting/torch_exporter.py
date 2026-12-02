@@ -8,7 +8,9 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 from torch._dynamo.exc import UserError, UserErrorType
+from torch.distributed.tensor._dtensor_spec import DTensorSpec
 from torch.fx.experimental.symbolic_shapes import ConstraintViolationError
+from torch.utils import _pytree
 from torch.utils._pytree import tree_map
 
 from aitune.torch.libs.exporting.dynamic_shapes import (
@@ -19,6 +21,7 @@ from aitune.torch.libs.exporting.dynamic_shapes import (
 from aitune.torch.libs.exporting.preparation import prepare_tensor_export
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
+from aitune.torch.utils.module import is_distributed_module
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +54,8 @@ class TorchExporter:
     so this does not roll back changes to module state. An explicit strict setting disables the retry.
 
     Args:
-        use_auto: Let Torch Export infer relationships for non-batch dynamic dimensions. If False,
-            use named bounded dimensions; inferred dimensions with matching bounds share a dimension.
+        use_dynamic: Use DYNAMIC hints to infer constraints while requiring varying axes to stay dynamic.
+            If False, use named bounded dimensions; inferred dimensions with matching bounds share a dimension.
         strict: Select strict or non-strict export. ``None`` tries strict export first and then falls back.
         fallback_to_dynamic_hints: Retry rejected explicit constraints with bounded ``Dim.DYNAMIC`` hints.
     """
@@ -60,12 +63,12 @@ class TorchExporter:
     def __init__(
         self,
         *,
-        use_auto: bool = True,
+        use_dynamic: bool = True,
         strict: bool | None = None,
         fallback_to_dynamic_hints: bool = False,
     ):
         """Initialize the dynamic-shape and tracing modes."""
-        self.use_auto = use_auto
+        self.use_dynamic = use_dynamic
         self.strict = strict
         self.fallback_to_dynamic_hints = fallback_to_dynamic_hints
 
@@ -78,7 +81,10 @@ class TorchExporter:
         device: torch.device | str | None = None,
     ) -> TorchExportResult:
         """Prepare a tensor-only example call and export the module."""
-        dynamic_shapes = build_dynamic_shapes(graph_spec, use_auto=self.use_auto)
+        dynamic_shapes = build_dynamic_shapes(graph_spec, use_dynamic=self.use_dynamic)
+        # A registered DTensorSpec keeps the traced shapes, so a dynamic-shape program would fail to run.
+        if dynamic_shapes is None and is_distributed_module(module):
+            _register_dtensor_spec_as_constant()
 
         strict_modes = (True, False) if self.strict is None else (self.strict,)
         strict_error: Exception | None = None
@@ -118,6 +124,19 @@ class TorchExporter:
                     return TorchExportResult(exported_program=exported_program, dynamic_shapes=attempt_shapes)
 
         raise AssertionError("Torch Export tracing modes must not be empty")
+
+
+def _register_dtensor_spec_as_constant() -> None:
+    """Let Torch Export trace ``DTensor.from_local`` calls made by tensor-parallel hooks.
+
+    Export rejects the ``DTensorSpec`` these calls pass unless it is a pytree constant
+    (https://github.com/pytorch/pytorch/issues/175467). The registration is process-wide and stays in place
+    because the exported program needs it to run.
+    """
+    if DTensorSpec in _pytree.SUPPORTED_NODES:
+        return
+    _pytree.register_constant(DTensorSpec)
+    logger.debug("Registered DTensorSpec as a pytree constant for distributed Torch Export.")
 
 
 def _is_constraint_violation(error: Exception) -> bool:

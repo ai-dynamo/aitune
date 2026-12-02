@@ -26,8 +26,8 @@ def two_inputs(x, y):
     return x, y
 
 
-def flat_shapes(graph_spec, *, use_auto=True):
-    dynamic_shapes = build_dynamic_shapes(graph_spec, use_auto=use_auto)
+def flat_shapes(graph_spec, *, use_dynamic=True):
+    dynamic_shapes = build_dynamic_shapes(graph_spec, use_dynamic=use_dynamic)
     assert dynamic_shapes is not None
     return dynamic_shapes["flat_inputs"]
 
@@ -65,9 +65,10 @@ def test_build_dynamic_shapes_marks_varying_axes(first, second, batch_sizes, dyn
     (axes,) = flat_shapes(graph_spec)
 
     assert axes.keys() == dynamic_axes
+    assert all(dimension is torch.export.Dim.DYNAMIC for dimension in axes.values())
 
 
-def test_build_dynamic_shapes_allows_inferred_batch_axes_to_specialize():
+def test_build_dynamic_shapes_requires_inferred_batch_axes_to_stay_dynamic():
     _, graph_spec = dynamic_graph_spec(
         torch.randn(2, 4),
         torch.randn(4, 4),
@@ -76,9 +77,9 @@ def test_build_dynamic_shapes_allows_inferred_batch_axes_to_specialize():
     )
 
     (automatic_axes,) = flat_shapes(graph_spec)
-    (bounded_axes,) = flat_shapes(graph_spec, use_auto=False)
+    (bounded_axes,) = flat_shapes(graph_spec, use_dynamic=False)
 
-    assert automatic_axes[0] is torch.export.Dim.AUTO
+    assert automatic_axes[0] is torch.export.Dim.DYNAMIC
     assert (bounded_axes[0].min, bounded_axes[0].max) == (2, 4)
 
 
@@ -111,16 +112,16 @@ def test_build_dynamic_shapes_preserves_flat_tensor_order_for_nested_inputs():
     assert all(0 in axes for axes in shapes)
 
 
-@pytest.mark.parametrize("use_auto", [True, False], ids=["automatic", "bounded"])
-def test_build_dynamic_shapes_shares_matching_dimensions(use_auto):
+@pytest.mark.parametrize("use_dynamic", [True, False], ids=["dynamic-hints", "bounded"])
+def test_build_dynamic_shapes_shares_matching_dimensions(use_dynamic):
     sample = ((torch.randn(2, 5), torch.randn(2, 5)), {})
     graph_spec = make_graph_spec(two_inputs, sample, batch_size=2)
     update_input_spec(graph_spec, ((torch.randn(2, 9), torch.randn(2, 9)), {}), batch_size=2)
 
-    x_shapes, y_shapes = flat_shapes(graph_spec, use_auto=use_auto)
+    x_shapes, y_shapes = flat_shapes(graph_spec, use_dynamic=use_dynamic)
 
     assert x_shapes[1] is y_shapes[1]
-    if not use_auto:
+    if not use_dynamic:
         assert (x_shapes[1].min, x_shapes[1].max) == (5, 9)
 
 
@@ -133,7 +134,7 @@ def test_build_dynamic_shapes_honors_explicit_definitions():
     }
 
     x_shapes, y_shapes = flat_shapes(graph_spec)
-    explicit_x, explicit_y = flat_shapes(graph_spec, use_auto=False)
+    explicit_x, explicit_y = flat_shapes(graph_spec, use_dynamic=False)
 
     assert x_shapes[0] is y_shapes[0]
     assert (x_shapes[0].min, x_shapes[0].max) == (1, 8)
