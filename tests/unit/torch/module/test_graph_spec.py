@@ -220,8 +220,22 @@ def test_get_max_batch_size_normalized_divides_batch_axes_by_multipliers():
 def test_get_max_batch_size_returns_one_without_batch_axes():
     graph_spec = _graph_spec()
 
+    assert not graph_spec.has_batch_axis()
     assert graph_spec.get_max_batch_size() == 1
     assert graph_spec.get_max_batch_size(normalized=True) == 1
+
+
+def test_has_batch_axis_true_when_any_input_has_batch_axis():
+    graph_spec = _graph_spec(batch_size=1)
+    assert not graph_spec.has_batch_axis()
+
+    graph_spec.update_shapes_seen(
+        _input_metadata((4, 3), (2, 5), batch_size=4),
+        _output_metadata((4, 7), batch_size=4),
+    )
+
+    assert graph_spec.has_batch_axis()
+    assert not graph_spec.input_spec.has_batch_axis()
 
 
 def test_get_min_batch_size_returns_smallest_local_batch_axis():

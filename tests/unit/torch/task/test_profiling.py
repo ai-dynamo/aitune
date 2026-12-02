@@ -564,3 +564,37 @@ def test_profile_backend_excludes_sample_store_load_from_measurements(mocker, tm
     assert result.status == ProfilingStatus.Status.SUCCESS
     assert call_order == ["load", "infer", "infer"]
     assert [entry.execution_time for entry in result.results.entries] == [100, 100]
+
+
+@pytest.mark.parametrize(("recorded_batch_size", "expected_batch_size"), [(32, 32), (None, 1)])
+def test_profile_backend_uses_recorded_batch_size_when_batching_disabled(
+    tmp_path, recorded_batch_size: int | None, expected_batch_size: int
+):
+    model = ToyTorchModel()
+    sample_tensor = model.inputs(batch_sizes=[32])[0]
+    graph_spec = model.graph_spec(batch_sizes=[32])
+    graph_spec.input_spec._recorded_batch_size = recorded_batch_size
+    samples = make_sample_store([((sample_tensor,), {})], tmp_path)
+
+    class MockBackend(TorchEagerBackend):
+        _build_mode = TorchEagerBackend._build_mode
+        _execution_modes = TorchEagerBackend._execution_modes
+
+        def infer(self, x):
+            assert x.shape[0] == 32
+            return model(x)
+
+        def describe(self):
+            return "mock_backend"
+
+    profile_config = ProfilingConfig(
+        batch_sizes=[1],
+        batching=False,
+        measurement_stop_strategy=NumStepsMeasuringStopStrategy(num_steps=1, warmup_samples=1),
+    )
+
+    result = profile_backend(MockBackend(), "test_model", graph_spec, samples, profile_config)
+
+    assert result.status == ProfilingStatus.Status.SUCCESS
+    assert result.results is not None
+    assert [entry.batch_size for entry in result.results.entries] == [expected_batch_size, expected_batch_size]
