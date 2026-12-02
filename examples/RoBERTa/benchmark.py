@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Compare six RoBERTa backends across the FiQA sequence-length sweep."""
+"""Benchmark RoBERTa backends across the FiQA sequence-length sweep."""
 
 import argparse
 import hashlib
@@ -23,7 +23,6 @@ from aitune.torch.module import onnx_checkpoint_placeholder
 from aitune.torch.module_registry import MODULE_REGISTRY
 
 BASELINE = "ait-ort-cuda"
-BACKENDS = ONNX_BACKENDS
 WARMUP_CALLS = 4
 Batch = dict[str, torch.Tensor]
 
@@ -31,21 +30,21 @@ Batch = dict[str, torch.Tensor]
 @torch.no_grad()
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoints", type=Path, required=True)
+    parser.add_argument("--checkpoints", type=Path)
     parser.add_argument("--output", type=Path, required=True, help="Path for the benchmark results JSON.")
-    parser.add_argument("--name", required=True, help="Name of the benchmark run.")
-    parser.add_argument("--git-sha", required=True, help="Commit used for the benchmark.")
+    parser.add_argument("--name", help="Name of the benchmark run.")
+    parser.add_argument("--git-sha", help="Commit used for the benchmark.")
     parser.add_argument("--repeats", type=int, default=10, help="Timed calls per sequence length (default: 10).")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--backend", choices=ONNX_BACKENDS, help="Benchmark one backend.")
+    mode.add_argument("--merge", nargs="+", type=Path, metavar="REPORT", help="Combine per-backend benchmark reports.")
     args = parser.parse_args()
-    if args.repeats < 1:
-        parser.error("--repeats must be positive")
     if args.output.exists():
         parser.error(f"refusing to overwrite {args.output}; choose a new --output")
-    if not torch.cuda.is_available():
-        parser.error("a CUDA GPU is required")
-    for name in ONNX_BACKENDS:
-        if not (args.checkpoints / f"{name}.ait").is_file():
-            parser.error(f"missing {name}.ait in {args.checkpoints}; run tune.py first")
+    if args.merge is not None:
+        _write_report(args.output, _merge_reports(args.merge))
+        return
+    _check_backend_args(args, parser)
 
     configure_precision()
     generator = FiQABatches()
@@ -54,22 +53,9 @@ def main() -> None:
     eager = RoBERTa().eval().to("cuda")
     probes = (TOKEN_LENGTHS[0], TOKEN_LENGTHS[-1])
     reference = {width: eager(**batches[width])[0, (0, -1)].float() for width in probes}
-    cases = []
-    backends = {}
-    for name in BACKENDS:
-        print(f"START {name}", flush=True)
-        backend_cases, metadata = _replay(name, batches, args.repeats, storage, eager, reference)
-        cases.extend(backend_cases)
-        backends[name] = metadata
-
-    rates = {case["sequence_length"]: case["samples_per_second"] for case in cases if case["backend"] == BASELINE}
-    for case in cases:
-        case["speedup_vs_ort"] = case["samples_per_second"] / rates[case["sequence_length"]]
-    bucket_rows = []
-    for name, metadata in backends.items():
-        if "actual_profiles" in metadata:
-            metadata["buckets"] = _summarize_buckets(name, metadata["actual_profiles"], cases)
-            bucket_rows.extend(metadata["buckets"])
+    del eager
+    print(f"START {args.backend}", flush=True)
+    cases, metadata = _replay(args.backend, batches, args.repeats, storage, reference)
     report = {
         "name": args.name,
         "git_sha": args.git_sha,
@@ -84,19 +70,69 @@ def main() -> None:
         "model": MODEL_ID,
         "revision": REVISION,
         "precision": "FP16 weights and logits; integer inputs",
-        "baseline": BASELINE,
+        "baseline": BASELINE if args.backend == BASELINE else None,
         "repeats": args.repeats,
         "warmup_per_length": WARMUP_CALLS,
         "sequence_lengths": list(TOKEN_LENGTHS),
         "corpus_sha256": hashlib.sha256(DATA_PATH.read_bytes()).hexdigest(),
-        "backends": backends,
+        "backends": {args.backend: metadata},
         "cases": cases,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    _write_report(args.output, report)
+
+
+def _check_backend_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    for option, value in (
+        ("--checkpoints", args.checkpoints),
+        ("--name", args.name),
+        ("--git-sha", args.git_sha),
+    ):
+        if value is None:
+            parser.error(f"{option} is required with --backend")
+    if args.repeats < 1:
+        parser.error("--repeats must be positive")
+    if not (args.checkpoints / f"{args.backend}.ait").is_file():
+        parser.error(f"missing {args.backend}.ait in {args.checkpoints}; run tune.py first")
+    if not torch.cuda.is_available():
+        parser.error("a CUDA GPU is required")
+
+
+def _merge_reports(paths: list[Path]) -> dict:
+    reports = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    shared = reports[0].keys() - {"created_at", "baseline", "backends", "cases"}
+    for path, report in zip(paths, reports, strict=True):
+        if any(report[key] != reports[0][key] for key in shared):
+            raise ValueError(f"{path} does not match the first benchmark report")
+    names = [name for report in reports for name in report["backends"]]
+    if sorted(names) != sorted(ONNX_BACKENDS):
+        raise ValueError("Expected exactly one result for each configured backend")
+    return reports[0] | {
+        "created_at": datetime.now(UTC).isoformat(),
+        "baseline": BASELINE,
+        "backends": {name: metadata for report in reports for name, metadata in report["backends"].items()},
+        "cases": [case for report in reports for case in report["cases"]],
+    }
+
+
+def _write_report(output: Path, report: dict) -> None:
+    cases = report["cases"]
+    if report["baseline"] is not None:
+        rates = {case["sequence_length"]: case["samples_per_second"] for case in cases if case["backend"] == BASELINE}
+        for case in cases:
+            case["speedup_vs_ort"] = case["samples_per_second"] / rates[case["sequence_length"]]
+    bucket_rows = []
+    for name, metadata in report["backends"].items():
+        if "actual_profiles" in metadata:
+            metadata["buckets"] = _summarize_buckets(name, metadata["actual_profiles"], cases)
+            bucket_rows.extend(metadata["buckets"])
+    payload = json.dumps(report, indent=2, allow_nan=False) + "\n"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("x", encoding="utf-8") as file:
+        file.write(payload)
     print(tabulate(_summarize_backends(cases), headers="keys", floatfmt=".2f"))
-    print(tabulate(bucket_rows, headers="keys", floatfmt=".2f"))
-    print(f"Results: {args.output}")
+    if bucket_rows:
+        print(tabulate(bucket_rows, headers="keys", floatfmt=".2f"))
+    print(f"Results: {output}")
 
 
 def _replay(
@@ -104,30 +140,25 @@ def _replay(
     batches: dict[int, Batch],
     repeats: int,
     storage: LocalTorchStorage,
-    eager: RoBERTa,
     reference: dict[int, torch.Tensor],
 ) -> tuple[list[dict], dict]:
     start = perf_counter()
     module = None
-    backend = None
-    run: Callable[..., torch.Tensor] = eager
     try:
-        if name in ONNX_BACKENDS:
-            loaded = load(onnx_checkpoint_placeholder(), f"{name}.ait", storage=storage)
-            if not isinstance(loaded, Module):
-                raise RuntimeError(f"{name}.ait did not load a tuned module")
-            module = loaded
-            run = module
-            selected = get_backend(module)
-            expected = ONNXRuntimeBackend if name == BASELINE else TensorRTBackend
-            if not isinstance(selected, expected):
-                raise RuntimeError(f"{name}.ait did not load {expected.__name__}")
-            backend = selected if isinstance(selected, TensorRTBackend) else None
+        loaded = load(onnx_checkpoint_placeholder(), f"{name}.ait", storage=storage)
+        if not isinstance(loaded, Module):
+            raise RuntimeError(f"{name}.ait did not load a tuned module")
+        module = loaded
+        selected = get_backend(module)
+        expected = ONNXRuntimeBackend if name == BASELINE else TensorRTBackend
+        if not isinstance(selected, expected):
+            raise RuntimeError(f"{name}.ait did not load {expected.__name__}")
+        backend = selected if isinstance(selected, TensorRTBackend) else None
         report: dict = {"load_seconds": perf_counter() - start}
-        report["min_probe_cosine"] = _check_outputs(name, run, batches, reference)
+        report["min_probe_cosine"] = _check_outputs(name, module, batches, reference)
         cases = []
         for width, batch in batches.items():
-            case = _benchmark(name, run, batch, width, repeats)
+            case = _benchmark(name, module, batch, width, repeats)
             if backend is not None:
                 context = backend._context
                 if context is None:
@@ -202,16 +233,20 @@ def _summarize_buckets(name: str, profiles: list[dict], cases: list[dict]) -> li
             if case["profile_usage"] != index:
                 raise RuntimeError(f"{name} length {width} used profile {case['profile_usage']}, expected {index}")
             elapsed_ms += sum(case["latencies_ms"])
-            baseline_ms += sum(measured[BASELINE, width]["latencies_ms"])
+            baseline_case = measured.get((BASELINE, width))
+            if baseline_case is not None:
+                baseline_ms += sum(baseline_case["latencies_ms"])
             calls += len(case["latencies_ms"])
-        buckets.append({
+        bucket = {
             "backend": name,
             "min_length": low,
             "midpoint": opt if len(profiles) > 1 else (low + high) // 2,
             "max_length": high,
             "samples_per_second": 1000 * BATCH_SIZE * calls / elapsed_ms,
-            "speedup_vs_ort": baseline_ms / elapsed_ms,
-        })
+        }
+        if baseline_ms:
+            bucket["speedup_vs_ort"] = baseline_ms / elapsed_ms
+        buckets.append(bucket)
         next_width = high + 1
     if next_width != TOKEN_LENGTHS.stop:
         raise RuntimeError(f"{name} profiles do not cover all benchmark lengths")
@@ -220,7 +255,7 @@ def _summarize_buckets(name: str, profiles: list[dict], cases: list[dict]) -> li
 
 def _summarize_backends(cases: list[dict]) -> list[dict]:
     summary = []
-    for name in BACKENDS:
+    for name in dict.fromkeys(case["backend"] for case in cases):
         latencies = []
         for case in cases:
             if case["backend"] == name:

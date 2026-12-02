@@ -19,8 +19,23 @@ mkdir -p "$run_dir"
 printf '%s\n' "$note" > "$run_dir/note.txt"
 
 "$venv/bin/python" "$example_dir/tune.py" --output "$run_dir" > "$run_dir/tune.log" 2>&1
-PYTORCH_ALLOC_CONF=expandable_segments:True "$venv/bin/python" "$example_dir/benchmark.py" \
-    --checkpoints "$run_dir" --output "$run_dir/results.json" --name "$name" --git-sha "$sha" "$@"
+benchmark() {
+    local checkpoint="$1" backend report
+    shift
+    backend="${checkpoint##*/}"
+    backend="${backend%.ait}"
+    report="$run_dir/$backend-results.json"
+    PYTORCH_ALLOC_CONF=expandable_segments:True "$venv/bin/python" "$example_dir/benchmark.py" \
+        --backend "$backend" --checkpoints "$run_dir" --output "$report" --name "$name" --git-sha "$sha" "$@"
+    reports+=("$report")
+}
+
+reports=()
+benchmark "$run_dir/ait-ort-cuda.ait" "$@"
+benchmark "$run_dir/trt-default.ait" "$@"
+benchmark "$run_dir"/trt-linear-*.ait "$@"
+benchmark "$run_dir"/trt-log-*.ait "$@"
+"$venv/bin/python" "$example_dir/benchmark.py" --merge "${reports[@]}" --output "$run_dir/results.json"
 "$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note"
 "$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note" --log-y
 "$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note" --baseline trt-default

@@ -35,10 +35,21 @@ It uses FP16 PyTorch eager only to check outputs at the shortest and longest seq
 It measures ten CUDA-synchronized calls after four warmup calls at each length.
 Pass `--repeats N` after the run label to change the count.
 
-The launcher saves `results.json`, linear and log sequences-per-second plots, a linear speedup plot
+The launcher benchmarks each backend sequentially in a fresh process and saves the combined
+results in `results.json` next to the individual `<backend>-results.json` files. It also saves linear and log sequences-per-second plots, a tokens-per-second
+plot (`bucket-token-throughput.png`), a linear speedup plot
 (`bucket-speedup.png`, relative to `trt-default`), and the four AITune
 checkpoints under `checkpoints/<UTC timestamp>/`. The summary reports the median latency
 over the full sweep and the total sequences divided by the total measured time.
+
+To benchmark a single backend without rerunning the full sweep, run for example:
+
+```sh
+python benchmark.py --backend trt-default --checkpoints "checkpoints/<UTC timestamp>" \
+    --output trt-default-results.json --name trt-default --git-sha "$(git rev-parse HEAD)"
+```
+
+A standalone TensorRT run does not need the ONNX Runtime checkpoint and does not report relative speedup.
 
 To plot tokens per second from saved results without rerunning the benchmark, run:
 

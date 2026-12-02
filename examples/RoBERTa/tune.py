@@ -47,8 +47,8 @@ class RoBERTa(nn.Module):
         self.encoder = RobertaForMaskedLM.from_pretrained(
             MODEL_ID,
             revision=REVISION,
-            attn_implementation="eager",
-            dtype=torch.float16,
+            attn_implementation="sdpa",
+            dtype=torch.float32,
             return_dict=False,
         )
 
@@ -90,9 +90,7 @@ def main() -> None:
                 TensorRTBackendConfig(
                     profiles=profiles,
                     opset_version=18,
-                    enable_tf32=False,
                     quantization_config=ONNXAutoCastConfig(precision="fp16"),
-                    optimization_level=5,
                 )
             )
         strategy = OneBackendStrategy(backend)
