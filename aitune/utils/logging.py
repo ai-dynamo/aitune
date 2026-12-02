@@ -362,7 +362,8 @@ def _redirect_logging_handlers(target_file, original_stdout, original_stderr):
 
 def _all_logging_handlers():
     """Yield handlers of all loggers, including the root logger."""
-    for logger_obj in logging.root.manager.loggerDict.values():
+    # Snapshot: other threads can register loggers while the caller handles a yielded handler
+    for logger_obj in list(logging.root.manager.loggerDict.values()):
         if isinstance(logger_obj, logging.Logger):
             yield from logger_obj.handlers
     yield from logging.getLogger().handlers
