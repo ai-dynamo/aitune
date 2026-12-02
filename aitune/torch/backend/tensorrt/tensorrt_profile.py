@@ -7,6 +7,7 @@ import math
 from enum import Enum
 
 from polygraphy.backend.trt import Profile
+from pydantic import BaseModel, ConfigDict, Field
 
 from aitune.torch.module.forward_signature import ForwardInputPath, validate_forward_input_path
 from aitune.torch.utils.tensor import format_tensor_name
@@ -125,6 +126,22 @@ class TensorRTBucketStrategy(Enum):
     LOG = "log"
 
 
+class DynamicTensorRTProfiles(BaseModel):
+    """Bucket the widest recorded non-batch dimension at build time.
+
+    Each profile uses the bucket midpoint, adjusted to an even size when possible.
+
+    Attributes:
+        strategy: How to place bucket ends.
+        num_buckets: Maximum number of profiles to generate.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    strategy: TensorRTBucketStrategy
+    num_buckets: int = Field(ge=1, strict=True)
+
+
 def compute_bucket_boundaries(
     low: int, high: int, num_buckets: int, strategy: TensorRTBucketStrategy
 ) -> list[tuple[int, int]]:
@@ -136,7 +153,6 @@ def compute_bucket_boundaries(
     - LINEAR: `ceil(low - 1 + k * (high - low + 1) / num_buckets)`
     - LOG: `ceil(low * (high / low) ** (k / num_buckets))`
 
-    The caller uses the bucket end as the profile `opt`, because the end is the largest size in the bucket.
     If the range has fewer distinct ends than `num_buckets`, the function drops the empty buckets and
     returns fewer buckets. The buckets still cover the full range.
 
@@ -173,6 +189,17 @@ def compute_bucket_boundaries(
             buckets.append((previous_end + 1, end))
             previous_end = end
     return buckets
+
+
+def get_bucket_optimum(start: int, end: int) -> int:
+    """Return the floor midpoint, preferring the lower adjacent even size within the bucket."""
+    midpoint = (start + end) // 2
+    if midpoint % 2:
+        if midpoint > start:
+            return midpoint - 1
+        if midpoint < end:
+            return midpoint + 1
+    return midpoint
 
 
 def _bucket_end(low: int, high: int, k: int, num_buckets: int, strategy: TensorRTBucketStrategy) -> int:
