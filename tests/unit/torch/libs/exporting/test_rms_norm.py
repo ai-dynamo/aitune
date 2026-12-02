@@ -57,7 +57,10 @@ def _export_paths() -> list:
     """Return new models for each export path, because tests convert the models in place."""
     return [
         pytest.param(RMSNorm([16], elementwise_affine=True, eps=1e-6), False, id="trace"),
-        pytest.param(RMSNorm([16], elementwise_affine=True, eps=1e-6), True, id="dynamo"),
+        # Torch 2.8 gets no Dynamo translation, so the case would test only Torch's own decomposition.
+        pytest.param(
+            RMSNorm([16], elementwise_affine=True, eps=1e-6), True, id="dynamo", marks=requires_fused_rms_norm
+        ),
         pytest.param(FusedRMSNorm(), True, id="dynamo-fused", marks=requires_fused_rms_norm),
     ]
 
