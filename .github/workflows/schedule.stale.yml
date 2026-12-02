@@ -21,5 +21,5 @@ jobs:
           stale-pr-message: 'This PR is stale because it has been open 30 days with no activity. Remove stale label or comment or this will be closed in 7 days.'
           close-issue-message: 'This issue was closed because it has been stalled for 7 days with no activity.'
           close-pr-message: 'This PR was closed because it has been stalled for 7 days with no activity.'
-          exempt-issue-labels: 'non-stale'
-          exempt-pr-labels: 'non-stale'
+          exempt-issue-labels: 'non-stale,no-stale'
+          exempt-pr-labels: 'non-stale,no-stale'
