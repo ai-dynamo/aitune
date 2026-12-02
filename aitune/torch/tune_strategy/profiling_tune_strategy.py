@@ -63,11 +63,6 @@ class BackendProfilingResult(ABC):
             "selected_batch_size": self.selected_batch_size,
         }
 
-    @property
-    def selection_score(self) -> float:
-        """Use the reported metric unless a strategy defines a separate ranking score."""
-        return self.metric
-
 
 @dataclass
 class BackendPerfResult:

@@ -218,15 +218,34 @@ def test_saturation_uses_min_shape_after_collecting_both(tmp_path, latencies, ex
     assert timings.order == [(batch, width) for batch in expected_batches for width in (4, 8)]
 
 
-def test_combined_score_selects_batch_but_reports_min_shape(tmp_path):
-    backend, graph, samples, config, _ = setup_profile(tmp_path, {1: (2, 18), 2: (6, 8)})
+@pytest.mark.parametrize("static,latencies,expected_latency", [(False, (6, 8), 48**0.5), (True, (6, 6), 6)])
+def test_throughput_uses_one_metric_for_selection_and_reports(tmp_path, static, latencies, expected_latency):
+    first_batch_latencies = (20, 20) if static else (2, 18)
+    backend, graph, samples, config, _ = setup_profile(
+        tmp_path, {1: first_batch_latencies, 2: latencies}, static=static
+    )
     strategy = MaxThroughputStrategy(backends=[backend], profiling_config=config)
     result = strategy._measure(backend, "model", graph, samples, config)
 
     assert result.selected_batch_size == 2
+    assert result.metric == pytest.approx(2000 / expected_latency)
+    assert result.to_json_dict("throughput") == {
+        "throughput": pytest.approx(2000 / expected_latency),
+        "latency": pytest.approx(expected_latency),
+        "selected_batch_size": 2,
+    }
+
+
+def test_throughput_combines_shapes_after_reducing_each_shape_across_ranks():
+    strategy = MaxThroughputStrategy(backends=[SleepBackend(sleep_time=0)])
+
+    result = strategy._aggregate_result([
+        MaxThroughputProfilingResult(selected_batch_size=2, boundary_latencies=BoundaryLatencies(1, 9)),
+        MaxThroughputProfilingResult(selected_batch_size=2, boundary_latencies=BoundaryLatencies(4, 4)),
+    ])
+
+    assert result.boundary_latencies == BoundaryLatencies(4, 9)
     assert result.metric == pytest.approx(2000 / 6)
-    assert result.latency == pytest.approx(6)
-    assert result.selection_score == pytest.approx(2000 / (6 * 8) ** 0.5)
     assert result.to_json_dict("throughput") == {
         "throughput": pytest.approx(2000 / 6),
         "latency": pytest.approx(6),
@@ -268,7 +287,7 @@ def test_batch_discovery_keeps_min_shape_policy_while_strategy_uses_both_shapes(
     assert discovery_batch == 1
     assert throughput == pytest.approx(500)
     assert result.selected_batch_size == 2
-    assert result.throughput == pytest.approx(2000 / 6)
+    assert result.metric == pytest.approx(2000 / (6 * 8) ** 0.5)
 
 
 @pytest.mark.parametrize("recorded_max_batch_size", [2, 8])
@@ -288,8 +307,8 @@ def test_boundary_selection_keeps_candidates_above_discovery_winner(tmp_path, re
     measurements = strategy.backend_results
     assert measurements is not None
     assert measurements[0]["selected_batch_size"] == 4
-    assert measurements[0]["throughput"] == pytest.approx(4000 / 12)
-    assert measurements[0]["latency"] == pytest.approx(12)
+    assert measurements[0]["throughput"] == pytest.approx(4000 / (12 * 16) ** 0.5)
+    assert measurements[0]["latency"] == pytest.approx((12 * 16) ** 0.5)
 
 
 @pytest.mark.parametrize("static,latencies,expected_latency", [(False, (2, 18), 6), (True, (2, 2), 2)])
@@ -328,17 +347,13 @@ def test_throughput_boundary_validation_uses_each_batch_size_regardless_of_repor
     backend = Mock(spec=Backend)
     strategy = strategy_type(backends=[backend])
     monkeypatch.setattr(strategy, "_metric_label", "latency")
-    strategy._baseline_result = result_type(
-        selected_batch_size=1, throughput=100, latency=10, boundary_latencies=BoundaryLatencies(10, 10)
-    )
-    result = result_type(
-        selected_batch_size=2, throughput=200, latency=10, boundary_latencies=BoundaryLatencies(10, 20)
-    )
+    strategy._baseline_result = result_type(selected_batch_size=1, boundary_latencies=BoundaryLatencies(10, 10))
+    result = result_type(selected_batch_size=2, boundary_latencies=BoundaryLatencies(10, 20))
 
     comparison = strategy._record_perf_result(backend, result)
 
     assert comparison is not None
-    assert comparison.speedup == pytest.approx(2)
+    assert comparison.speedup == pytest.approx(2**0.5)
     assert comparison.passed
 
 
@@ -349,18 +364,16 @@ def test_measurement_keeps_regressing_result_for_baseline_comparison(tmp_path, m
     strategy.enable_performance_validation(mode)
     strategy._baseline_result = MaxThroughputProfilingResult(
         selected_batch_size=1,
-        throughput=100,
-        latency=10,
         boundary_latencies=BoundaryLatencies(10, 10),
     )
     result = strategy._measure(backend, "model", graph, samples, config)
 
     assert result.selected_batch_size == 1
-    assert result.metric == pytest.approx(1000)
+    assert result.metric == pytest.approx(1000 / 12**0.5)
     comparison = strategy._record_perf_result(backend, result)
     assert comparison is not None
     assert comparison.passed is False
-    assert comparison.speedup == pytest.approx(10)
+    assert comparison.speedup == pytest.approx(10 / 12**0.5)
     assert strategy.perf_validation_results == [comparison]
 
 
@@ -372,8 +385,6 @@ def test_backend_comparison_records_results_before_excluding_candidate(tmp_path,
     strategy.enable_performance_validation(mode)
     strategy._baseline_result = MaxThroughputProfilingResult(
         selected_batch_size=1,
-        throughput=100,
-        latency=10,
         boundary_latencies=BoundaryLatencies(10, 10),
     )
     strategy.backend_results = [{"backend": "backend", "success": True}]
@@ -383,11 +394,11 @@ def test_backend_comparison_records_results_before_excluding_candidate(tmp_path,
         torch.nn.Identity(), "model", graph, samples, torch.device("cpu"), tmp_path, True, 4
     )
 
-    assert strategy.backend_results[0]["throughput"] == pytest.approx(1000)
+    assert strategy.backend_results[0]["throughput"] == pytest.approx(1000 / 12**0.5)
     assert strategy.backend_results[0]["selected_batch_size"] == 1
     assert len(strategy.perf_validation_results) == 1
     assert strategy.perf_validation_results[0].passed is False
-    assert strategy.perf_validation_results[0].speedup == pytest.approx(10)
+    assert strategy.perf_validation_results[0].speedup == pytest.approx(10 / 12**0.5)
     if mode == "enabled":
         assert selected is None
     else:
@@ -395,14 +406,12 @@ def test_backend_comparison_records_results_before_excluding_candidate(tmp_path,
         assert selected.backend is backend
 
 
-def test_backend_selection_uses_score_while_speedup_logging_uses_min_shape(tmp_path):
+def test_backend_selection_and_speedup_use_aggregate_throughput(tmp_path):
     backend, graph, samples, config, _ = setup_profile(tmp_path, {1: (2, 18), 2: (6, 8)})
     strategy = MaxThroughputStrategy(backends=[backend], profiling_config=config)
     result = strategy._measure(backend, "model", graph, samples, config)
     baseline = MaxThroughputProfilingResult(
         selected_batch_size=1,
-        throughput=350,
-        latency=1000 / 350,
         boundary_latencies=BoundaryLatencies(1000 / 350, 18),
     )
     strategy._baseline_result = baseline
@@ -412,9 +421,10 @@ def test_backend_selection_uses_score_while_speedup_logging_uses_min_shape(tmp_p
     assert strategy._passes_boundary_validation(result.selected_batch_size, result.boundary_latencies)
     comparison = strategy._record_perf_result(backend, result)
     assert comparison is not None
-    assert comparison.speedup == pytest.approx((2000 / 6) / 350)
-    assert "333.33 samples/s" in strategy._fmt_result(result)
-    assert "geometric" not in strategy._fmt_result(result)
+    candidate_throughput = 2000 / (6 * 8) ** 0.5
+    eager_throughput = 1000 / ((1000 / 350) * 18) ** 0.5
+    assert comparison.speedup == pytest.approx(candidate_throughput / eager_throughput)
+    assert strategy._fmt_result(result) == "288.68 samples/s, mean latency: 6.928 ms"
 
 
 @pytest.mark.parametrize(
@@ -428,7 +438,10 @@ def test_backend_selection_uses_score_while_speedup_logging_uses_min_shape(tmp_p
     ],
 )
 @pytest.mark.parametrize("mode", ["enabled", "diagnostic"])
-def test_min_latency_logs_geometric_mean_speedup(tmp_path, caplog, latencies, expected_speedup, passed, static, mode):
+@pytest.mark.parametrize("strategy_type", [MinLatencyStrategy, MaxThroughputStrategy])
+def test_boundary_strategies_log_geometric_mean_speedup(
+    tmp_path, caplog, latencies, expected_speedup, passed, static, mode, strategy_type
+):
     caplog.set_level(logging.INFO)
     _, graph, samples, config, candidate_timings = setup_profile(tmp_path, {1: latencies}, static=static)
     eager_timings = ShapeTimings({1: (10, 10)})
@@ -440,11 +453,12 @@ def test_min_latency_logs_geometric_mean_speedup(tmp_path, caplog, latencies, ex
 
     messages = []
     config.measuring_strategy = BackendTimings()
-    strategy = MinLatencyStrategy(
+    strategy = strategy_type(
         backends=[SleepBackend(sleep_time=0)],
         profiling_config=config,
         sink=lambda message, *args: messages.append(message % args if args else message),
     )
+    strategy.enable_find_max_batch_size(False)
     strategy.enable_correctness_check(False)
     strategy.enable_performance_validation(mode)
     selected = strategy.tune(torch.nn.Identity(), "model", graph, samples, torch.device("cpu"), tmp_path)
@@ -459,7 +473,10 @@ def test_min_latency_logs_geometric_mean_speedup(tmp_path, caplog, latencies, ex
     backend_results = strategy.backend_results
     assert backend_results is not None
     assert backend_results[0]["latency"] == pytest.approx(expected_latency)
-    assert strategy.perf_validation_results[0].metric == pytest.approx(expected_latency)
+    expected_metric = expected_latency if strategy_type is MinLatencyStrategy else 1000 / expected_latency
+    assert strategy.perf_validation_results[0].metric == pytest.approx(expected_metric)
+    if strategy_type is MaxThroughputStrategy:
+        assert backend_results[0]["throughput"] == pytest.approx(expected_metric)
     assert strategy.perf_validation_results[0].speedup == pytest.approx(expected_speedup)
     assert strategy.perf_validation_results[0].passed is passed
     candidate_selected = passed or mode == "diagnostic"
@@ -469,4 +486,7 @@ def test_min_latency_logs_geometric_mean_speedup(tmp_path, caplog, latencies, ex
         assert f"speedup={number}" in best
         summary = next(message for message in messages if "speedup:" in message)
         assert f"speedup: {number}" in summary
-        assert f"10.000 → {expected_latency:.3f} ms" in summary
+        if strategy_type is MinLatencyStrategy:
+            assert f"10.000 → {expected_latency:.3f} ms" in summary
+        else:
+            assert f"100.00 → {expected_metric:.2f} samples/s" in summary

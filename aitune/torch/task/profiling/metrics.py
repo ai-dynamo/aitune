@@ -43,8 +43,8 @@ class BoundaryLatencies:
             return self.min_shape
         return geometric_mean((self.min_shape, self.max_shape))
 
-    def throughput_score(self, batch_size: int) -> float:
-        """Return geometric-mean throughput for ranking; higher is better.
+    def throughput(self, batch_size: int) -> float:
+        """Return aggregate throughput for selection, reports, and speedup.
 
         Both shapes use the same batch size, so the geometric mean of their
         throughputs equals batch_size / geometric_mean(latencies). Convert the

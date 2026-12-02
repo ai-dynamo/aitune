@@ -238,6 +238,12 @@ ait.tune(model, input_data)
 3. Compares throughput with the Torch eager baseline
 4. Selects the fastest user backend when it beats the baseline, otherwise falls back to Torch eager
 
+At each batch size, the strategy measures the minimum and maximum input shapes and uses their geometric-mean
+latency to calculate aggregate throughput. Static shapes are measured once. Selection, reported throughput,
+and speedup all use this aggregate throughput; the reported latency is the aggregate latency at the selected
+batch size. Performance validation checks each boundary independently so an aggregate improvement cannot hide
+a boundary regression.
+
 ### When to Use
 
 ✅ **Good for**:

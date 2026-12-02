@@ -7,6 +7,7 @@ title: "Changelog"
 
 ## 0.8.0 (unreleased)
 
+- fix: use aggregate shape-boundary throughput consistently for backend selection, reports, and eager speedup, matching minimum-latency tuning
 - fix: release replicated Diffusers context-parallel weights before loading a compiled AOT artifact while preserving application-owned distributed placement
 - feat: export nested Python inputs and structured outputs through a shared flat tensor interface for Torch Export and ONNX
 - feat: restore recorded input mutations and output-to-input object identity across TorchInductor AOT, Torch-TensorRT AOT, ONNX Runtime, and TensorRT execution, including checkpoint save/load
