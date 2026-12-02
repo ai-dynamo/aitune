@@ -175,10 +175,10 @@ class Locator:
 
     @staticmethod
     def set_values(obj: object, replacements: Iterable[tuple["Locator", object]]) -> object:
-        """Replace values in mutable containers and rebuild each affected tuple once.
+        """Replace values in mutable containers and rebuild affected immutable containers once.
 
-        Replacing a parent takes precedence over replacements beneath it. Grouping shared paths avoids
-        repeatedly rebuilding large or nested tuples, but adds Python overhead for small mutable containers.
+        Replacing a parent takes precedence over replacements beneath it. Grouping shared paths lets
+        tuples and frozen dataclasses receive all their updated fields together.
         """
         return Locator._set_values_at_depth(obj, tuple(replacements), 0)
 
@@ -198,6 +198,9 @@ class Locator:
             step = locator._access_path[depth]
             children.setdefault(step, []).append((locator, value))
 
+        if getattr(getattr(type(current), "__dataclass_params__", None), "frozen", False):
+            return Locator._replace_frozen_dataclass(current, children, depth)
+
         tuple_items = list(current) if isinstance(current, tuple) else None
         target = current if tuple_items is None else tuple_items
         for (accessor, obj_type), child_replacements in children.items():
@@ -209,6 +212,21 @@ class Locator:
             return current
         tuple_type = type(cast(tuple, current))
         return tuple_type(*tuple_items) if hasattr(current, "_fields") else tuple_type(tuple_items)
+
+    @staticmethod
+    def _replace_frozen_dataclass(
+        current: object,
+        children: dict[tuple[int | str, ObjectType], list[tuple["Locator", object]]],
+        depth: int,
+    ) -> object:
+        """Rebuild a frozen dataclass after all of its children have been updated."""
+        changes = {}
+        for (accessor, obj_type), child_replacements in children.items():
+            child = Locator._get_child(current, accessor, obj_type)
+            updated = Locator._set_values_at_depth(child, tuple(child_replacements), depth + 1)
+            if updated is not child:
+                changes[cast(str, accessor)] = updated
+        return dataclasses.replace(cast(Any, current), **changes) if changes else current
 
     @staticmethod
     def _get_child(container: object, accessor: int | str, obj_type: ObjectType) -> object:
