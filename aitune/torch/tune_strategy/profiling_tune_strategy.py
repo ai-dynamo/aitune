@@ -43,11 +43,7 @@ class _TuneCandidate:
 
 @dataclass(kw_only=True)
 class BackendProfilingResult(ABC):
-    """A selected batch's reported metric and internal boundary measurements.
-
-    metric and to_json_dict() retain min-shape values for logs and reports.
-    selection_score can combine both shapes without changing those outputs.
-    """
+    """A selected batch's metric and boundary measurements for validation."""
 
     selected_batch_size: int
     # Optional for strategies that still produce a single metric. Boundary means
@@ -66,11 +62,6 @@ class BackendProfilingResult(ABC):
             metric_label: self.metric,
             "selected_batch_size": self.selected_batch_size,
         }
-
-    @property
-    def selection_score(self) -> float:
-        """Return the internal ranking score; metric remains the reported min-shape value."""
-        return self.metric
 
 
 @dataclass
@@ -445,7 +436,7 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
                     and perf_result is not None
                     and not perf_result.passed
                 ):
-                    # Measurements and min-shape speedup have already been reported.
+                    # Measurements and speedup have already been reported.
                     # Only eligibility changes here; diagnostic mode keeps the backend.
                     continue
                 if best is None or self._is_better(result, best.result):
@@ -465,10 +456,11 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
         return best
 
     def _record_perf_result(self, backend: Backend, result: BackendProfilingResult) -> BackendPerfResult | None:
-        """Record min-shape speedup and the separate boundary-validation outcome.
+        """Record eager speedup and the separate boundary-validation outcome.
 
-        The reported speedup remains based on metric. When both results include
-        boundaries, passed requires both speedups to reach the boundary threshold.
+        Each strategy calculates speedup from the same metric used in reports.
+        When both results include boundaries, require each boundary to reach the
+        validation threshold independently of the reported speedup.
         The caller applies that gate only in enabled mode, after reporting.
         """
         metric = result.metric

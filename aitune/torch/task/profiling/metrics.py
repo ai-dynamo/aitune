@@ -16,8 +16,9 @@ from aitune.utils import validation
 class BoundaryLatencies:
     """Mean latencies in milliseconds at the two shapes of a single batch.
 
-    Static shapes have equal values. Combined scores are internal ranking values;
-    callers report min_shape and use it for the existing eager speedup output.
+    Static shapes have equal values. The aggregate latency is their geometric
+    mean, so one sample and two boundary samples use the same calculation.
+    Raw boundary latencies remain available for independent validation.
     """
 
     min_shape: float
@@ -36,18 +37,20 @@ class BoundaryLatencies:
         return cls(max(rank.min_shape for rank in latencies), max(rank.max_shape for rank in latencies))
 
     @property
-    def latency_score(self) -> float:
-        """Return the geometric-mean latency used to rank candidates; lower is better."""
+    def latency(self) -> float:
+        """Return the aggregate latency used for selection, reports, and speedup."""
+        if self.min_shape == self.max_shape:
+            return self.min_shape
         return geometric_mean((self.min_shape, self.max_shape))
 
-    def throughput_score(self, batch_size: int) -> float:
-        """Return geometric-mean throughput for ranking; higher is better.
+    def throughput(self, batch_size: int) -> float:
+        """Return aggregate throughput for selection, reports, and speedup.
 
         Both shapes use the same batch size, so the geometric mean of their
         throughputs equals batch_size / geometric_mean(latencies). Convert the
         millisecond latencies to samples per second.
         """
-        return batch_size * 1000 / self.latency_score
+        return batch_size * 1000 / self.latency
 
 
 def is_throughput_saturated(
@@ -74,8 +77,8 @@ def is_throughput_saturated(
     prev_throughput = get_throughput(prev_results)
     new_throughput = get_throughput(profiling_result)
 
-    # new_throughput minus required gain should be less than prev_throughput, then it is saturated
-    return new_throughput * (1 - min_throughput_gain_ratio) < prev_throughput
+    # saturated when new_throughput does not reach the required gain over prev_throughput
+    return new_throughput < prev_throughput * (1 + min_throughput_gain_ratio)
 
 
 def get_batch_size(results: list[ProfilingResultEvent]) -> int:

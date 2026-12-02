@@ -3,7 +3,7 @@
 """Latency budget tune strategy."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -39,25 +39,21 @@ class LatencyBudgetProfilingResult(BackendProfilingResult):
     """Profiling result for latency-budget selection."""
 
     selected_batch_size: int
-    throughput: float
-    latency: float
+    boundary_latencies: BoundaryLatencies | None = field(repr=False)
 
     @property
     def metric(self) -> float:
-        """Return the min-shape throughput used in existing reports and speedup logs."""
-        return self.throughput
-
-    @property
-    def selection_score(self) -> float:
-        """Rank budget-compliant batches by both shapes without changing reported values."""
+        """Return the aggregate throughput used for selection, reports, and speedup."""
         if self.boundary_latencies is None:
-            return self.metric
-        return self.boundary_latencies.throughput_score(self.selected_batch_size)
+            raise ValueError("Latency budget profiling requires boundary measurements")
+        return self.boundary_latencies.throughput(self.selected_batch_size)
 
     def to_json_dict(self, metric_label: str) -> dict[str, int | float]:
-        """Returns strategy result fields for latency-budget profiling."""
+        """Return aggregate throughput and latency for the selected batch size."""
         result = super().to_json_dict(metric_label)
-        result["latency"] = self.latency
+        if self.boundary_latencies is None:
+            raise ValueError("Latency budget profiling requires boundary measurements")
+        result["latency"] = self.boundary_latencies.latency
         return result
 
 
@@ -87,8 +83,8 @@ class LatencyBudgetStrategy(ProfilingTuneStrategy):
 
     Each backend is profiled across the configured batch-size sweep. Both shape
     latencies must be at most ``latency_budget_ms`` before a batch is scored.
-    Eligible batches are ranked by geometric-mean throughput; min-shape throughput
-    and latency remain the reported values.
+    Eligible batches are ranked by aggregate throughput, which is also used in
+    reports and speedup. Reported latency is the geometric mean of both boundaries.
 
     TorchEager is profiled as a performance-validation baseline when validation is enabled.
     If no user-provided backend satisfies the latency budget, the strategy raises.
@@ -170,7 +166,7 @@ class LatencyBudgetStrategy(ProfilingTuneStrategy):
         return candidate
 
     def _is_better(self, result: BackendProfilingResult, other: BackendProfilingResult) -> bool:
-        return result.selection_score > other.selection_score
+        return result.metric > other.metric
 
     def _speedup(self, result: BackendProfilingResult, baseline_result: BackendProfilingResult) -> float:
         return result.metric / baseline_result.metric
@@ -230,11 +226,9 @@ def _find_best_latency_budget_candidate(
         # Calculate ranking scores only after both independent checks pass.
         candidate = LatencyBudgetProfilingResult(
             selected_batch_size=batch_size,
-            throughput=batch_size * 1000 / latencies.min_shape,
-            latency=latencies.min_shape,
             boundary_latencies=latencies,
         )
-        if best is None or candidate.selection_score > best.selection_score:
+        if best is None or candidate.metric > best.metric:
             best = candidate
 
     return best

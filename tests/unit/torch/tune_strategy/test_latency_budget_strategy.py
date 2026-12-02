@@ -15,6 +15,7 @@ from aitune.torch.task.profiling import (
     ProfilingResults,
     ProfilingStatus,
 )
+from aitune.torch.task.profiling.metrics import BoundaryLatencies
 from aitune.torch.task.profiling.profiling_stop_strategy import AllSamplesProfilingStopStrategy
 from aitune.torch.tune_strategy.latency_budget_strategy import (
     LatencyBudgetProfilingResult,
@@ -93,8 +94,7 @@ def test_measure_selects_highest_throughput_under_latency_budget(monkeypatch, mo
     result = strategy._measure(mock_backend, "test", MagicMock(), samples, _profiling_config())
 
     assert result.selected_batch_size == 2
-    assert result.throughput == pytest.approx(2 / 0.015)
-    assert result.latency == pytest.approx(15.0)
+    assert result.metric == pytest.approx(2 / 0.015)
     assert result.to_json_dict("throughput") == {
         "throughput": pytest.approx(2 / 0.015),
         "selected_batch_size": 2,
@@ -196,10 +196,9 @@ def test_latency_budget_strategy_selects_max_throughput_backend(monkeypatch, tor
 
     def mock_measure(backend, name, graph_spec, samples, profiling_cfg):
         del samples
+        latency = 10.0 if backend.sleep_time == lower_throughput.sleep_time else 5.0
         return LatencyBudgetProfilingResult(
-            selected_batch_size=1,
-            throughput=100.0 if backend.sleep_time == lower_throughput.sleep_time else 200.0,
-            latency=10.0,
+            selected_batch_size=1, boundary_latencies=BoundaryLatencies(latency, latency)
         )
 
     strategy._measure = mock_measure
@@ -216,8 +215,8 @@ def test_latency_budget_strategy_selects_max_throughput_backend(monkeypatch, tor
     assert isinstance(selected, SleepBackend)
     assert selected.sleep_time == higher_throughput.sleep_time
     assert ("throughput", higher_throughput.describe(), 200.0) in reported_metrics
-    assert ("latency", higher_throughput.describe(), 10.0) in reported_metrics
-    assert any("200.00 samples/s, mean latency: 10.000 ms" in message for message in messages)
+    assert ("latency", higher_throughput.describe(), 5.0) in reported_metrics
+    assert any("200.00 samples/s, mean latency: 5.000 ms" in message for message in messages)
 
 
 def test_latency_budget_strategy_raises_when_no_user_backend_satisfies_budget(monkeypatch, torch_device, tmp_path):
@@ -240,7 +239,7 @@ def test_latency_budget_strategy_raises_when_no_user_backend_satisfies_budget(mo
     def mock_measure(backend, name, graph_spec, samples, profiling_cfg):
         del samples
         if isinstance(backend, TorchEagerBackend):
-            return LatencyBudgetProfilingResult(selected_batch_size=1, throughput=100.0, latency=10.0)
+            return LatencyBudgetProfilingResult(selected_batch_size=1, boundary_latencies=BoundaryLatencies(10, 10))
         raise RuntimeError("budget exceeded")
 
     strategy._measure = mock_measure

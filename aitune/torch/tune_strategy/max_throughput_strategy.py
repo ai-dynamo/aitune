@@ -9,7 +9,7 @@
    TorchEager when no user backend beats the baseline.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 
 from aitune.torch.backend import Backend
@@ -33,25 +33,21 @@ class MaxThroughputProfilingResult(BackendProfilingResult):
     """Profiling result for max-throughput selection."""
 
     selected_batch_size: int
-    throughput: float
-    latency: float
+    boundary_latencies: BoundaryLatencies | None = field(repr=False)
 
     @property
     def metric(self) -> float:
-        """Return the min-shape throughput used in existing reports and speedup logs."""
-        return self.throughput
-
-    @property
-    def selection_score(self) -> float:
-        """Rank using both shapes while reporting min-shape throughput."""
+        """Return the aggregate throughput used for selection, reports, and speedup."""
         if self.boundary_latencies is None:
-            return self.metric
-        return self.boundary_latencies.throughput_score(self.selected_batch_size)
+            raise ValueError("Maximum throughput profiling requires boundary measurements")
+        return self.boundary_latencies.throughput(self.selected_batch_size)
 
     def to_json_dict(self, metric_label: str) -> dict[str, int | float]:
-        """Return throughput and mean latency for the selected batch size."""
+        """Return aggregate throughput and latency for the selected batch size."""
         result = super().to_json_dict(metric_label)
-        result["latency"] = self.latency
+        if self.boundary_latencies is None:
+            raise ValueError("Maximum throughput profiling requires boundary measurements")
+        result["latency"] = self.boundary_latencies.latency
         return result
 
 
@@ -86,7 +82,7 @@ class MaxThroughputStrategy(ProfilingTuneStrategy):
         samples: SampleStore,
         profiling_cfg: ProfilingConfig,
     ) -> MaxThroughputProfilingResult:
-        """Choose a batch by combined boundary score, retaining min-shape report values."""
+        """Choose a batch using aggregate throughput across the boundary shapes."""
         profiling_status = profile_backend(
             backend,
             name,
@@ -121,20 +117,18 @@ class MaxThroughputStrategy(ProfilingTuneStrategy):
         batch_scores = {
             batch_size: BoundaryLatencies.worst_across_ranks([
                 rank[batch_size] for rank in gathered_latencies
-            ]).throughput_score(batch_size)
+            ]).throughput(batch_size)
             for batch_size in batch_sizes
         }
         batch_size = min(batch_sizes, key=lambda size: (-batch_scores[size], size))
         latencies = latencies_by_batch[batch_size]
         return MaxThroughputProfilingResult(
-            throughput=batch_size * 1000 / latencies.min_shape,
-            latency=latencies.min_shape,
             selected_batch_size=batch_size,
             boundary_latencies=latencies,
         )
 
     def _is_better(self, result: BackendProfilingResult, other: BackendProfilingResult) -> bool:
-        return result.selection_score > other.selection_score
+        return result.metric > other.metric
 
     def _speedup(self, result: BackendProfilingResult, baseline_result: BackendProfilingResult) -> float:
         return result.metric / baseline_result.metric
