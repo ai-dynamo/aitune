@@ -54,8 +54,8 @@ class TorchExporter:
     so this does not roll back changes to module state. An explicit strict setting disables the retry.
 
     Args:
-        use_auto: Let Torch Export infer relationships for non-batch dynamic dimensions. If False,
-            use named bounded dimensions; inferred dimensions with matching bounds share a dimension.
+        use_dynamic: Use DYNAMIC hints to infer constraints while requiring varying axes to stay dynamic.
+            If False, use named bounded dimensions; inferred dimensions with matching bounds share a dimension.
         strict: Select strict or non-strict export. ``None`` tries strict export first and then falls back.
         fallback_to_dynamic_hints: Retry rejected explicit constraints with bounded ``Dim.DYNAMIC`` hints.
     """
@@ -63,12 +63,12 @@ class TorchExporter:
     def __init__(
         self,
         *,
-        use_auto: bool = True,
+        use_dynamic: bool = True,
         strict: bool | None = None,
         fallback_to_dynamic_hints: bool = False,
     ):
         """Initialize the dynamic-shape and tracing modes."""
-        self.use_auto = use_auto
+        self.use_dynamic = use_dynamic
         self.strict = strict
         self.fallback_to_dynamic_hints = fallback_to_dynamic_hints
 
@@ -81,7 +81,7 @@ class TorchExporter:
         device: torch.device | str | None = None,
     ) -> TorchExportResult:
         """Prepare a tensor-only example call and export the module."""
-        dynamic_shapes = build_dynamic_shapes(graph_spec, use_auto=self.use_auto)
+        dynamic_shapes = build_dynamic_shapes(graph_spec, use_dynamic=self.use_dynamic)
         # A registered DTensorSpec keeps the traced shapes, so a dynamic-shape program would fail to run.
         if dynamic_shapes is None and is_distributed_module(module):
             _register_dtensor_spec_as_constant()
