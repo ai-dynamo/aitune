@@ -228,7 +228,8 @@ Geometric-mean batch ranking belongs to the tuning strategy. The shared max-batc
 to choose its batch using min-shape throughput.
 Selection, reported metrics, and speedups use the same aggregate measurements.
 Saturation uses only minimum-shape measurements, after both shapes are collected;
-either shape exceeding the latency budget stops a latency-budget scan.
+either shape exceeding the latency budget on any rank stops a latency-budget scan on all ranks.
+Saturation decisions continue to use rank zero's measurements.
 The existing flat `ProfilingResults.entries` remains available. Grouped measurements are in `ProfilingResults.batches`;
 each `BatchProfilingResults` contains its `batch_size` and `sample_events`, one event list per input sample. A batch is
 retained only after every supplied sample has been measured. Warmup and stability windows are applied independently

@@ -1,12 +1,20 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import logging
+import os
+import socket
+import sys
+from datetime import timedelta
 from functools import partial
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
 
 from aitune.torch.backend import Backend
 from aitune.torch.backend.torch_eager import TorchEagerBackend
@@ -553,3 +561,78 @@ def test_boundary_strategies_log_geometric_mean_speedup(
             assert f"10.000 → {expected_latency:.3f} ms" in summary
         else:
             assert f"100.00 → {expected_metric:.2f} samples/s" in summary
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin" or not dist.is_available() or not dist.is_gloo_available(),
+    reason="Requires multiprocess Gloo support on Linux",
+)
+@pytest.mark.parametrize("violating_rank", [0, 1])
+def test_latency_budget_stops_all_ranks_after_any_rank_exceeds_budget(tmp_path, violating_rank):
+    mp.spawn(
+        _latency_budget_stop_worker,
+        args=(str(tmp_path), violating_rank),
+        nprocs=2,
+        join=True,
+    )
+
+    for rank in range(2):
+        result = json.loads((tmp_path / f"rank-{rank}.json").read_text())
+        assert result["selected_batch_size"] == 1
+        assert result["measured_shapes"] == [[1, 4], [1, 8], [2, 4], [2, 8]]
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin" or not dist.is_available() or not dist.is_gloo_available(),
+    reason="Requires multiprocess Gloo support on Linux",
+)
+def test_latency_budget_keeps_rank_zero_saturation_policy(tmp_path):
+    mp.spawn(
+        _latency_budget_stop_worker,
+        args=(str(tmp_path), None),
+        nprocs=2,
+        join=True,
+    )
+
+    for rank in range(2):
+        result = json.loads((tmp_path / f"rank-{rank}.json").read_text())
+        assert result["selected_batch_size"] == 4
+        assert result["measured_shapes"] == [[1, 4], [1, 8], [2, 4], [2, 8], [4, 4], [4, 8]]
+
+
+def _latency_budget_stop_worker(rank, result_dir, violating_rank):
+    interfaces = {name for _, name in socket.if_nameindex()}
+    os.environ["GLOO_SOCKET_IFNAME"] = "lo" if "lo" in interfaces else "lo0"
+    result_path = Path(result_dir)
+    dist.init_process_group(
+        "gloo",
+        init_method=f"file://{result_path / 'rendezvous'}",
+        rank=rank,
+        world_size=2,
+        timeout=timedelta(seconds=30),
+    )
+    try:
+        rank_path = result_path / f"samples-{rank}"
+        rank_path.mkdir()
+        if violating_rank is None:
+            # Only rank one saturates at batch two; rank zero continues the sweep.
+            batch_two = (20, 20) if rank == 1 else (8, 8)
+            latencies = {1: (8, 8), 2: batch_two, 4: (20, 20)}
+            stop = ThroughputSaturatedProfilingStopStrategy(throughput_backoff_limit=0)
+            budget = 25
+        else:
+            batch_two = (8, 16) if rank == violating_rank else (8, 8)
+            latencies = {1: (8, 8), 2: batch_two, 4: (32, 32)}
+            stop = AllSamplesProfilingStopStrategy()
+            budget = 15
+        backend, graph, samples, config, timings = setup_profile(rank_path, latencies, stop=stop)
+        strategy = LatencyBudgetStrategy(latency_budget_ms=budget, backends=[backend], profiling_config=config)
+        result = strategy._measure(backend, "model", graph, samples, strategy._get_profiling_config(True, 4))
+        (result_path / f"rank-{rank}.json").write_text(
+            json.dumps({
+                "selected_batch_size": result.selected_batch_size,
+                "measured_shapes": timings.order,
+            })
+        )
+    finally:
+        dist.destroy_process_group()

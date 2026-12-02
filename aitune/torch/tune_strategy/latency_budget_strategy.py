@@ -67,10 +67,19 @@ class _LatencyBudgetProfilingStopStrategy(ProfilingStopStrategy):
 
     def should_stop_samples(self, samples: Sequence[list[ProfilingResultEvent]]) -> bool:
         """Require every sample to meet the budget; saturation uses the primary one."""
-        for events in samples:
-            measured = self.measurement_stop_strategy.get_events(events)
-            if measured and get_latency(measured) > self.latency_budget_ms:
-                return True
+        budget_exceeded = False
+        # Coordinate measurement errors before gathering budget decisions so a
+        # failing rank cannot leave its peers waiting in a different collective.
+        with coordinator.raise_if_any_rank_fails("Checking profiling latency budget"):
+            for events in samples:
+                measured = self.measurement_stop_strategy.get_events(events)
+                if measured and get_latency(measured) > self.latency_budget_ms:
+                    budget_exceeded = True
+                    break
+        # Every rank must stop on a budget violation. The profiler still uses
+        # rank zero's decision for the configured saturation strategy below.
+        if any(coordinator.collect(budget_exceeded)):
+            return True
         return self.base_strategy.should_stop(samples[0])
 
     def should_stop(self, results: list[ProfilingResultEvent]) -> bool:
