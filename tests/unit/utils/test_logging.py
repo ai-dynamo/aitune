@@ -3,6 +3,7 @@
 """Tests for logging utilities."""
 
 import logging
+import os
 import sys
 import warnings
 from contextlib import nullcontext
@@ -117,3 +118,20 @@ def test_control_output_preserves_late_stream_handlers(tmp_path, monkeypatch, ca
     finally:
         if handler is not None:
             logger.removeHandler(handler)
+
+
+def test_control_output_restores_descriptors_when_handler_cleanup_fails(tmp_path, monkeypatch):
+    """A failing handler cleanup does not leave fds 1 and 2 redirected to the capture file."""
+
+    def fail_rebind(stream_fallbacks):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(aitune_logging, "CONSOLE_OUTPUT_ENABLE", False)
+    monkeypatch.setattr(aitune_logging, "_rebind_late_handlers", fail_rebind)
+    descriptors_before = [os.fstat(fd) for fd in (1, 2)]
+
+    with pytest.raises(OSError, match="disk full"), control_output(tmp_path / "capture.log"):
+        pass
+
+    descriptors_after = [os.fstat(fd) for fd in (1, 2)]
+    assert [(s.st_dev, s.st_ino) for s in descriptors_after] == [(s.st_dev, s.st_ino) for s in descriptors_before]
