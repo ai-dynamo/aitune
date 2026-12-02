@@ -42,7 +42,8 @@ class PerformanceValidationMixin(TuneStrategy):
     """TuneStrategy mixin that validates each backend against a TorchEager throughput baseline.
 
     Unless performance validation is disabled, profiles TorchEager during _pre_tune with the strategy profiling
-    config narrowed to the resolved batch size (from graph_spec.get_max_batch_size()) to establish a baseline.
+    config narrowed to the resolved batch size (from graph_spec.get_max_batch_size() when a batch axis is
+    recognized, or the recorded logical batch size otherwise) to establish a baseline.
     For every candidate backend, profiles with the same task-local profiling config and appends a
     PerformanceValidationMixinResult. In enabled mode, backends with speedup below the configured threshold
     are rejected. Diagnostic mode records the same results without affecting backend selection.
@@ -73,6 +74,7 @@ class PerformanceValidationMixin(TuneStrategy):
         self._baseline_throughput: float | None = None
         self._baseline_backend: Backend | None = None
         self._resolved_batch_size: int | None = None
+        self._use_batching: bool = True
 
     def enable_performance_validation(
         self, mode: PerformanceValidationMode | str | bool = PerformanceValidationMode.ENABLED
@@ -109,6 +111,7 @@ class PerformanceValidationMixin(TuneStrategy):
         self._baseline_throughput = None
         self._baseline_backend = None
         self._resolved_batch_size = None
+        self._use_batching = True
 
         if self._performance_validation_mode is PerformanceValidationMode.DISABLED:
             log("⚠️ Performance validation against eager baseline is disabled.", sink=self._sink)
@@ -122,9 +125,14 @@ class PerformanceValidationMixin(TuneStrategy):
 
         log("🔄 Profiling eager baseline...please wait", sink=self._sink)
 
-        self._resolved_batch_size = graph_spec.get_max_batch_size(normalized=True)
+        self._use_batching = graph_spec.has_batch_axis()
+        self._resolved_batch_size = (
+            graph_spec.get_max_batch_size(normalized=True)
+            if self._use_batching
+            else (graph_spec.input_spec.recorded_batch_size or 1)
+        )
 
-        profiling_cfg = self._profiling_config_for_batch_size(self._resolved_batch_size, batching=True)
+        profiling_cfg = self._profiling_config_for_batch_size(self._resolved_batch_size, batching=self._use_batching)
 
         baseline_cache_dir = cache_dir / "perf_validation_baseline"
         shutil.rmtree(baseline_cache_dir, ignore_errors=True)
@@ -198,7 +206,7 @@ class PerformanceValidationMixin(TuneStrategy):
             return built
 
         description = backend.describe()
-        profiling_cfg = self._profiling_config_for_batch_size(self._resolved_batch_size, batching=True)
+        profiling_cfg = self._profiling_config_for_batch_size(self._resolved_batch_size, batching=self._use_batching)
 
         local_error: Exception | None = None
         batch_size = None

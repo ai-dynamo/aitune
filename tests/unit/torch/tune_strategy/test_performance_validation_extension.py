@@ -813,3 +813,56 @@ def test_performance_validation_mode_exported_from_public_torch_api():
     from aitune.torch import PerformanceValidationMode as PublicPerformanceValidationMode
 
     assert PublicPerformanceValidationMode is PerformanceValidationMode
+
+
+def test_single_batch_size_uses_recorded_logical_batch_size_without_batch_axis(torch_device):
+    """Single-batch-size tuning reports the recorded logical batch size when no batch axis is inferred."""
+    messages: list[str] = []
+    strategy = _strategy(messages)
+    strategy.enable_performance_validation(PerformanceValidationMode.DIAGNOSTIC)
+
+    model = TinyModel().to(torch_device).eval()
+    data = torch.randn(4, device=torch_device)
+    module = Module(model, "fixed-batch-perf-validation", strategy=strategy)
+    try:
+        tune(
+            module,
+            data,
+            batch_sizes=[32],
+            dry_run=False,
+            device=torch_device,
+            disable_external_logging=False,
+            ignore_failing_modules=False,
+        )
+    finally:
+        MODULE_REGISTRY.clear()
+
+    assert strategy._resolved_batch_size == 32
+    assert strategy._use_batching is False
+    assert any("Eager baseline: batch size=32," in message for message in messages)
+    assert any("TorchEagerBackend" in message and "batch size=32," in message for message in messages)
+
+
+def test_fixed_batch_without_recorded_batch_size_falls_back_to_one(
+    mock_module, mock_graph_spec, mock_data, mock_eager_backend, torch_device, tmp_path
+):
+    """When neither a batch axis nor a recorded batch size exists, validation falls back to batch size 1."""
+    mock_graph_spec.has_batch_axis.return_value = False
+    mock_graph_spec.input_spec.recorded_batch_size = None
+    ext = _ConcreteExtension()
+    ext.enable_find_max_batch_size(False)
+
+    with (
+        patch(
+            "aitune.torch.tune_strategy.mixin.performance_validation_mixin.get_default_backend_for_module",
+            return_value=mock_eager_backend,
+        ),
+        patch(_PATCH_FIND_MAX_THROUGHPUT, return_value=(1, 100.0, MagicMock())) as mock_profile,
+    ):
+        ext._pre_tune(mock_module, "mod", mock_graph_spec, mock_data, torch_device, tmp_path)
+
+    assert ext._resolved_batch_size == 1
+    assert ext._use_batching is False
+    baseline_config = mock_profile.call_args.args[4]
+    assert baseline_config.batch_sizes == [1]
+    assert baseline_config.batching is False

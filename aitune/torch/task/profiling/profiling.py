@@ -111,7 +111,7 @@ def profile_backend(
                 args, kwargs = graph_spec.make_batch(base_args, base_kwargs, batch_size)
                 yield batch_size, args, kwargs
         else:
-            yield 1, base_args, base_kwargs
+            yield graph_spec.input_spec.recorded_batch_size or 1, base_args, base_kwargs
 
     return _profile(
         backend.infer,

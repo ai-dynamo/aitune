@@ -480,3 +480,23 @@ def test_to_json_dict_is_json_serializable():
     result = metadata.to_json_dict()
     serialized = json.dumps(result)  # should not raise
     assert isinstance(serialized, str)
+
+
+def test_recorded_batch_size_preserved_and_serialized():
+    unknown = SampleMetadata.from_inputs({"x": torch.randn(32, 8)})
+    assert unknown.recorded_batch_size is None
+
+    first = SampleMetadata.from_inputs({"x": torch.randn(32, 8)}, batch_size=32)
+    second = SampleMetadata.from_inputs({"x": torch.randn(16, 12)}, batch_size=16)
+    assert first.recorded_batch_size == 32
+    assert first == second
+    assert hash(first) == hash(second)
+
+    first.update_shapes_seen(second)
+    assert first.recorded_batch_size == 32
+
+    serialized = first.to_dict()
+    assert SampleMetadata.from_dict(serialized).recorded_batch_size == 32
+
+    legacy = {k: v for k, v in serialized.items() if k != "recorded_batch_size"}
+    assert SampleMetadata.from_dict(legacy).recorded_batch_size is None
