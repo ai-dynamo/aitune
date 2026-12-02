@@ -89,7 +89,7 @@ def main() -> None:
             backend = TensorRTBackend(
                 TensorRTBackendConfig(
                     profiles=profiles,
-                    opset_version=17,
+                    opset_version=18,
                     enable_tf32=False,
                     quantization_config=ONNXAutoCastConfig(precision="fp16"),
                 )

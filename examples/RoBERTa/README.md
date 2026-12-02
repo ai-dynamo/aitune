@@ -7,12 +7,11 @@ title: "RoBERTa"
 # RoBERTa
 
 Benchmark the MIT-licensed [FacebookAI/roberta-base](https://huggingface.co/FacebookAI/roberta-base)
-masked language model at revision `e2da8e2f`. All six backends use FP16 weights and return FP16 logits.
+masked language model at revision `e2da8e2f`. All four benchmarked backends use FP16 weights
+and return FP16 logits.
 
 | Backend | Execution path |
 |---|---|
-| `torch-eager` | PyTorch eager |
-| `torchinductor` | PyTorch with TorchInductor and dynamic shapes |
 | `ait-ort-cuda` | PyTorch → ONNX → ONNX Runtime CUDA |
 | `trt-default` | PyTorch → ONNX → TensorRT with one dynamic profile |
 | `trt-linear-4` | PyTorch → ONNX → TensorRT with four linear buckets |
@@ -32,10 +31,19 @@ bash start.sh "baseline"
 The benchmark repeats one [FiQA](../ModernBERT/README.md) passage per batch at batch size 32.
 For each length from 32 through 256, it uses the shortest RoBERTa-tokenized passage that is
 long enough, truncating it when necessary and preserving the end-of-sequence token.
-It checks endpoint outputs against FP16 eager and measures ten CUDA-synchronized calls
-after four warmup calls at each length. Pass `--repeats N` after the run label to change the count.
+It uses FP16 PyTorch eager only to check outputs at the shortest and longest sequence lengths.
+It measures ten CUDA-synchronized calls after four warmup calls at each length.
+Pass `--repeats N` after the run label to change the count.
 
-The launcher saves `results.json`, linear and log throughput plots, a linear speedup plot
+The launcher saves `results.json`, linear and log sequences-per-second plots, a linear speedup plot
 (`bucket-speedup.png`, relative to `trt-default`), and the four AITune
 checkpoints under `checkpoints/<UTC timestamp>/`. The summary reports the median latency
 over the full sweep and the total sequences divided by the total measured time.
+
+To plot tokens per second from saved results without rerunning the benchmark, run:
+
+```sh
+python plot_benchmark.py "checkpoints/<UTC timestamp>/results.json" --tokens-per-second
+```
+
+This saves `bucket-token-throughput.png` next to `results.json`.

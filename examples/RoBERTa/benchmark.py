@@ -23,7 +23,7 @@ from aitune.torch.module import onnx_checkpoint_placeholder
 from aitune.torch.module_registry import MODULE_REGISTRY
 
 BASELINE = "ait-ort-cuda"
-BACKENDS = ("torch-eager", "torchinductor", *ONNX_BACKENDS)
+BACKENDS = ONNX_BACKENDS
 WARMUP_CALLS = 4
 Batch = dict[str, torch.Tensor]
 
@@ -112,9 +112,7 @@ def _replay(
     backend = None
     run: Callable[..., torch.Tensor] = eager
     try:
-        if name == "torchinductor":
-            run = torch.compile(eager, backend="inductor", dynamic=True, fullgraph=True)
-        elif name in ONNX_BACKENDS:
+        if name in ONNX_BACKENDS:
             loaded = load(onnx_checkpoint_placeholder(), f"{name}.ait", storage=storage)
             if not isinstance(loaded, Module):
                 raise RuntimeError(f"{name}.ait did not load a tuned module")

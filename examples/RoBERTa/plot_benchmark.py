@@ -19,9 +19,13 @@ def main() -> None:
     plot_mode = parser.add_mutually_exclusive_group()
     plot_mode.add_argument("--log-y", action="store_true", help="Use a logarithmic throughput axis.")
     plot_mode.add_argument("--baseline", help="Plot speedup over this backend name on a linear axis.")
+    parser.add_argument(
+        "--tokens-per-second", action="store_true", help="Plot tokens per second instead of sequences per second."
+    )
     parser.add_argument("--note", help="Text to display below the plot title.")
     args = parser.parse_args()
 
+    rate_key = "tokens_per_second" if args.tokens_per_second else "samples_per_second"
     series: dict[tuple[str, int], dict[int, float]] = defaultdict(dict)
     try:
         report = json.loads(args.results.read_text(encoding="utf-8"))
@@ -31,7 +35,7 @@ def main() -> None:
             if (length := case["sequence_length"]) is None:
                 continue
             rates = series[case["backend"], case["batch_size"]]
-            rate = case["samples_per_second"]
+            rate = case[rate_key]
             label = f"{case['backend']}, batch {case['batch_size']}, length {length}"
             if length in rates or length not in lengths or not isfinite(rate) or rate <= 0:
                 raise ValueError(f"Invalid or duplicate fixed-length measurement: {label}")
@@ -106,12 +110,13 @@ def main() -> None:
 
 
 def _plot_labels(title: str, args: argparse.Namespace) -> tuple[str, str, str]:
-    ylabel = "Throughput (seq/s)"
+    ylabel = "Throughput (tok/s)" if args.tokens_per_second else "Throughput (seq/s)"
     if args.baseline:
         title = title.replace("throughput", "speedup")
         ylabel = f"Speedup vs {args.baseline} (x)"
     suffix = "-log" if args.log_y else ""
-    filename = "bucket-speedup.png" if args.baseline else f"bucket-throughput{suffix}.png"
+    throughput = "bucket-token-throughput" if args.tokens_per_second else "bucket-throughput"
+    filename = "bucket-speedup.png" if args.baseline else f"{throughput}{suffix}.png"
     return title, ylabel, filename
 
 
