@@ -260,21 +260,21 @@
       "severity": "error"
     },
     {
-      "column": 48,
+      "column": 17,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `active_optimization_profile`",
       "severity": "error"
     },
     {
-      "column": 20,
+      "column": 21,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `set_optimization_profile_async`",
       "severity": "error"
     },
     {
-      "column": 72,
+      "column": 73,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `cuda_stream`",
@@ -607,13 +607,6 @@
       "path": "aitune/torch/checkpoint/local_torch_storage.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `list[RelocateBackendArtifactsTask | ShaSumsLoadTask | TorchLoadTask | UnzipLoadTask | None]` is not assignable to parameter `load_tasks` with type `list[LoadTask]` in function `aitune.torch.checkpoint.storage.Storage.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 53,
-      "path": "aitune/torch/checkpoint/storage_tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `sha_type` with type `Literal['256', '512']` in function `get_sha_sums_path`",
       "severity": "error"
     },
     {
@@ -2941,13 +2934,6 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_forward_signature.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `FunctionType` has no attribute `__signature__`",
-      "severity": "error"
-    },
-    {
       "column": 42,
       "path": "tests/unit/torch/module/test_graph_bindings.py",
       "name": "missing-attribute",
@@ -3053,27 +3039,6 @@
       "severity": "error"
     },
     {
-      "column": 61,
-      "path": "tests/unit/torch/module/test_recording_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `other_data`",
-      "severity": "error"
-    },
-    {
-      "column": 61,
-      "path": "tests/unit/torch/module/test_recording_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `tensor_data`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/unit/torch/module/test_recording_module.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str | tuple[str, str], tuple[BatchDim, DynamicDim]]` is not assignable to parameter `dynamic_shapes` with type `dict[ForwardInputPath, tuple[DynamicDim | int, ...]] | None` in function `aitune.torch.module.recording_module.RecordingModule.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 12,
       "path": "tests/unit/torch/module/test_sample_store.py",
       "name": "not-callable",
@@ -3085,83 +3050,6 @@
       "path": "tests/unit/torch/module/test_sample_store.py",
       "name": "not-callable",
       "concise_description": "Expected a callable, got `None`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "tests/unit/torch/module/test_tuned_module.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `OrderedDict[SampleMetadata, TorchInductorJitBackend]` is not assignable to parameter `backends` with type `OrderedDict[SampleMetadata, Backend[Unknown]]` in function `aitune.torch.module.tuned_module.TunedModule.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 66,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, tuple[BatchDim, int]]` is not assignable to parameter `dynamic_shapes` with type `dict[ForwardInputPath, tuple[DynamicDim | int, ...]] | None` in function `aitune.torch.module.wrapper_module.Module.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `DynamicTuneStrategy` has no attribute `tune`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `DynamicTuneStrategy` has no attribute `tune`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `DynamicTuneStrategy` has no attribute `tune`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `DynamicTuneStrategy` has no attribute `tune`",
-      "severity": "error"
-    },
-    {
-      "column": 61,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, tuple[BatchDim, int]]` is not assignable to parameter `dynamic_shapes` with type `dict[ForwardInputPath, tuple[DynamicDim | int, ...]] | None` in function `aitune.torch.module.wrapper_module.Module.__init__`",
       "severity": "error"
     },
     {
