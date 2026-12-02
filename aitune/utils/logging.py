@@ -372,11 +372,16 @@ def _rebind_late_handlers(stream_fallbacks):
     """Move handlers created during capture off the temporary streams before they close.
 
     Args:
-        stream_fallbacks: Mapping of temporary stream to the enclosing stream that replaces it
+        stream_fallbacks: Pairs of (temporary stream, enclosing stream that replaces it)
     """
     for handler in _all_logging_handlers():
-        if isinstance(handler, logging.StreamHandler) and handler.stream in stream_fallbacks:
-            handler.setStream(stream_fallbacks[handler.stream])
+        if not isinstance(handler, logging.StreamHandler):
+            continue
+        # Compare by identity: application streams are not always hashable
+        for temporary_stream, fallback_stream in stream_fallbacks:
+            if handler.stream is temporary_stream:
+                handler.setStream(fallback_stream)
+                break
 
 
 def _restore_logging_handlers(saved_handler_streams):
@@ -432,7 +437,7 @@ def control_output(log_file: str | Path | None = None):
     save_fds = None
     tqdm_ctx = None
     saved_handler_streams = []
-    stream_fallbacks = {}
+    stream_fallbacks = []
 
     # Open target file
     with open(target_file, mode) as f:
@@ -448,7 +453,7 @@ def control_output(log_file: str | Path | None = None):
                 # Redirect logging handlers - critical for Python logging output
                 saved_handler_streams = _redirect_logging_handlers(f, original_stdout, original_stderr)
                 # stdout and stderr share one target here, so stderr is the logging fallback
-                stream_fallbacks = {f: original_stderr}
+                stream_fallbacks = [(f, original_stderr)]
 
                 # Redirect Python-level stdout/stderr to file only
                 with contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
@@ -469,7 +474,7 @@ def control_output(log_file: str | Path | None = None):
                     # For print() statements, use Tee to write to both console and file
                     tee_stdout = _TeeFile(original_stdout, f)
                     tee_stderr = _TeeFile(original_stderr, f)
-                    stream_fallbacks = {tee_stdout: original_stdout, tee_stderr: original_stderr}
+                    stream_fallbacks = [(tee_stdout, original_stdout), (tee_stderr, original_stderr)]
                     with contextlib.redirect_stdout(tee_stdout), contextlib.redirect_stderr(tee_stderr):  # type: ignore[arg-type]
                         yield
                 finally:
