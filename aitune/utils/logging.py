@@ -486,7 +486,9 @@ def control_output(log_file: str | Path | None = None):
             if tqdm_ctx:
                 tqdm_ctx.__exit__(None, None, None)
 
-            # Restore all redirections
-            _restore_logging_handlers(saved_handler_streams)
-            _rebind_late_handlers(stream_fallbacks)
-            _restore_low_level_output(save_fds)
+            # Restore all redirections; descriptors must be restored even if a handler flush fails
+            try:
+                _restore_logging_handlers(saved_handler_streams)
+                _rebind_late_handlers(stream_fallbacks)
+            finally:
+                _restore_low_level_output(save_fds)
