@@ -218,11 +218,11 @@ class TorchTensorRTAotBackend(Backend[TorchTensorRTAotBackendConfig]):
         self._config.compile_config.device = torch_tensorrt.Device(get_cuda_device(self.device))
 
         with self._track_build_step(TorchTensorRTAotBuildStep.TORCH_EXPORT):
-            # ``use_auto=False`` first tries the finite explicit ranges required by TensorRT optimization
+            # ``use_dynamic=False`` first tries the finite explicit ranges required by TensorRT optimization
             # profiles. If Torch Export cannot prove the entire range valid, bounded ``Dim.DYNAMIC`` hints retain
             # those limits while allowing it to infer guards. ``strict=False`` retains non-strict compatibility.
             export_result = TorchExporter(
-                use_auto=False,
+                use_dynamic=False,
                 strict=False,
                 fallback_to_dynamic_hints=True,
             ).export(

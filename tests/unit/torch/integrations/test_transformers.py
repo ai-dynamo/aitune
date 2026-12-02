@@ -140,7 +140,7 @@ def test_lazy_static_cache_initialization_survives_the_tensor_export_boundary():
     (
         pytest.param(TorchExporter(), id="inductor"),
         pytest.param(
-            TorchExporter(use_auto=False, strict=False, fallback_to_dynamic_hints=True),
+            TorchExporter(use_dynamic=False, strict=False, fallback_to_dynamic_hints=True),
             id="torch-tensorrt",
         ),
     ),

@@ -108,8 +108,9 @@ When input samples have different spatial sizes, use `batch_sizes=[1]` to preven
 data loader from stacking tensors of mismatched shapes.
 
 </Note>
-The backend uses `torch.export.Dim.AUTO` for spatial / sequence axes, letting PyTorch infer
-valid ranges and divisibility constraints from the model automatically.
+The backend uses `torch.export.Dim.DYNAMIC` for inferred varying batch, spatial, and sequence axes.
+PyTorch infers valid ranges and divisibility constraints, but export fails if an axis must become static.
+These hints do not guarantee support for every size between the recorded minimum and maximum.
 
 When recorded samples do not cover the full production range, provide explicit bounded dimensions on `ait.Module`.
 See [User-provided dynamic shapes](../aot_tuning.md#user-provided-dynamic-shapes) and the runnable
