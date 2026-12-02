@@ -57,7 +57,10 @@ def _export_paths() -> list:
     """Return new models for each export path, because tests convert the models in place."""
     return [
         pytest.param(RMSNorm([16], elementwise_affine=True, eps=1e-6), False, id="trace"),
-        pytest.param(RMSNorm([16], elementwise_affine=True, eps=1e-6), True, id="dynamo"),
+        # Torch 2.8 gets no Dynamo translation, so the case would test only Torch's own decomposition.
+        pytest.param(
+            RMSNorm([16], elementwise_affine=True, eps=1e-6), True, id="dynamo", marks=requires_fused_rms_norm
+        ),
         pytest.param(FusedRMSNorm(), True, id="dynamo-fused", marks=requires_fused_rms_norm),
     ]
 
@@ -104,17 +107,7 @@ def test_export_keeps_bfloat16_output(tmp_path, model, use_dynamo):
     assert output.type.tensor_type.elem_type == onnx.TensorProto.BFLOAT16
 
 
-@pytest.mark.parametrize(
-    ("model", "use_dynamo"),
-    [
-        pytest.param(RMSNorm([16], elementwise_affine=True, eps=1e-6), False, id="trace"),
-        # Torch 2.8 gets no Dynamo translation, and ONNX Runtime does not fuse Torch's own decomposition.
-        pytest.param(
-            RMSNorm([16], elementwise_affine=True, eps=1e-6), True, id="dynamo", marks=requires_fused_rms_norm
-        ),
-        pytest.param(FusedRMSNorm(), True, id="dynamo-fused", marks=requires_fused_rms_norm),
-    ],
-)
+@pytest.mark.parametrize(("model", "use_dynamo"), _export_paths())
 def test_onnx_runtime_fuses_exported_rms_norm(tmp_path, model, use_dynamo):
     """Use FP32, because ONNX Runtime on CPU runs FP16 multiplication through casts and does not fuse it."""
     model = model.eval()
