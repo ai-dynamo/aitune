@@ -98,7 +98,7 @@ def _explicit_signature_forward():
     def wrapper(*args, **kwargs):
         return _forward(*args, **kwargs)
 
-    wrapper.__signature__ = inspect.signature(_forward)
+    wrapper.__dict__["__signature__"] = inspect.signature(_forward)
     return wrapper
 
 

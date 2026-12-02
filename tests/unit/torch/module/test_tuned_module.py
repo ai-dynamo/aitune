@@ -148,7 +148,7 @@ def test_serialization(tmp_path):
     backend2._orig_module = Mock(spec=torch.nn.Module)
     backend1._samples = SampleStore.from_samples([((1,), {})], tmp_path, "graph1")
     backend2._samples = SampleStore.from_samples([((torch.randn(2),), {})], tmp_path, "graph2")
-    backends = OrderedDict({graph1: backend1, graph2: backend2})
+    backends: OrderedDict[SampleMetadata, Backend] = OrderedDict({graph1: backend1, graph2: backend2})
 
     module = TunedModule(
         backends=backends,
@@ -183,9 +183,9 @@ def test_deserialize_aot_preserves_distributed_module_placement(mocker):
         forward_signature=signature,
     )
     module = torch.nn.Linear(2, 2)
-    # The module starts on CPU; treating it as distributed makes that placement application-managed, so AOT
+    # The module starts on CPU; distributed placement makes that placement application-managed, so AOT
     # deserialization must preserve it instead of applying the ordinary-module meta offload.
-    mocker.patch("aitune.torch.utils.module.is_distributed_module", return_value=True)
+    mocker.patch("aitune.torch.utils.module.has_distributed_placement", return_value=True)
 
     TunedModule.from_dict(module, tuned_module.to_dict())
 
