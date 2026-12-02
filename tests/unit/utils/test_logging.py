@@ -132,7 +132,9 @@ def test_control_output_restores_descriptors_when_handler_cleanup_fails(tmp_path
 
     capture_log = tmp_path / "capture.log"
     with pytest.raises(OSError, match="disk full"), control_output(capture_log):
-        assert os.fstat(1).st_ino == os.fstat(2).st_ino == capture_log.stat().st_ino
+        captured_inodes = [os.fstat(fd).st_ino for fd in (1, 2)]
+
+    assert captured_inodes == [capture_log.stat().st_ino] * 2
 
     descriptors_after = [os.fstat(fd) for fd in (1, 2)]
     assert [(s.st_dev, s.st_ino) for s in descriptors_after] == [(s.st_dev, s.st_ino) for s in descriptors_before]
