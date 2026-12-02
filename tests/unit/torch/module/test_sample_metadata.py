@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for sample metadata."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -143,6 +143,10 @@ def test_tensor_free_template_replaces_tensors_and_copies_metadata():
 
 
 def test_make_batch():
+    @dataclass
+    class MutableInput:
+        tensor: torch.Tensor
+
     # the following tensors should not be modified
     constant_tensor = torch.ones(2, 2)
     constant_tensor_scalar = torch.tensor(3.14)
@@ -157,6 +161,7 @@ def test_make_batch():
             {"t": torch.randn(7, 8, 6)},  # tensor dict, multiplier 3
         ),  # this is on purpose a tuple
         "t": torch.randn(2),
+        "mutable": MutableInput(torch.randn(2, 5)),
         "z": "abc",
     }
 
@@ -169,6 +174,7 @@ def test_make_batch():
             {"t": torch.randn(7, 8, 9)},  # tensor dict, multiplier 3
         ],  # this is on purpose a list
         "t": torch.randn(3),
+        "mutable": MutableInput(torch.randn(3, 5)),
         "z": "abc",
     }
 
@@ -189,13 +195,66 @@ def test_make_batch():
         assert values[3][0].shape == (4, 5, 20)
         assert values[4]["t"].shape == (7, 8, 30)
         assert result["t"].shape == (10,)
+        assert result["mutable"].tensor.shape == (10, 5)
         assert result["z"] == "abc"
 
-        # note that input sample should not  be modified
+        # note that input sample should not be modified
         assert inputs_bs2["values"][0].shape == (1, 2, 2)
         assert inputs_bs3["values"][0].shape == (1, 2, 3)
         assert inputs_bs2["t"].shape == (2,)
         assert inputs_bs3["t"].shape == (3,)
+        assert inputs_bs2["mutable"].tensor.shape == (2, 5)
+        assert inputs_bs3["mutable"].tensor.shape == (3, 5)
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested"])
+def test_make_batch_rebuilds_frozen_dataclass_fields_together(nested):
+    @dataclass(frozen=True)
+    class Modality:
+        latent: torch.Tensor
+        timesteps: torch.Tensor
+        enabled: bool = True
+        batch_size: int = field(init=False)
+
+        def __post_init__(self):
+            assert self.latent.shape[0] == self.timesteps.shape[0]
+            object.__setattr__(self, "batch_size", self.latent.shape[0])
+
+    @dataclass(frozen=True)
+    class VideoRequest:
+        modalities: tuple[Modality, ...]
+        label: str = "short clip"
+
+    def make_inputs(modality):
+        if nested:
+            return {"video": (VideoRequest((modality,)),)}
+        return {"video": modality}
+
+    latent = torch.arange(18).reshape(2, 3, 3)
+    timesteps = torch.arange(6).reshape(2, 3)
+    modality = Modality(latent, timesteps, enabled=False)
+    inputs = make_inputs(modality)
+    metadata = SampleMetadata.from_inputs(inputs, batch_size=2)
+    smaller_inputs = make_inputs(Modality(latent[:1], timesteps[:1], enabled=False))
+    metadata.update_shapes_seen(SampleMetadata.from_inputs(smaller_inputs, batch_size=1))
+
+    result = metadata.make_batch(inputs, batch_size=4)["video"]
+
+    if nested:
+        assert isinstance(result, tuple)
+        (request,) = result
+        assert isinstance(request, VideoRequest)
+        assert request.label == "short clip"
+        (result,) = request.modalities
+    assert isinstance(result, Modality)
+    assert result is not modality
+    assert result.enabled is False
+    assert result.batch_size == 4
+    torch.testing.assert_close(result.latent, latent[:1].repeat(4, 1, 1))
+    torch.testing.assert_close(result.timesteps, timesteps[:1].repeat(4, 1))
+    assert modality.batch_size == 2
+    assert modality.latent is latent
+    assert modality.timesteps is timesteps
 
 
 @pytest.mark.parametrize(
