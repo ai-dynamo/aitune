@@ -130,8 +130,9 @@ def test_control_output_restores_descriptors_when_handler_cleanup_fails(tmp_path
     monkeypatch.setattr(aitune_logging, "_rebind_late_handlers", fail_rebind)
     descriptors_before = [os.fstat(fd) for fd in (1, 2)]
 
-    with pytest.raises(OSError, match="disk full"), control_output(tmp_path / "capture.log"):
-        pass
+    capture_log = tmp_path / "capture.log"
+    with pytest.raises(OSError, match="disk full"), control_output(capture_log):
+        assert os.fstat(1).st_ino == os.fstat(2).st_ino == capture_log.stat().st_ino
 
     descriptors_after = [os.fstat(fd) for fd in (1, 2)]
     assert [(s.st_dev, s.st_ino) for s in descriptors_after] == [(s.st_dev, s.st_ino) for s in descriptors_before]
