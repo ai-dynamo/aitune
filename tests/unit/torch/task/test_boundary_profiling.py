@@ -277,7 +277,9 @@ def test_min_latency_logs_geometric_mean_speedup(tmp_path, caplog, latencies, ex
     assert label in message
     expected_latency = 10 / expected_speedup
     assert f"latency: {expected_latency:.3f} ms" in message
-    assert strategy.backend_results[0]["latency"] == pytest.approx(expected_latency)
+    backend_results = strategy.backend_results
+    assert backend_results is not None
+    assert backend_results[0]["latency"] == pytest.approx(expected_latency)
     assert strategy.perf_validation_results[0].metric == pytest.approx(expected_latency)
     assert strategy.perf_validation_results[0].speedup == pytest.approx(expected_speedup)
     assert strategy.perf_validation_results[0].passed is passed

@@ -20,11 +20,13 @@ class MinLatencyProfilingResult(BackendProfilingResult):
     """Profiling result for min-latency selection."""
 
     selected_batch_size: int = 1
-    boundary_latencies: BoundaryLatencies = field(repr=False)
+    boundary_latencies: BoundaryLatencies | None = field(repr=False)
 
     @property
     def metric(self) -> float:
         """Return the aggregate latency used for selection, reports, and speedup."""
+        if self.boundary_latencies is None:
+            raise ValueError("Minimum latency profiling requires boundary measurements")
         return self.boundary_latencies.latency
 
 
