@@ -3,6 +3,7 @@
 """Contains SampleMetadata which represents metadata of a function inputs (args and kwargs) or outputs."""
 
 import copy
+import math
 import pickle
 from collections.abc import Mapping
 from functools import cached_property
@@ -156,6 +157,7 @@ class SampleMetadata:
         other_data: tuple[tuple[Locator, Any], ...],
         strict: bool = False,
         llm_phase: Literal["prefill", "decode"] | None = None,
+        recorded_batch_size: int | None = None,
     ) -> None:
         """Create SampleMetadata from provided tensor data and other data.
 
@@ -165,6 +167,7 @@ class SampleMetadata:
         self._other_data = other_data
         self._strict = strict
         self._llm_phase = llm_phase
+        self._recorded_batch_size = recorded_batch_size
 
     def __str__(self) -> str:
         """Convert sample metadata to string."""
@@ -216,6 +219,11 @@ class SampleMetadata:
     def other_data(self) -> tuple[tuple[Locator, Any], ...]:
         """Get list of other data."""
         return self._other_data
+
+    @property
+    def recorded_batch_size(self) -> int | None:
+        """Return the logical batch size recorded for the first sample, if known."""
+        return getattr(self, "_recorded_batch_size", None)
 
     @property
     def strict(self) -> bool:
@@ -325,6 +333,7 @@ class SampleMetadata:
         If strict is True, then other data is also included.
         """
         effective_batch_size = cast(int | float, batch_size or global_context.get(BATCH_SIZE_KEY, float("nan")))
+        recorded_batch_size = None if math.isnan(effective_batch_size) else int(effective_batch_size)
         tensor_data, other_data, cache_position = [], [], None
         for locator, value in Locator.find_leaves(inputs):
             if torch.is_tensor(value):
@@ -339,7 +348,13 @@ class SampleMetadata:
         else:
             llm_phase = "prefill" if cast(Any, cache_position)[0].item() == 0 else "decode"
 
-        return SampleMetadata(tuple(tensor_data), tuple(other_data), strict, llm_phase)
+        return SampleMetadata(
+            tuple(tensor_data),
+            tuple(other_data),
+            strict,
+            llm_phase,
+            recorded_batch_size=recorded_batch_size,
+        )
 
     @staticmethod
     def from_outputs(output: Any, strict: bool = False, batch_size: int | None = None) -> "SampleMetadata":
@@ -348,13 +363,20 @@ class SampleMetadata:
         If strict is True, then other data is also included.
         """
         effective_batch_size = cast(int | float, batch_size or global_context.get(BATCH_SIZE_KEY, float("nan")))
+        recorded_batch_size = None if math.isnan(effective_batch_size) else int(effective_batch_size)
         tensor_data, other_data = [], []
         for locator, value in Locator.find_leaves(output, is_output=True):
             if torch.is_tensor(value):
                 tensor_data.append((locator, TensorSpec.from_tensor(value, effective_batch_size)))
             elif strict:
                 other_data.append((locator, value))
-        return SampleMetadata(tuple(tensor_data), tuple(other_data), strict, llm_phase=None)
+        return SampleMetadata(
+            tuple(tensor_data),
+            tuple(other_data),
+            strict,
+            llm_phase=None,
+            recorded_batch_size=recorded_batch_size,
+        )
 
     @staticmethod
     def from_dict(data: dict) -> "SampleMetadata":
@@ -371,6 +393,7 @@ class SampleMetadata:
             pickle.loads(data["other_data"]),
             data["strict"],
             data["llm_phase"],
+            recorded_batch_size=data.get("recorded_batch_size"),
         )
 
     def to_dict(self) -> dict:
@@ -384,6 +407,7 @@ class SampleMetadata:
             "other_data": pickle.dumps(self._other_data),
             "strict": self._strict,
             "llm_phase": self._llm_phase,
+            "recorded_batch_size": self.recorded_batch_size,
         }
 
     def to_json_dict(self) -> dict:

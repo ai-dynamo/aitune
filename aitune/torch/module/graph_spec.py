@@ -183,6 +183,10 @@ class GraphSpec:
                 multiplier = multiplier if normalized else 1
                 yield tensor_spec.min_shape[axis] // multiplier, tensor_spec.max_shape[axis] // multiplier
 
+    def has_batch_axis(self) -> bool:
+        """Return whether any recorded input tensor has a recognized batch axis."""
+        return any(tensor_spec.has_batch_axis() for tensor_spec in self.input_spec.tensor_specs)
+
     def get_max_batch_size(self, normalized: bool = False) -> int:
         """Get max batch size from input spec.
 
