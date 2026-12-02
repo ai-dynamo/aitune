@@ -97,6 +97,7 @@ def test_control_output_preserves_late_stream_handlers(tmp_path, monkeypatch, ca
     """A handler attached to the captured stdout keeps working after the capture closes."""
     monkeypatch.setattr(aitune_logging, "CONSOLE_OUTPUT_ENABLE", console_output_enabled)
     logger = logging.getLogger("tests.unit.utils.late_stream_handler")
+    monkeypatch.setattr(logger, "propagate", False)
     handler = None
     try:
         with control_output(tmp_path / "first.log"):
@@ -108,8 +109,10 @@ def test_control_output_preserves_late_stream_handlers(tmp_path, monkeypatch, ca
             logger.warning("late handler warning")
 
         captured = capsys.readouterr()
-        output = second_log.read_text(encoding="utf-8") + captured.out + captured.err
-        assert "late handler warning" in output
+        log_text = second_log.read_text(encoding="utf-8")
+        # File-only capture redirects the rebound handler into the log; tee keeps it on stdout
+        assert "late handler warning" in (captured.out if console_output_enabled else log_text)
+        output = log_text + captured.out + captured.err
         assert "--- Logging error ---" not in output
     finally:
         if handler is not None:
