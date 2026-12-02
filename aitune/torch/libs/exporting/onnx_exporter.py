@@ -8,41 +8,23 @@ from pathlib import Path
 from typing import cast
 
 import onnx
-import onnx_ir as ir
 import torch
 import torch.nn as nn
 from onnx_ir.passes.common import TopologicalSortPass
 
 from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes, log_dynamic_shapes
+from aitune.torch.libs.exporting.patches.onnx import (
+    merge_dynamo_translations,
+    register_legacy_symbolics,
+    rewrite_onnx_model,
+)
 from aitune.torch.libs.exporting.preparation import TensorExportPreparation, prepare_tensor_export
-from aitune.torch.libs.exporting.rms_norm import rms_norm_symbolic, rms_norm_translations
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
 from aitune.torch.utils.tensor import format_tensor_name
 
 logger = logging.getLogger(__name__)
-
-
-def _lower_bf16_einsum_permutations(model: ir.Model) -> None:
-    """Use a lossless Transpose for unary axis permutations unsupported by Einsum-12."""
-    for graph in model.graphs():
-        for node in graph:
-            if node.domain or node.op_type != "Einsum" or len(node.inputs) != 1:
-                continue
-            operand = node.inputs[0]
-            if operand is None or operand.dtype != ir.DataType.BFLOAT16:
-                continue
-            # Transpose admits BF16 from opset 13; Einsum itself admits it from 28.
-            if not 13 <= model.opset_imports[""] < 28:
-                continue
-            equation = node.attributes["equation"].as_string().replace(" ", "")
-            axes, arrow, output = equation.partition("->")
-            if not arrow or not axes.isalpha() or len(set(axes)) != len(axes) or sorted(axes) != sorted(output):
-                continue
-            node.op_type = "Transpose"
-            del node.attributes["equation"]
-            node.attributes["perm"] = ir.AttrInt64s("perm", [axes.index(axis) for axis in output])
 
 
 class ONNXExporter:
@@ -55,6 +37,7 @@ class ONNXExporter:
 
     Both export modes use the same prepared adapter. Dynamo receives Torch dynamic-shape constraints;
     the legacy tracer receives ONNX dynamic-axis annotations. The selected mode is used without fallback.
+    Both modes apply every registered ONNX export patch.
     Export returns the artifact path after ONNX structural validation, which does not establish numerical
     equivalence with the original module. An incomplete artifact is removed on failure when possible.
 
@@ -138,12 +121,12 @@ class ONNXExporter:
             input_names=self._input_names(graph_spec),
             output_names=list(graph_spec.output_names()),
             dynamic_shapes=dynamic_shapes,
-            custom_translation_table=rms_norm_translations(),
+            custom_translation_table=merge_dynamo_translations(),
             verbose=verbose,
         )
         if onnx_program is None:
             raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
-        _lower_bf16_einsum_permutations(onnx_program.model)
+        rewrite_onnx_model(onnx_program.model)
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.
         TopologicalSortPass()(onnx_program.model)
         onnx_program.save(self.output_path, external_data=True)
@@ -157,7 +140,7 @@ class ONNXExporter:
         """Export the prepared adapter with the legacy ONNX tracer."""
         # Torch's annotation separates list and dict forms; our mapping can contain both.
         dynamic_axes = cast(dict[str, list[int]] | dict[str, dict[int, str]], self._create_dynamic_axes(graph_spec))
-        with rms_norm_symbolic():
+        with register_legacy_symbolics():
             torch.onnx.export(
                 preparation.adapter,
                 args=preparation.flat_inputs,

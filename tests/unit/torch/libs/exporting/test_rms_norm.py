@@ -9,7 +9,7 @@ import torch
 from onnx.reference import ReferenceEvaluator
 
 from aitune.torch.libs.exporting import ONNXExporter
-from aitune.torch.libs.exporting.rms_norm import has_fused_rms_norm, rms_norm_symbolic
+from aitune.torch.libs.exporting.patches.onnx.rms_norm import has_fused_rms_norm
 from aitune.torch.utils.tensor import format_tensor_name
 from tests.utilities.helpers import make_graph_spec, requires_cuda
 
@@ -151,15 +151,3 @@ def test_export_multiplies_a_weight_of_another_type_before_the_cast(tmp_path, mo
     (actual,) = ReferenceEvaluator(onnx.load(output_path)).run(None, {format_tensor_name("x", "input"): x.numpy()})
 
     torch.testing.assert_close(torch.from_numpy(actual), model(x))
-
-
-def test_rms_norm_symbolic_is_removed_after_block(tmp_path):
-    model = RMSNorm([16], elementwise_affine=True, eps=1e-6).eval()
-    x = torch.randn(2, 16)
-
-    with rms_norm_symbolic():
-        torch.onnx.export(model, (x,), (tmp_path / "inside.onnx").as_posix(), dynamo=False)
-
-    # Torch keeps an empty function group after unregistering, so the lookup can fail with ValueError.
-    with pytest.raises((torch.onnx.errors.UnsupportedOperatorError, ValueError)):
-        torch.onnx.export(model, (x,), (tmp_path / "outside.onnx").as_posix(), dynamo=False)
