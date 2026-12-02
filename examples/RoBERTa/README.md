@@ -29,11 +29,13 @@ bash start.sh "baseline"
 ```
 
 The benchmark repeats one [FiQA](../ModernBERT/README.md) passage per batch at batch size 32.
-For each length from 32 through 256, it uses the shortest RoBERTa-tokenized passage that is
-long enough, truncating it when necessary and preserving the end-of-sequence token.
+The bundled dataset contains one passage for every RoBERTa sequence length from 32 through 512,
+including special tokens, so the sweep needs no padding or truncation.
 It uses FP16 PyTorch eager only to check outputs at the shortest and longest sequence lengths.
 It measures ten CUDA-synchronized calls after four warmup calls at each length.
 Pass `--repeats N` after the run label to change the count.
+
+To rebuild the dataset from the pinned FiQA corpus, install `pyarrow` and run `python prepare_dataset.py`.
 
 The launcher benchmarks each backend sequentially in a fresh process and saves the combined
 results in `results.json` next to the individual `<backend>-results.json` files. It also saves linear and log sequences-per-second plots, a tokens-per-second

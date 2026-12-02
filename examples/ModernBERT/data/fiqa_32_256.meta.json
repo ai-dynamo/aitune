@@ -5,16 +5,15 @@
     "config": "corpus",
     "split": "corpus",
     "num_documents": 57638,
-    "num_documents_scanned": 3080,
-    "download": "dataset_server_rows",
-    "selection_assumption": "FiQA corpus rows are in strictly ascending numeric document ID order."
+    "num_documents_scanned": 57638,
+    "download": "pinned_parquet"
   },
   "tokenizer": {
     "repo": "answerdotai/ModernBERT-base",
     "revision": "8949b909ec900327062f0ebf497f51aef5e6f0c8"
   },
-  "num_passages": 225,
+  "num_passages": 481,
   "min_tokens": 32,
-  "max_tokens": 256,
-  "sha256": "0bf8e278075b824d8c8be4c308ff672a3b1c3444da6254ee1b5fc05265acf7ee"
+  "max_tokens": 512,
+  "sha256": "614d5f8884765fed14737661dd32dc6b54d3c0e6a3accc07a8405bff789ea732"
 }

@@ -1,0 +1,19 @@
+{
+  "source": {
+    "repo": "BeIR/fiqa",
+    "revision": "979c07a7cb5ccc6ca009792241fa1250b98055dd",
+    "config": "corpus",
+    "split": "corpus",
+    "num_documents": 57638,
+    "num_documents_scanned": 57638,
+    "download": "pinned_parquet"
+  },
+  "tokenizer": {
+    "repo": "FacebookAI/roberta-base",
+    "revision": "e2da8e2f"
+  },
+  "num_passages": 481,
+  "min_tokens": 32,
+  "max_tokens": 512,
+  "sha256": "b5837e151be06ca42095a5acc129f13bf2d45d38133ea1e6f1ce72fc9e32c82a"
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-set -euo pipefail
+set -euox pipefail
 
 example_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_dir="$(cd -- "$example_dir/../.." && pwd)"
@@ -18,7 +18,11 @@ fi
 mkdir -p "$run_dir"
 printf '%s\n' "$note" > "$run_dir/note.txt"
 
-"$venv/bin/python" "$example_dir/tune.py" --output "$run_dir" > "$run_dir/tune.log" 2>&1
+"$venv/bin/python" "$example_dir/tune.py" --backend ait-ort-cuda --output "$run_dir" > "$run_dir/tune.log" 2>&1
+"$venv/bin/python" "$example_dir/tune.py" --backend trt-default --output "$run_dir" >> "$run_dir/tune.log" 2>&1
+"$venv/bin/python" "$example_dir/tune.py" --backend trt-linear-4 --output "$run_dir" >> "$run_dir/tune.log" 2>&1
+"$venv/bin/python" "$example_dir/tune.py" --backend trt-log-4 --output "$run_dir" >> "$run_dir/tune.log" 2>&1
+
 benchmark() {
     local checkpoint="$1" backend report
     shift

@@ -13,7 +13,7 @@ from generator import MODEL_ID, REVISION, TOKEN_LENGTHS, FiQABatches
 from torch import nn
 from transformers import RobertaForMaskedLM
 
-from aitune.torch import LocalTorchStorage, Module, OneBackendStrategy, save, tune
+from aitune.torch import LocalTorchStorage, Module, OneBackendStrategy, PerformanceValidationMode, save, tune
 from aitune.torch.backend import (
     Backend,
     DynamicTensorRTProfiles,
@@ -35,7 +35,7 @@ from aitune.torch.module_registry import MODULE_REGISTRY
 BATCH_SIZE = 32
 ONNX_BACKENDS = {
     "ait-ort-cuda": None,
-    "trt-default": TensorRTProfileMode.SINGLE,
+    "trt-default": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=1),
     "trt-linear-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=4),
     "trt-log-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=4),
 }
@@ -59,13 +59,14 @@ class RoBERTa(nn.Module):
 @torch.no_grad()
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", type=str, required=True, help="Backend to tune for.")
     parser.add_argument("--output", type=Path, required=True, help="Directory for the .ait checkpoints.")
     args = parser.parse_args()
     if not torch.cuda.is_available():
         parser.error("a CUDA GPU is required")
-    for name in ONNX_BACKENDS:
-        if (args.output / f"{name}.ait").exists():
-            parser.error(f"refusing to overwrite {name}.ait; choose a new --output directory")
+    name = args.backend
+    if name in ONNX_BACKENDS and (args.output / f"{name}.ait").exists():
+        parser.error(f"refusing to overwrite {name}.ait; choose a new --output directory")
 
     configure_precision()
     generator = FiQABatches()
@@ -78,7 +79,8 @@ def main() -> None:
     global_config.cache_dir = args.output / "aitune-cache"
     eager = RoBERTa().eval().to("cuda")
     storage = LocalTorchStorage(base_folder=args.output, remove_checkpoint_after_tune=True)
-    for name, profiles in ONNX_BACKENDS.items():
+    if name in ONNX_BACKENDS:
+        profiles = ONNX_BACKENDS[name]
         if profiles is None:
             backend = ONNXRuntimeBackend(
                 ONNXRuntimeBackendConfig(
@@ -95,7 +97,7 @@ def main() -> None:
             )
         strategy = OneBackendStrategy(backend)
         strategy.enable_find_max_batch_size(False)
-        strategy.enable_performance_validation(False)  # if True may select EagerBackend
+        strategy.enable_performance_validation(PerformanceValidationMode.DIAGNOSTIC)
         strategy.enable_correctness_check(True)
         model = Module(deepcopy(eager), name, strategy=strategy)
         try:
@@ -143,9 +145,10 @@ def check_profiles(name: str, backend: TensorRTBackend, config: TensorRTProfileM
             if low[0] != BATCH_SIZE or high[0] != BATCH_SIZE:
                 raise RuntimeError(f"{name} profile {index} does not match batch size {BATCH_SIZE}")
             covered[key].extend(range(low[1], high[1] + 1))
+    length_range = f"{TOKEN_LENGTHS[0]}-{TOKEN_LENGTHS[-1]}"
     if any(widths != list(TOKEN_LENGTHS) for widths in covered.values()):
-        raise RuntimeError(f"{name} profiles do not cover all sequence lengths 32–256 exactly once")
-    print(f"{name} covers batch {BATCH_SIZE} and sequence length 32–256")
+        raise RuntimeError(f"{name} profiles do not cover all sequence lengths {length_range} exactly once")
+    print(f"{name} covers batch {BATCH_SIZE} and sequence lengths {length_range}")
 
 
 if __name__ == "__main__":
