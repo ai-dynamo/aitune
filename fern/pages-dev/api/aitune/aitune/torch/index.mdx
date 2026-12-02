@@ -3954,7 +3954,7 @@ aitune.torch.inspect(
     min_depth: int = 0,
     max_depth: int = 5,
     call_tree: bool = False,
-    max_timing_depth: int | None = None
+    max_timing_depth: int | None = 1
 ) -> aitune.torch.inspecting.module_info.InspectedModulesInfo
 ```
 
@@ -4005,11 +4005,11 @@ a timing pass, which logs its number of replays before it starts. Calls inside p
 ``max_depth=8``. Details are in ``docs/guides/aot_inspect.md``.
 </ParamField>
 
-<ParamField path="max_timing_depth" type="int | None" default="None">
-Deepest call-path depth the timing pass times, with the root call at depth 1; None times
-every depth, and 0 skips the timing pass, so every node keeps ``total_time_ms`` None. Deeper nodes are
-still recorded but keep ``total_time_ms`` None. Limits the timing pass to at most ``max_timing_depth``
-replays per sample.
+<ParamField path="max_timing_depth" type="int | None" default="1">
+Deepest call-path depth the timing pass times, with the root call at depth 1. The default,
+1, times only the root calls, one replay per sample; None times every depth, and 0 skips the timing pass,
+so every node keeps ``total_time_ms`` None. Deeper nodes are still recorded but keep ``total_time_ms``
+None. Limits the timing pass to at most ``max_timing_depth`` replays per sample.
 </ParamField>
 
 **Returns:** [`InspectedModulesInfo`](./inspecting/module_info.mdx#aitune-torch-inspecting-module_info-InspectedModulesInfo)

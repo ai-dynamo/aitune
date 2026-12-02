@@ -1,0 +1,187 @@
+---
+layout: overview
+slug: aitune/aitune/torch/libs/exporting/rms_norm
+title: aitune.torch.libs.exporting.rms_norm
+---
+
+Export RMSNorm to ONNX as standard operators.
+
+Torch has no ONNX translation for RMSNorm below opset 23. ``torch.onnx.export`` has two export paths, and this
+module adds a translation for each:
+
+- ``dynamo=False``: the legacy tracer rejects ``aten::rms_norm``. ``rms_norm_symbolic()`` registers a translation
+  for it for the duration of the export.
+- ``dynamo=True``: Dynamo export on CUDA keeps ``aten._fused_rms_norm``, which has no ONNX translation in
+  Torch 2.14. ``rms_norm_translations()`` returns a translation for it to pass as ``custom_translation_table``.
+
+Both translations normalize in float32, or in float64 for float64 inputs, and cast the result back to the
+input type before they multiply by the weight, as ONNX ``RMSNormalization`` does. ONNX Runtime fuses this
+operator pattern into one kernel. A weight of another type is multiplied in the computation type before the
+cast, as Torch does, because casting it to the input type could overflow it.
+
+## Module Contents
+
+### Functions
+
+| Name | Description |
+|------|-------------|
+| [`_epsilon`](#aitune-torch-libs-exporting-rms_norm-_epsilon) | Return Torch's default epsilon for the computation type if the call has none. |
+| [`_fused_rms_norm`](#aitune-torch-libs-exporting-rms_norm-_fused_rms_norm) | Build ``aten._fused_rms_norm`` and its inverse RMS output for the Dynamo exporter. |
+| [`_rms_norm_symbolic`](#aitune-torch-libs-exporting-rms_norm-_rms_norm_symbolic) | Build RMSNorm for the legacy ONNX tracer. |
+| [`has_fused_rms_norm`](#aitune-torch-libs-exporting-rms_norm-has_fused_rms_norm) | Return whether Torch has the ``aten._fused_rms_norm`` schema that the Dynamo translation handles. |
+| [`rms_norm_symbolic`](#aitune-torch-libs-exporting-rms_norm-rms_norm_symbolic) | Register the RMSNorm translation with the legacy ONNX tracer for the duration of the block. |
+| [`rms_norm_translations`](#aitune-torch-libs-exporting-rms_norm-rms_norm_translations) | Return Dynamo custom translations for the RMSNorm operators that this Torch version has. |
+
+### Data
+
+[`_RMS_NORM_SYMBOLIC_OPSET`](#aitune-torch-libs-exporting-rms_norm-_RMS_NORM_SYMBOLIC_OPSET)
+
+[`op`](#aitune-torch-libs-exporting-rms_norm-op)
+
+### API
+
+<Anchor id="aitune-torch-libs-exporting-rms_norm-_epsilon">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.rms_norm._epsilon(
+    eps: float | None,
+    is_double: bool
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return Torch's default epsilon for the computation type if the call has none.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-rms_norm-_fused_rms_norm">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.rms_norm._fused_rms_norm(
+    input: onnx_ir.Value,
+    normalized_shape: collections.abc.Sequence[int],
+    weight: onnx_ir.Value | None = None,
+    eps: float | None = None
+) -> tuple[onnx_ir.Value, onnx_ir.Value]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Build ``aten._fused_rms_norm`` and its inverse RMS output for the Dynamo exporter.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-rms_norm-_rms_norm_symbolic">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.rms_norm._rms_norm_symbolic(
+    g,
+    input: torch.Value,
+    normalized_shape: list[int],
+    weight: torch.Value,
+    eps: float | None
+) -> torch.Value
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Build RMSNorm for the legacy ONNX tracer.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-rms_norm-has_fused_rms_norm">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.rms_norm.has_fused_rms_norm() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return whether Torch has the ``aten._fused_rms_norm`` schema that the Dynamo translation handles.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-rms_norm-rms_norm_symbolic">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.rms_norm.rms_norm_symbolic() -> collections.abc.Generator[None, None, None]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Register the RMSNorm translation with the legacy ONNX tracer for the duration of the block.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-rms_norm-rms_norm_translations">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.rms_norm.rms_norm_translations() -> dict[collections.abc.Callable, collections.abc.Callable]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return Dynamo custom translations for the RMSNorm operators that this Torch version has.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-rms_norm-_RMS_NORM_SYMBOLIC_OPSET">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.rms_norm._RMS_NORM_SYMBOLIC_OPSET = 18
+```
+
+</CodeBlock>
+</Anchor>
+
+
+<Anchor id="aitune-torch-libs-exporting-rms_norm-op">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.rms_norm.op: Any = onnxscript.opset18
+```
+
+</CodeBlock>
+</Anchor>
+

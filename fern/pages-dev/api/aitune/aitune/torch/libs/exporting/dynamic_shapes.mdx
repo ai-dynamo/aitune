@@ -13,7 +13,7 @@ Build dynamic shape rules and safe example inputs for exporters.
 | Name | Description |
 |------|-------------|
 | [`axis_dims_for_shape_definition`](#aitune-torch-libs-exporting-dynamic_shapes-axis_dims_for_shape_definition) | Build export rules from a shape definition provided by the user. |
-| [`axis_dims_for_tensor`](#aitune-torch-libs-exporting-dynamic_shapes-axis_dims_for_tensor) | Build export rules for the dynamic axes of one recorded tensor. |
+| [`axis_dims_for_tensor`](#aitune-torch-libs-exporting-dynamic_shapes-axis_dims_for_tensor) | Build export rules that keep recorded varying axes dynamic. |
 | [`build_dynamic_shapes`](#aitune-torch-libs-exporting-dynamic_shapes-build_dynamic_shapes) | Build constraints for the flat tensor boundary passed to ``torch.export``. |
 | [`log_dynamic_shapes`](#aitune-torch-libs-exporting-dynamic_shapes-log_dynamic_shapes) | Write each dynamic shape rule to the debug log. |
 | [`make_batch_dim`](#aitune-torch-libs-exporting-dynamic_shapes-make_batch_dim) | Create one shared export dimension for all recorded batch axes. |
@@ -35,7 +35,7 @@ Build dynamic shape rules and safe example inputs for exporters.
 aitune.torch.libs.exporting.dynamic_shapes.axis_dims_for_shape_definition(
     definition: aitune.torch.dynamic_shapes.ShapeDefinition,
     dim_cache: dict[str, typing.Any],
-    use_auto: bool = True
+    use_dynamic: bool = True
 ) -> dict[int, typing.Any]
 ```
 
@@ -58,7 +58,7 @@ aitune.torch.libs.exporting.dynamic_shapes.axis_dims_for_tensor(
     tensor_spec,
     batch_dim: typing.Any,
     tensor_name: str,
-    use_auto: bool = True,
+    use_dynamic: bool = True,
     dim_cache: dict | None = None
 ) -> dict[int, typing.Any]
 ```
@@ -68,7 +68,10 @@ aitune.torch.libs.exporting.dynamic_shapes.axis_dims_for_tensor(
 
 <Indent>
 
-Build export rules for the dynamic axes of one recorded tensor.
+Build export rules that keep recorded varying axes dynamic.
+
+Dynamic hints let Torch Export infer valid ranges and divisibility guards, but reject
+specialization to a constant. AUTO would allow an observed varying axis to become static.
 
 
 </Indent>
@@ -80,7 +83,7 @@ Build export rules for the dynamic axes of one recorded tensor.
 ```python
 aitune.torch.libs.exporting.dynamic_shapes.build_dynamic_shapes(
     graph_spec: aitune.torch.module.graph_spec.GraphSpec,
-    use_auto: bool = True
+    use_dynamic: bool = True
 ) -> aitune.torch.libs.exporting.dynamic_shapes.TorchDynamicShapes | None
 ```
 
@@ -96,11 +99,11 @@ a static tensor. For recorded paths ``x`` and ``("state", "bias")`` with batch a
 the rule is ``{"flat_inputs": ({0: batch}, {0: batch})}``. The key names the adapter's
 variadic parameter, not an original module argument. Return None when all rules are empty.
 
-Explicit user definitions replace inferred rules for their tensor. Inferred batch axes share
-a logical batch dimension with recorded multipliers. Other inferred dynamic axes use AUTO,
-or named bounded dimensions when use_auto is False. Bounded inferred axes with equal min/max
+Explicit user definitions replace inferred rules for their tensor. Inferred varying axes use
+DYNAMIC hints, or named bounded dimensions when use_dynamic is False. Named batch axes share
+a logical batch dimension with recorded multipliers. Bounded inferred axes with equal min/max
 ranges reuse a dimension, which also constrains their sizes to match. Explicit names share
-dimensions for batch axes and, when use_auto is False, for non-batch axes.
+dimensions for batch axes and, when use_dynamic is False, for non-batch axes.
 
 
 </Indent>

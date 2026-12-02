@@ -221,7 +221,9 @@ calls ran inside it. With `call_tree=True`, `inspect` also records a call tree: 
 model-defined method, keyed by the chain of calls that led to it, with its calls and time.
 
 ```python
-modules_info = ait.inspect(model, input_data, inference_function=run_chunk, min_depth=1, max_depth=8, call_tree=True)
+modules_info = ait.inspect(
+    model, input_data, inference_function=run_chunk, min_depth=1, max_depth=8, call_tree=True, max_timing_depth=3
+)
 tree = modules_info.call_tree
 
 for node in tree.find("dit"):    # recorded calls whose label contains "dit"
@@ -289,8 +291,9 @@ Some nodes get no time (`total_time_ms` is `null`):
   weights), saving its `number_of_iterations` × depths inferences.
 
 `max_timing_depth` bounds the timing cost: fewer depths per sample means fewer replays. It counts call-path depths,
-with the root call at depth 1, not the attribute depths that `max_depth` counts. The deep leaf levels (linear
-layers, norms) are rarely worth timing, and their calls and weight accesses are still recorded.
+with the root call at depth 1, not the attribute depths that `max_depth` counts. The default, 1, times only the root
+calls, one replay per sample; pass a larger value to time deeper nodes, or `None` to time every depth. The deep leaf
+levels (linear layers, norms) are rarely worth timing, and their calls and weight accesses are still recorded.
 
 The times are close to a normal eager run, but not exact: every call inside a timed call still runs through its
 recording wrapper, about 0.7 µs each. Where the GPU waits for the CPU, that adds up for calls with many calls inside:
@@ -435,8 +438,8 @@ The following script inspects the eager and the tuned model on the same dataset,
 and prints each node's eager and tuned time on every sample, labeled with the sample's shape:
 
 ```python
-eager = inspect(model, dataset, call_tree=True).call_tree
-tuned = inspect(tuned_model, dataset, call_tree=True).call_tree
+eager = inspect(model, dataset, call_tree=True, max_timing_depth=None).call_tree
+tuned = inspect(tuned_model, dataset, call_tree=True, max_timing_depth=None).call_tree
 
 for path, tuned_node in tuned.nodes.items():
     node = eager.nodes.get(path)  # call_path joins the two trees

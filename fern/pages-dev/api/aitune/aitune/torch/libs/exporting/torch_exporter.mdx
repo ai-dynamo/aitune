@@ -66,7 +66,7 @@ any additional tensors required to restore input mutations.
 
 ```python
 class aitune.torch.libs.exporting.TorchExporter(
-    use_auto: bool = True,
+    use_dynamic: bool = True,
     strict: bool | None = None,
     fallback_to_dynamic_hints: bool = False
 )
@@ -91,9 +91,9 @@ so this does not roll back changes to module state. An explicit strict setting d
 
 **Parameters:**
 
-<ParamField path="use_auto" type="bool" default="True">
-Let Torch Export infer relationships for non-batch dynamic dimensions. If False,
-use named bounded dimensions; inferred dimensions with matching bounds share a dimension.
+<ParamField path="use_dynamic" type="bool" default="True">
+Use DYNAMIC hints to infer constraints while requiring varying axes to stay dynamic.
+If False, use named bounded dimensions; inferred dimensions with matching bounds share a dimension.
 </ParamField>
 
 <ParamField path="strict" type="bool | None" default="None">

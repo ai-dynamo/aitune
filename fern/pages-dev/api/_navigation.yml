@@ -748,6 +748,14 @@
                   slug: aitune/aitune/torch/libs/exporting/preparation
                   pageId: aitune/aitune/torch/libs/exporting/preparation.mdx
             - type: section
+              title: rms_norm
+              slug: aitune/aitune/torch/libs/exporting/rms_norm
+              children:
+                - type: page
+                  title: rms_norm
+                  slug: aitune/aitune/torch/libs/exporting/rms_norm
+                  pageId: aitune/aitune/torch/libs/exporting/rms_norm.mdx
+            - type: section
               title: tensor_export_adapter
               slug: aitune/aitune/torch/libs/exporting/tensor_export_adapter
               children:
