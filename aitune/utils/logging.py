@@ -352,23 +352,31 @@ def _redirect_logging_handlers(target_file, original_stdout, original_stderr):
         List of (handler, original_stream) tuples for restoration
     """
     saved_handler_streams = []
-    root_logger = logging.getLogger()
-
-    # Check all logger handlers
-    for logger_obj in logging.root.manager.loggerDict.values():
-        if isinstance(logger_obj, logging.Logger):
-            for handler in logger_obj.handlers:
-                result = _try_redirect_handler(handler, target_file, original_stdout, original_stderr)
-                if result:
-                    saved_handler_streams.append(result)
-
-    # Check root logger handlers
-    for handler in root_logger.handlers:
+    for handler in _all_logging_handlers():
         result = _try_redirect_handler(handler, target_file, original_stdout, original_stderr)
         if result:
             saved_handler_streams.append(result)
 
     return saved_handler_streams
+
+
+def _all_logging_handlers():
+    """Yield handlers of all loggers, including the root logger."""
+    for logger_obj in logging.root.manager.loggerDict.values():
+        if isinstance(logger_obj, logging.Logger):
+            yield from logger_obj.handlers
+    yield from logging.getLogger().handlers
+
+
+def _rebind_late_handlers(stream_fallbacks):
+    """Move handlers created during capture off the temporary streams before they close.
+
+    Args:
+        stream_fallbacks: Mapping of temporary stream to the enclosing stream that replaces it
+    """
+    for handler in _all_logging_handlers():
+        if isinstance(handler, logging.StreamHandler) and handler.stream in stream_fallbacks:
+            handler.setStream(stream_fallbacks[handler.stream])
 
 
 def _restore_logging_handlers(saved_handler_streams):
@@ -424,6 +432,7 @@ def control_output(log_file: str | Path | None = None):
     save_fds = None
     tqdm_ctx = None
     saved_handler_streams = []
+    stream_fallbacks = {}
 
     # Open target file
     with open(target_file, mode) as f:
@@ -438,6 +447,8 @@ def control_output(log_file: str | Path | None = None):
 
                 # Redirect logging handlers - critical for Python logging output
                 saved_handler_streams = _redirect_logging_handlers(f, original_stdout, original_stderr)
+                # stdout and stderr share one target here, so stderr is the logging fallback
+                stream_fallbacks = {f: original_stderr}
 
                 # Redirect Python-level stdout/stderr to file only
                 with contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
@@ -458,6 +469,7 @@ def control_output(log_file: str | Path | None = None):
                     # For print() statements, use Tee to write to both console and file
                     tee_stdout = _TeeFile(original_stdout, f)
                     tee_stderr = _TeeFile(original_stderr, f)
+                    stream_fallbacks = {tee_stdout: original_stdout, tee_stderr: original_stderr}
                     with contextlib.redirect_stdout(tee_stdout), contextlib.redirect_stderr(tee_stderr):  # type: ignore[arg-type]
                         yield
                 finally:
@@ -471,4 +483,5 @@ def control_output(log_file: str | Path | None = None):
 
             # Restore all redirections
             _restore_logging_handlers(saved_handler_streams)
+            _rebind_late_handlers(stream_fallbacks)
             _restore_low_level_output(save_fds)

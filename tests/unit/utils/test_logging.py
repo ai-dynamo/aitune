@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for logging utilities."""
 
+import logging
+import sys
 import warnings
 from contextlib import nullcontext
 
 import pytest
 
-from aitune.utils.logging import libraries_logging, log_to_file, write_exception_log
+import aitune.utils.logging as aitune_logging
+from aitune.utils.logging import control_output, libraries_logging, log_to_file, write_exception_log
 
 
 @pytest.mark.parametrize("raise_error", [False, True])
@@ -87,3 +90,27 @@ def test_write_exception_log_uses_cache_directory(tmp_path):
     assert error_log == cache_dir / "error.log"
     assert "Traceback (most recent call last)" in error_log.read_text()
     assert "RuntimeError: tuning failed" in error_log.read_text()
+
+
+@pytest.mark.parametrize("console_output_enabled", [False, True], ids=["file-only", "tee"])
+def test_control_output_preserves_late_stream_handlers(tmp_path, monkeypatch, capsys, console_output_enabled):
+    """A handler attached to the captured stdout keeps working after the capture closes."""
+    monkeypatch.setattr(aitune_logging, "CONSOLE_OUTPUT_ENABLE", console_output_enabled)
+    logger = logging.getLogger("tests.unit.utils.late_stream_handler")
+    handler = None
+    try:
+        with control_output(tmp_path / "first.log"):
+            handler = logging.StreamHandler(sys.stdout)
+            logger.addHandler(handler)
+
+        second_log = tmp_path / "second.log"
+        with control_output(second_log):
+            logger.warning("late handler warning")
+
+        captured = capsys.readouterr()
+        output = second_log.read_text(encoding="utf-8") + captured.out + captured.err
+        assert "late handler warning" in output
+        assert "--- Logging error ---" not in output
+    finally:
+        if handler is not None:
+            logger.removeHandler(handler)
