@@ -288,6 +288,9 @@ class aitune.dynamo.worker._HighLevelDynamoWorker(
 Adapt a callable and `DynamoWorkerConfig` to the worker API.
 
 
+<ParamField path="_cuda_device" type="int | None = None">
+</ParamField>
+
 <ParamField path="component" type="= config.component">
 </ParamField>
 
@@ -296,6 +299,26 @@ Adapt a callable and `DynamoWorkerConfig` to the worker API.
 
 <ParamField path="namespace" type="= config.namespace">
 </ParamField>
+<Anchor id="aitune-dynamo-worker-_HighLevelDynamoWorker-_invoke">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.dynamo.worker._HighLevelDynamoWorker._invoke(
+    args: typing.Any = (),
+    kwargs: typing.Any = {}
+) -> typing.Any
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Run the callable on the application's CUDA device within the executor thread.
+
+
+</Indent>
 <Anchor id="aitune-dynamo-worker-_HighLevelDynamoWorker-on_ready">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>

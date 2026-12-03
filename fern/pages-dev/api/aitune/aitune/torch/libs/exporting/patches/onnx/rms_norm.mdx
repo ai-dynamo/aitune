@@ -29,6 +29,7 @@ at opset 20.
 |------|-------------|
 | [`_epsilon`](#aitune-torch-libs-exporting-patches-onnx-rms_norm-_epsilon) | Return Torch's default epsilon for the computation type if the call has none. |
 | [`_fused_rms_norm`](#aitune-torch-libs-exporting-patches-onnx-rms_norm-_fused_rms_norm) | Build ``aten._fused_rms_norm`` and its inverse RMS output for the Dynamo exporter. |
+| [`_reduce_mean`](#aitune-torch-libs-exporting-patches-onnx-rms_norm-_reduce_mean) | Average over the axes, which ReduceMean takes as an input from opset 18 and as an attribute before. |
 | [`get_rms_norm_translations`](#aitune-torch-libs-exporting-patches-onnx-rms_norm-get_rms_norm_translations) | Return Dynamo custom translations for the RMSNorm operators that this Torch version has. |
 | [`has_fused_rms_norm`](#aitune-torch-libs-exporting-patches-onnx-rms_norm-has_fused_rms_norm) | Return whether Torch has the ``aten._fused_rms_norm`` schema that the Dynamo translation handles. |
 | [`rms_norm_symbolic`](#aitune-torch-libs-exporting-patches-onnx-rms_norm-rms_norm_symbolic) | Build ``aten::rms_norm`` for the legacy ONNX tracer. |
@@ -81,6 +82,28 @@ aitune.torch.libs.exporting.patches.onnx.rms_norm._fused_rms_norm(
 <Indent>
 
 Build ``aten._fused_rms_norm`` and its inverse RMS output for the Dynamo exporter.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-patches-onnx-rms_norm-_reduce_mean">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.patches.onnx.rms_norm._reduce_mean(
+    g,
+    x: torch.Value,
+    axes: list[int]
+) -> torch.Value
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Average over the axes, which ReduceMean takes as an input from opset 18 and as an attribute before.
 
 
 </Indent>
@@ -150,7 +173,7 @@ Build ``aten::rms_norm`` for the legacy ONNX tracer.
 <CodeBlock showLineNumbers={false} wordWrap={true}>
 
 ```python
-aitune.torch.libs.exporting.patches.onnx.rms_norm._RMS_NORM_SYMBOLIC_OPSET = 18
+aitune.torch.libs.exporting.patches.onnx.rms_norm._RMS_NORM_SYMBOLIC_OPSET = 15
 ```
 
 </CodeBlock>

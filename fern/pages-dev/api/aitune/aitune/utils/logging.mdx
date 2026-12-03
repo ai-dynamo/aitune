@@ -18,6 +18,8 @@ Logging configuration for the AITune package.
 
 | Name | Description |
 |------|-------------|
+| [`_all_logging_handlers`](#aitune-utils-logging-_all_logging_handlers) | Yield handlers of all loggers, including the root logger. |
+| [`_rebind_late_handlers`](#aitune-utils-logging-_rebind_late_handlers) | Move handlers created during capture off the temporary streams before they close. |
 | [`_redirect_logging_handlers`](#aitune-utils-logging-_redirect_logging_handlers) | Redirect all logging StreamHandlers to target file. |
 | [`_redirect_low_level_output`](#aitune-utils-logging-_redirect_low_level_output) | Redirect low-level file descriptors to target and return cleanup info. |
 | [`_restore_logging_handlers`](#aitune-utils-logging-_restore_logging_handlers) | Restore logging StreamHandlers to their original streams. |
@@ -156,6 +158,50 @@ Write data to all file objects.
 
 
 </Indent>
+</Indent>
+
+<Anchor id="aitune-utils-logging-_all_logging_handlers">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.utils.logging._all_logging_handlers()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Yield handlers of all loggers, including the root logger.
+
+
+</Indent>
+
+<Anchor id="aitune-utils-logging-_rebind_late_handlers">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.utils.logging._rebind_late_handlers(
+    stream_fallbacks
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Move handlers created during capture off the temporary streams before they close.
+
+**Parameters:**
+
+<ParamField path="stream_fallbacks">
+Pairs of (temporary stream, enclosing stream that replaces it)
+</ParamField>
+
+
 </Indent>
 
 <Anchor id="aitune-utils-logging-_redirect_logging_handlers">
