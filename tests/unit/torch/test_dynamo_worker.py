@@ -7,6 +7,7 @@ import importlib
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
+import torch
 
 _dw_module = importlib.import_module("aitune.dynamo.worker")
 _dd_module = importlib.import_module("aitune.dynamo.distributed")
@@ -1204,6 +1205,34 @@ def test_high_level_collective_follower_executes_without_packing_response(mocker
 
     assert asyncio.run(collect()) == []
     assert called == [request]
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Requires two visible CUDA devices")
+@pytest.mark.parametrize("use_mapping", [False, True])
+@pytest.mark.parametrize("select_in_setup", [False, True])
+def test_high_level_serving_preserves_setup_cuda_device(mocker, use_mapping, select_in_setup):
+    # A worker's setup and warmup run on the calling thread, while serving uses
+    # an executor thread. Device selection must survive that transition.
+    mocker.patch.object(_dw_module, "get_wiring", return_value=(None, None, dict))
+
+    def infer(*args, **kwargs):
+        value = torch.ones(1, device="cuda")
+        return {"device": value.device.index}
+
+    mapping = (lambda request: {}) if use_mapping else None
+    config = _dw_module.DynamoWorkerConfig(type="embedding", model_path="device-check", mapping=mapping)
+
+    async def collect():
+        return [response async for response in worker.serve(object())]
+
+    with torch.cuda.device(0 if select_in_setup else 1):
+        setup = (lambda: torch.cuda.set_device(1)) if select_in_setup else None
+        worker = _dw_module._HighLevelDynamoWorker(infer, config, setup=setup, warmup=lambda: infer())
+        worker.setup()
+        worker.warmup()
+        responses = asyncio.run(collect())
+
+    assert responses == [{"device": 1}]
 
 
 # ---------------------------------------------------------------------------
