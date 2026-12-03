@@ -232,7 +232,7 @@ class _HighLevelDynamoWorker(DynamoWorker):
         model_name = self._config.model_name or self._config.model_path
         yield pack_response(result, self._config.type, model_name)
 
-    def _invoke(self, *args: Any, **kwargs: Any) -> Any:
+    def _invoke(self, /, *args: Any, **kwargs: Any) -> Any:
         """Run the callable on the application's CUDA device within the executor thread."""
         if self._cuda_device is None:
             return self._model_or_fn(*args, **kwargs)
