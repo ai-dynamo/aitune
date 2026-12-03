@@ -255,6 +255,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         self._cuda_stream = None
         self._start_time = None
         self._end_time = None
+        self._last_inference_ms: float | None = None
         self._outputs = None
 
         # build variables
@@ -716,6 +717,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                     self._cuda_graphs.clear()
 
                 elapsed_time = self._start_time.elapsed_time(self._end_time)
+                self._last_inference_ms = elapsed_time
                 logger.debug("Inference completed in %s ms", elapsed_time)
 
                 # Restore the outputs and observable input state.

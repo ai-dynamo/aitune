@@ -847,6 +847,8 @@ def test_tensorrt_backend_integration(tmp_path):
     inputs = model.inputs(device=device)
     output = backend.infer(inputs[0])
     assert output.shape == (BATCH_SIZE, OUT_FEATURES)
+    assert backend._last_inference_ms is not None
+    assert backend._last_inference_ms > 0
 
     # Test deactivation
     backend.deactivate()
