@@ -50,6 +50,7 @@ Torch tuning module.
 | [`MinLatencyStrategy`](#aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy) | Searches and selects the backend with minimum latency at batch size 1. |
 | [`Module`](#aitune-torch-module-wrapper_module-Module) | AITune module wrapper. |
 | [`ModuleFunctionKernelProfiler`](#aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler) | Attribute CUDA kernels to module-scoped ``torch.nn.functional`` calls. |
+| [`ONNXExportPatch`](#aitune-torch-libs-exporting-patches-onnx-registry-ONNXExportPatch) | Fix the ONNX export of operators that Torch cannot export. |
 | [`OneBackendStrategy`](#aitune-torch-tune_strategy-one_backend_strategy-OneBackendStrategy) | Strategy which uses just one provided backend. |
 | [`PatchedModule`](#aitune-torch-jit-patched_module-PatchedModule) | Patched module. |
 | [`PerformanceProfile`](#aitune-torch-performance-profile-PerformanceProfile) | In-memory performance profile produced by `profile`. |
@@ -66,6 +67,7 @@ Torch tuning module.
 | [`inspect`](#aitune-torch-inspecting-inspecting-inspect) | Inspect provided callable object searching for nn.Module members executed as part of forward pass. |
 | [`load`](#aitune-torch-tuning-load) | Load the tuned module from a file. |
 | [`patch_for_jit_tuning`](#aitune-torch-jit-patcher-patch_for_jit_tuning) | Wrapper that patches torch before function execution and unpatch_torch after. |
+| [`register_onnx_export_patch`](#aitune-torch-libs-exporting-patches-onnx-registry-register_onnx_export_patch) | Register a patch, which every later ONNX export applies. |
 | [`resolve_strategy`](#aitune-torch-tune_strategy-resolver-resolve_strategy) | Declare a strategy whose backends will be resolved for each tuned module. |
 | [`save`](#aitune-torch-tuning-save) | Save the tuned module to a file. |
 | [`tune`](#aitune-torch-tuning-tune) | Tune a callable which runs inference on a pipeline or a model. |
@@ -2230,6 +2232,78 @@ A pair containing the profiling dataframe and per-function sample data. Each dat
 </Indent>
 </Indent>
 
+<Anchor id="aitune-torch-libs-exporting-patches-onnx-registry-ONNXExportPatch">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.ONNXExportPatch(
+    name: str,
+    symbolics: collections.abc.Mapping[str, tuple[collections.abc.Callable, int]] = dict(),
+    translations: collections.abc.Callable[[], dict[collections.abc.Callable, collections.abc.Callable]] | None = None,
+    onnx_rewrite: collections.abc.Callable[[ir.Model], None] | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Fix the ONNX export of operators that Torch cannot export.
+
+**Parameters:**
+
+<ParamField path="name" type="str">
+Unique name of the patch.
+</ParamField>
+
+<ParamField path="symbolics" type="Mapping[str, tuple[Callable, int]]" default="dict()">
+Legacy tracer translations by operator name, such as ``"aten::rms_norm"``, each with the
+lowest opset that it supports. The exporter registers them only while it exports.
+</ParamField>
+
+<ParamField path="translations" type="Callable[[], dict[Callable, Callable]] | None" default="None">
+Return Dynamo translations by Torch operator, such as
+``torch.ops.aten._fused_rms_norm.default``. Return an empty dict if the installed Torch does not
+need them.
+</ParamField>
+
+<ParamField path="onnx_rewrite" type="Callable[[ir.Model], None] | None" default="None">
+Rewrite the ONNX model that Dynamo exports, before the exporter saves it.
+</ParamField>
+
+**Examples:**
+
+<CodeBlock showLineNumbers={false}>
+
+```python
+>>> import aitune.torch as ait
+>>> def neg_symbolic(g, x):
+...     return g.op("Neg", x)
+>>> patch = ait.ONNXExportPatch(name="my_op", symbolics={"mylib::my_op": (neg_symbolic, 18)})
+>>> patch.name
+'my_op'
+```
+
+</CodeBlock>
+
+
+<ParamField path="name" type="str">
+</ParamField>
+
+<ParamField path="onnx_rewrite" type="Callable[[ir.Model], None] | None = None">
+</ParamField>
+
+<ParamField path="symbolics" type="Mapping[str, tuple[Callable, int]] = field(default_factory=dict)">
+</ParamField>
+
+<ParamField path="translations" type="Callable[[], dict[Callable, Callable]] | None = None">
+</ParamField>
+</Indent>
+
 <Anchor id="aitune-torch-tune_strategy-one_backend_strategy-OneBackendStrategy">
 
 <CodeBlock links={{"aitune.torch.backend.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend"}} showLineNumbers={false} wordWrap={true}>
@@ -4108,6 +4182,41 @@ Wrapper that patches torch before function execution and unpatch_torch after.
 **Returns:** `Callable[...,` [`T`](#aitune-torch-jit-patcher-T) `]`
 
 Wrapped function that automatically patches/unpatches torch.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-patches-onnx-registry-register_onnx_export_patch">
+
+<CodeBlock links={{"aitune.torch.libs.exporting.patches.onnx.registry.ONNXExportPatch":"#aitune-torch-libs-exporting-patches-onnx-registry-ONNXExportPatch"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.register_onnx_export_patch(
+    patch: aitune.torch.libs.exporting.patches.onnx.registry.ONNXExportPatch
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Register a patch, which every later ONNX export applies.
+
+**Examples:**
+
+<CodeBlock showLineNumbers={false}>
+
+```python
+>>> import aitune.torch as ait
+>>> def neg_symbolic(g, x):
+...     return g.op("Neg", x)
+>>> ait.register_onnx_export_patch(
+...     ait.ONNXExportPatch(name="neg_example", symbolics={"example::neg": (neg_symbolic, 18)})
+... )
+```
+
+</CodeBlock>
 
 
 </Indent>

@@ -6,32 +6,46 @@ navigation:
     contents:
       - page: Overview
         path: ../pages-dev/learn/overview.md
+      - page: Why AITune
+        path: ../pages-dev/learn/why_aitune.md
+      - page: Core Concepts
+        path: ../pages-dev/learn/concepts.md
       - page: Install
         path: ../pages-dev/learn/install.md
       - page: Quick Start
         path: ../pages-dev/learn/quick_start.md
-      - page: Core Functionalities
-        path: ../pages-dev/learn/core_functionalities.md
-      - page: Backends
-        path: ../pages-dev/learn/backends.md
       - page: Observability
         path: ../pages-dev/learn/observability.md
   - section: Guides
     contents:
-      - page: Ahead-of-time Tuning
-        path: ../pages-dev/guides/aot_tuning.md
-      - page: ONNX Model Tuning
-        path: ../pages-dev/guides/onnx_tuning.md
-      - page: Ahead-of-time Inspect
-        path: ../pages-dev/guides/aot_inspect.md
-      - page: Just-in-time Tuning
-        path: ../pages-dev/guides/jit_tuning.md
-      - page: Just-in-time Inspect
-        path: ../pages-dev/guides/jit_inspect.md
+      - section: Ahead-of-time Tuning
+        slug: ahead-of-time
+        contents:
+          - page: Tune a PyTorch model or pipeline
+            slug: tune-pytorch
+            path: ../pages-dev/guides/aot_tuning.md
+          - page: Inspect a PyTorch model or pipeline
+            slug: inspect-pytorch
+            path: ../pages-dev/guides/aot_inspect.md
+          - page: Tune an existing ONNX model
+            slug: tune-onnx
+            path: ../pages-dev/guides/onnx_tuning.md
+      - section: Just-in-time Tuning
+        slug: just-in-time
+        contents:
+          - page: Tune during inference
+            slug: tune
+            path: ../pages-dev/guides/jit_tuning.md
+          - page: Inspect during inference
+            slug: inspect
+            path: ../pages-dev/guides/jit_inspect.md
       - page: Multi-GPU Integration
         path: ../pages-dev/guides/multi_gpu.md
       - section: Backends
         contents:
+          - page: Backend Catalog
+            slug: overview
+            path: ../pages-dev/guides/backends/overview.md
           - page: TensorRT Backend
             path: ../pages-dev/guides/backends/tensorrt_backend.md
           - page: TensorRT Optimization Profiles
@@ -64,6 +78,10 @@ navigation:
             path: ../pages-dev/guides/deployment/checkpoints.md
       - section: Advanced
         contents:
+          - page: Design Decisions
+            path: ../pages-dev/guides/advanced/design_decisions.md
+          - page: Extending AITune
+            path: ../pages-dev/guides/advanced/extending_aitune.md
           - page: Tuning Workflow
             path: ../pages-dev/guides/advanced/tuning_workflow.md
           - page: Execution Graphs
@@ -88,6 +106,9 @@ navigation:
       - page: ResNet-50
         slug: res-net
         path: ../pages-dev/examples/ResNet/README.md
+      - page: YOLOv10n
+        slug: yolov10n
+        path: ../pages-dev/examples/YOLO/README.md
       - page: FLUX.1-dev
         slug: flux
         path: ../pages-dev/examples/FLUX/README.md
@@ -106,6 +127,9 @@ navigation:
       - page: Parakeet RNNT 1.1B
         slug: parakeet-rnnt
         path: ../pages-dev/examples/ParakeetRNNT/README.md
+      - page: BERT-base-uncased
+        slug: bert
+        path: ../pages-dev/examples/BERT/README.md
       - page: E5 Large V2
         slug: e5-large
         path: ../pages-dev/examples/E5Large/README.md

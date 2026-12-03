@@ -19,12 +19,15 @@ Torch and ONNX export share this implementation so argument reconstruction, tens
 shape rules stay aligned with inference. ONNX execution and source-model metadata live separately
 in aitune.torch.libs.onnx.runtime and aitune.torch.libs.onnx.model_info; existing ONNX artifacts bypass export.
 
+## Subpackages
+
+- **[`aitune.torch.libs.exporting.patches`](./patches/index.mdx)**
+
 ## Submodules
 
 - **[`aitune.torch.libs.exporting.dynamic_shapes`](./dynamic_shapes.mdx)**
 - **[`aitune.torch.libs.exporting.onnx_exporter`](./onnx_exporter.mdx)**
 - **[`aitune.torch.libs.exporting.preparation`](./preparation.mdx)**
-- **[`aitune.torch.libs.exporting.rms_norm`](./rms_norm.mdx)**
 - **[`aitune.torch.libs.exporting.tensor_export_adapter`](./tensor_export_adapter.mdx)**
 - **[`aitune.torch.libs.exporting.torch_exporter`](./torch_exporter.mdx)**
 
@@ -74,6 +77,7 @@ Runtime code must supply the named tensors and restore the original output struc
 
 Both export modes use the same prepared adapter. Dynamo receives Torch dynamic-shape constraints;
 the legacy tracer receives ONNX dynamic-axis annotations. The selected mode is used without fallback.
+Both modes apply every registered ONNX export patch.
 Export returns the artifact path after ONNX structural validation, which does not establish numerical
 equivalence with the original module. An incomplete artifact is removed on failure when possible.
 

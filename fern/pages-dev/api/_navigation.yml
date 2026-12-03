@@ -740,6 +740,38 @@
                   slug: aitune/aitune/torch/libs/exporting/onnx_exporter
                   pageId: aitune/aitune/torch/libs/exporting/onnx_exporter.mdx
             - type: section
+              title: patches
+              slug: aitune/aitune/torch/libs/exporting/patches
+              children:
+                - type: section
+                  title: onnx
+                  slug: aitune/aitune/torch/libs/exporting/patches/onnx
+                  children:
+                    - type: section
+                      title: einsum
+                      slug: aitune/aitune/torch/libs/exporting/patches/onnx/einsum
+                      children:
+                        - type: page
+                          title: einsum
+                          slug: aitune/aitune/torch/libs/exporting/patches/onnx/einsum
+                          pageId: aitune/aitune/torch/libs/exporting/patches/onnx/einsum.mdx
+                    - type: section
+                      title: registry
+                      slug: aitune/aitune/torch/libs/exporting/patches/onnx/registry
+                      children:
+                        - type: page
+                          title: registry
+                          slug: aitune/aitune/torch/libs/exporting/patches/onnx/registry
+                          pageId: aitune/aitune/torch/libs/exporting/patches/onnx/registry.mdx
+                    - type: section
+                      title: rms_norm
+                      slug: aitune/aitune/torch/libs/exporting/patches/onnx/rms_norm
+                      children:
+                        - type: page
+                          title: rms_norm
+                          slug: aitune/aitune/torch/libs/exporting/patches/onnx/rms_norm
+                          pageId: aitune/aitune/torch/libs/exporting/patches/onnx/rms_norm.mdx
+            - type: section
               title: preparation
               slug: aitune/aitune/torch/libs/exporting/preparation
               children:
@@ -747,14 +779,6 @@
                   title: preparation
                   slug: aitune/aitune/torch/libs/exporting/preparation
                   pageId: aitune/aitune/torch/libs/exporting/preparation.mdx
-            - type: section
-              title: rms_norm
-              slug: aitune/aitune/torch/libs/exporting/rms_norm
-              children:
-                - type: page
-                  title: rms_norm
-                  slug: aitune/aitune/torch/libs/exporting/rms_norm
-                  pageId: aitune/aitune/torch/libs/exporting/rms_norm.mdx
             - type: section
               title: tensor_export_adapter
               slug: aitune/aitune/torch/libs/exporting/tensor_export_adapter
