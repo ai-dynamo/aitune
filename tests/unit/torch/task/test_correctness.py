@@ -3,6 +3,7 @@
 """Tests for correctness checking functionality."""
 
 from copy import deepcopy
+from dataclasses import dataclass, field
 
 import numpy as np
 import pytest
@@ -269,6 +270,48 @@ def test_private_dynamic_shape_boundary_samples_resize_args_and_kwargs():
     assert min_sample[1]["mask"].shape == torch.Size([2, 4])
     assert max_sample[0][0].shape == torch.Size([2, 12])
     assert max_sample[1]["mask"].shape == torch.Size([2, 12])
+
+
+def test_dynamic_shape_boundary_samples_rebuild_frozen_dataclass_fields_together():
+    @dataclass(frozen=True)
+    class Modality:
+        latent: torch.Tensor
+        timesteps: torch.Tensor
+        token_count: int = field(init=False)
+
+        def __post_init__(self):
+            assert self.latent.shape[:2] == self.timesteps.shape
+            object.__setattr__(self, "token_count", self.timesteps.shape[1])
+
+    def make_modality(token_count):
+        return Modality(
+            latent=torch.arange(4 * token_count).reshape(2, token_count, 2),
+            timesteps=torch.arange(2 * token_count).reshape(2, token_count),
+        )
+
+    stored = make_modality(8)
+    latent, timesteps = stored.latent, stored.timesteps
+    sample = ((stored,), {})
+    input_spec = _input_metadata(sample, batch_size=2)
+    input_spec.update_shapes_seen(_input_metadata(((make_modality(4),), {}), batch_size=2))
+    input_spec.update_shapes_seen(_input_metadata(((make_modality(12),), {}), batch_size=2))
+
+    min_sample, max_sample = _dynamic_shape_boundary_samples(sample, make_graph_spec(input_spec))
+
+    (small,), min_kwargs = min_sample
+    (large,), max_kwargs = max_sample
+    assert min_kwargs == max_kwargs == {}
+    assert isinstance(small, Modality) and small is not stored
+    assert isinstance(large, Modality) and large is not stored
+    assert small.token_count == 4
+    assert large.token_count == 12
+    torch.testing.assert_close(small.latent, latent[:, :4])
+    torch.testing.assert_close(small.timesteps, timesteps[:, :4])
+    torch.testing.assert_close(large.latent, latent[:, :1].repeat(1, 12, 1))
+    torch.testing.assert_close(large.timesteps, timesteps[:, :1].repeat(1, 12))
+    assert stored.token_count == 8
+    assert stored.latent is latent
+    assert stored.timesteps is timesteps
 
 
 def test_private_dynamic_shape_boundary_samples_returns_empty_for_static_shapes():
