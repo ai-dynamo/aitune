@@ -506,10 +506,7 @@ def test_backend_selection_and_speedup_use_aggregate_throughput(tmp_path):
     ],
 )
 @pytest.mark.parametrize("mode", ["enabled", "diagnostic"])
-@pytest.mark.parametrize(
-    "strategy_type",
-    [MinLatencyStrategy, MaxThroughputStrategy, partial(LatencyBudgetStrategy, latency_budget_ms=20)],
-)
+@pytest.mark.parametrize("strategy_type", [MinLatencyStrategy, MaxThroughputStrategy])
 def test_boundary_strategies_log_geometric_mean_speedup(
     tmp_path, caplog, latencies, expected_speedup, passed, static, mode, strategy_type
 ):

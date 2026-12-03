@@ -219,8 +219,11 @@ def test_latency_budget_strategy_selects_max_throughput_backend(monkeypatch, tor
     assert any("200.00 samples/s, mean latency: 5.000 ms" in message for message in messages)
 
 
-def test_latency_budget_strategy_raises_when_no_user_backend_satisfies_budget(monkeypatch, torch_device, tmp_path):
-    """A successful baseline does not hide that no user-provided backend satisfied the budget."""
+@pytest.mark.parametrize("candidate_latencies", [None, BoundaryLatencies(20, 20)], ids=["budget", "performance"])
+def test_latency_budget_strategy_raises_when_no_user_backend_qualifies(
+    monkeypatch, torch_device, tmp_path, candidate_latencies
+):
+    """The eager baseline is not a fallback when all configured candidates fail validation."""
     reported_metrics = []
     monkeypatch.setattr(
         "aitune.torch.tune_strategy.profiling_tune_strategy.report_graph_baseline_metric",
@@ -240,6 +243,8 @@ def test_latency_budget_strategy_raises_when_no_user_backend_satisfies_budget(mo
         del samples
         if isinstance(backend, TorchEagerBackend):
             return LatencyBudgetProfilingResult(selected_batch_size=1, boundary_latencies=BoundaryLatencies(10, 10))
+        if candidate_latencies is not None:
+            return LatencyBudgetProfilingResult(selected_batch_size=1, boundary_latencies=candidate_latencies)
         raise RuntimeError("budget exceeded")
 
     strategy._measure = mock_measure
