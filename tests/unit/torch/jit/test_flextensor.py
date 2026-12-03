@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native public-manager integration without a FlexTensor installation or GPU."""
 
+from collections.abc import Sequence
 from types import SimpleNamespace
 
 import pytest
@@ -24,9 +25,9 @@ from tests.toy_backends import SleepBackend
 class _Manager:
     """Expose original units and only the public provider contract consumed by AITune."""
 
-    def __init__(self, modules=None, manager_id=1, *, root=False):
+    def __init__(self, modules: Sequence[torch.nn.Module] | None = None, manager_id=1, *, root=False):
         modules = [torch.nn.Linear(2, 2).eval()] if modules is None else modules
-        self.model = modules[0] if root else torch.nn.Sequential(*modules).eval()
+        self.model: torch.nn.Module = modules[0] if root else torch.nn.Sequential(*modules).eval()
         self.units = (("root", self.model),) if root else tuple((str(i), module) for i, module in enumerate(modules))
         self.compiled_offload_manager_id = manager_id
         self.phase = SimpleNamespace(value="inference")
@@ -138,6 +139,7 @@ def test_registration_uses_final_live_public_units_not_discovery_predecessors():
     manager = _Manager()
     predecessor = manager.units[0][1]
     final = torch.nn.Linear(2, 2)
+    assert isinstance(manager.model, torch.nn.Sequential)
     manager.model[0] = final
     manager.units = (("final", final),)
 
@@ -149,12 +151,12 @@ def test_registration_uses_final_live_public_units_not_discovery_predecessors():
     assert not is_externally_managed_module(predecessor)
 
 
-def test_retained_profile_registers_without_replan_capability_and_never_arms_a_tail():
+def test_retained_profile_registers_without_replan_capability_and_never_arms_a_tail(monkeypatch):
     manager = _Manager()
     manager.compiled_replan_active = False
     manager.compiled_profile_active = True
-    manager.request_strategy_replan = None
-    manager.strategy_replan_status = None
+    monkeypatch.setattr(manager, "request_strategy_replan", None)
+    monkeypatch.setattr(manager, "strategy_replan_status", None)
 
     registration = register_flextensor_units([manager])
     _settle(manager, registration)
@@ -172,14 +174,14 @@ def test_native_aitune_replays_the_ft_prepared_forward_for_every_isolated_call(m
     original = module.forward
     calls = {"enter": 0, "exit": 0, "body": 0, "resident": False}
 
-    def prepared(value):
+    def prepared(input):  # noqa: A002 - Preserve nn.Linear.forward's keyword parameter.
         assert not calls["resident"]
         calls["enter"] += 1
         calls["resident"] = True
         try:
             assert calls["resident"]
             calls["body"] += 1
-            return original(value)
+            return original(input)
         finally:
             calls["resident"] = False
             calls["exit"] += 1
@@ -304,23 +306,25 @@ def test_subset_validation_precedes_installation(targets):
     selected = {"outside": [torch.nn.Linear(2, 2)], "empty": [], "invalid_type": [None]}[targets]
 
     with pytest.raises((TypeError, ValueError)):
-        register_flextensor_units([manager], modules=selected)
+        # Invalid target types deliberately exercise runtime validation.
+        register_flextensor_units([manager], modules=selected)  # pyrefly: ignore[bad-argument-type]
 
     assert "forward" not in manager.units[0][1].__dict__
     assert not is_externally_managed_module(manager.units[0][1])
 
 
 @pytest.mark.parametrize("stale_unit", [True, False])
-def test_offload_units_must_belong_to_the_current_manager_model(stale_unit):
+def test_offload_units_must_belong_to_the_current_manager_model(stale_unit, monkeypatch):
     first, second = _Manager(), _Manager(manager_id=2)
     current = second.units[0][1]
     invalid = torch.nn.Linear(2, 2) if stale_unit else object()
-    second.units = (("invalid", invalid),)
+    monkeypatch.setattr(second, "units", (("invalid", invalid),))
 
     with pytest.raises(RuntimeError, match="belong to the manager's current model"):
         register_flextensor_units([first, second])
 
     for module in (first.units[0][1], current, invalid) if stale_unit else (first.units[0][1], current):
+        assert isinstance(module, torch.nn.Module)
         assert "forward" not in module.__dict__
         assert not is_externally_managed_module(module)
 
@@ -332,10 +336,10 @@ def test_empty_manager_batch_is_rejected(managers):
 
 
 @pytest.mark.parametrize("units", [(), (("one",),), (("one", None, "extra"),), (None,)])
-def test_missing_or_malformed_units_fail_before_installation(units):
+def test_missing_or_malformed_units_fail_before_installation(units, monkeypatch):
     manager = _Manager()
     original = manager.units[0][1]
-    manager.units = units
+    monkeypatch.setattr(manager, "units", units)
 
     with pytest.raises((RuntimeError, ValueError), match="pairs|at least one"):
         register_flextensor_units([manager])
@@ -387,7 +391,7 @@ def test_real_tuned_eager_candidate_replans_exact_requested_count_and_preserves_
     module = manager.units[0][1]
     if prepared_forward == "instance_function":
         original = module.forward
-        module.forward = lambda value: original(value)
+        module.forward = lambda *args, **kwargs: original(*args, **kwargs)
     prepared = module.forward
     registration = register_flextensor_units([manager])
     _settle(manager, registration)
@@ -499,6 +503,7 @@ def _replace_boundary(manager, replacement):
         manager.model.forward = lambda value: original(value)
     elif replacement == "unit":
         new_unit = torch.nn.Linear(2, 2)
+        assert isinstance(manager.model, torch.nn.Sequential)
         manager.model[0] = new_unit
         manager.units = (("replacement", new_unit),)
     else:
@@ -546,7 +551,7 @@ def test_replan_detects_replacement_of_an_unselected_prepared_forward():
     registration = register_flextensor_units([manager], modules=[first])
     _settle(manager, registration)
     original = second.forward
-    second.forward = lambda value: original(value)
+    second.forward = lambda *args, **kwargs: original(*args, **kwargs)
 
     with pytest.raises(RuntimeError, match="replaced a prepared forward"):
         replan_flextensor(manager, registration, manager.forward)
@@ -580,7 +585,8 @@ def test_replan_requires_a_callable_whole_model_forward():
     _settle(manager, registration)
 
     with pytest.raises(TypeError, match="one complete manager model forward"):
-        replan_flextensor(manager, registration, None)  # pytype: disable=wrong-arg-types
+        # A non-callable deliberately exercises callback validation.
+        replan_flextensor(manager, registration, None)  # pyrefly: ignore[bad-argument-type]
 
     assert manager.requests == manager.forward_calls == 0
 
@@ -655,8 +661,7 @@ def _replace_dispatch(patched, replacement):
         def forward(value):
             return value
 
-        forward.__wrapped__ = patched._original_forward
-        forward._self_wrapper = patched._forward_router
+        forward.__dict__.update(__wrapped__=patched._original_forward, _self_wrapper=patched._forward_router)
         module.forward = forward
 
 

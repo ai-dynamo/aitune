@@ -9,6 +9,7 @@ from inspect import isawaitable
 from logging import getLogger
 from typing import Any
 
+import torch
 import torch.nn as nn
 
 from aitune.dynamo.distributed import (
@@ -177,12 +178,16 @@ class _HighLevelDynamoWorker(DynamoWorker):
         self.component = config.component
         self.endpoint_name = config.endpoint
         self._wiring = None
+        self._cuda_device: int | None = None
 
     def setup(self) -> None:
         """Resolve protocol types on every rank before serving."""
         self._wiring = get_wiring(self._config.type)
         if self._setup is not None:
             self._setup()
+        # Capture the application's device after setup, which can select a rank-local GPU.
+        # CUDA device selection is thread-local and is not inherited by executor threads.
+        self._cuda_device = torch.cuda.current_device() if torch.cuda.is_initialized() else None
 
     def warmup(self) -> None:
         """Run the configured warmup callback after setup succeeds on every rank."""
@@ -212,12 +217,12 @@ class _HighLevelDynamoWorker(DynamoWorker):
 
         loop = asyncio.get_running_loop()
         if self._config.mapping is None:
-            result = await loop.run_in_executor(None, lambda: self._model_or_fn(typed_request))
+            result = await loop.run_in_executor(None, lambda: self._invoke(typed_request))
         else:
             kwargs = self._config.mapping(typed_request)
             if not isinstance(kwargs, dict):
                 raise TypeError(f"DynamoWorkerConfig.mapping must return a dict, got {type(kwargs).__name__!r}.")
-            result = await loop.run_in_executor(None, lambda: self._model_or_fn(**kwargs))
+            result = await loop.run_in_executor(None, lambda: self._invoke(**kwargs))
 
         if isawaitable(result):
             result = await result
@@ -226,3 +231,10 @@ class _HighLevelDynamoWorker(DynamoWorker):
             return
         model_name = self._config.model_name or self._config.model_path
         yield pack_response(result, self._config.type, model_name)
+
+    def _invoke(self, /, *args: Any, **kwargs: Any) -> Any:
+        """Run the callable on the application's CUDA device within the executor thread."""
+        if self._cuda_device is None:
+            return self._model_or_fn(*args, **kwargs)
+        with torch.cuda.device(self._cuda_device):
+            return self._model_or_fn(*args, **kwargs)

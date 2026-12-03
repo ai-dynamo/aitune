@@ -71,8 +71,8 @@ def run(mode, device_management, cache_dir):
         if hasattr(dynamo_config, name):
             setattr(dynamo_config, name, max(getattr(dynamo_config, name), 256))
 
-    model = torch.nn.Sequential(*(Unit(index) for index in range(10))).to("cuda").eval()
-    units = tuple(model)
+    units = tuple(Unit(index) for index in range(10))
+    model = torch.nn.Sequential(*units).to("cuda").eval()
     for unit in units:
         unit.forward = MethodType(prepared_forward, unit)
         unit.register_forward_pre_hook(pre_hook)

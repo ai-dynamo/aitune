@@ -208,14 +208,15 @@ def encode_prompt(args: argparse.Namespace) -> None:
     """Load only the pinned real Gemma encoder and exit before loading the denoiser."""
     import torch
     from diffusers import LTX2InContextPipeline
-    from transformers import Gemma3ForConditionalGeneration, GemmaTokenizerFast
+    from transformers import AutoTokenizer, Gemma3ForConditionalGeneration
 
     started = time.perf_counter()
-    tokenizer = GemmaTokenizerFast.from_pretrained(
+    tokenizer = AutoTokenizer.from_pretrained(
         BASE_MODEL,
         subfolder="tokenizer",
         revision=BASE_REVISION,
         cache_dir=args.model_cache,
+        use_fast=True,
     )
     # The upstream text checkpoint is FP32. Convert while loading directly onto GPU,
     # rather than retaining its ~49 GB FP32 host copy on a small-RAM workstation.
@@ -299,8 +300,10 @@ def configure_aitune(args: argparse.Namespace) -> Any:
     backend = TorchInductorJitBackend(TorchInductorJitBackendConfig(fullgraph=True, dynamic=None, mode="default"))
     # Diagnostic is NOT disabled: normal AITune eager/candidate microbenchmarks run.
     # It does not reject Inductor solely on isolated per-block microbenchmark speed.
-    config.strategy = OneBackendStrategy(backend, profiling_config=profiling).enable_correctness_check(True)
-    config.strategy.enable_performance_validation(args.performance_validation)
+    strategy = OneBackendStrategy(backend, profiling_config=profiling)
+    strategy.enable_correctness_check(True)
+    strategy.enable_performance_validation(args.performance_validation)
+    config.strategy = strategy
     global_config.max_num_samples_stored = 1
     return deferred
 
@@ -691,7 +694,7 @@ def runtime_versions() -> dict[str, Any]:
 
     import torch
 
-    versions = {
+    versions: dict[str, Any] = {
         name: importlib.metadata.version(name)
         for name in ("torch", "diffusers", "transformers", "flextensor", "accelerate", "av", "peft")
     }
@@ -992,7 +995,8 @@ def numerical_metrics(baseline: Any, candidate: Any) -> dict[str, Any]:
         "max_relative_error": (difference / a.abs().clamp_min(1e-8)).max().item(),
         "max_normalized_error": (difference.max() / a.abs().max().clamp_min(1e-8)).item(),
         "relative_l2_error": ((a - b).norm() / a.norm().clamp_min(1e-8)).item(),
-        "cosine_similarity": torch.nn.functional.cosine_similarity(a.flatten(), b.flatten(), dim=0).item(),
+        # Held-out comparisons load CPU tensors, so scalar extraction cannot synchronize CUDA.
+        "cosine_similarity": torch.nn.functional.cosine_similarity(a.flatten(), b.flatten(), dim=0).item(),  # pyrefly: ignore[pytorch-efficiency-lint-item-call]
         "allclose_atol_0_01_rtol_0_01": bool(torch.allclose(a, b, atol=1e-2, rtol=1e-2)),
         "note": "Held-out numerical diagnostic, not an automatic perceptual-quality or deployment gate.",
     }

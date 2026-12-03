@@ -18,6 +18,7 @@ from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.utils.module import (
     count_parameters,
     format_num_parameters,
+    has_distributed_placement,
     is_distributed_module,
     is_externally_managed_module,
     move_module_to_device,
@@ -99,6 +100,55 @@ def test_distributed_module_detects_distributed_data_parallel():
     assert is_distributed_module(module)
 
 
+@pytest.fixture(params=[0, 1, 2], ids=["root-ddp", "child-ddp", "nested-ddp"])
+def ddp_module_tree(request):
+    # Only wrapper identity and registered state matter here; no process group or DDP execution is needed.
+    wrapper = object.__new__(DistributedDataParallel)
+    nn.Module.__init__(wrapper)
+    wrapper.module = nn.Linear(2, 2)
+    wrapper.register_buffer("placement_buffer", torch.ones(2))
+    module = wrapper
+    for _ in range(request.param):
+        module = nn.Sequential(nn.Linear(2, 2), module)
+    return module
+
+
+def test_ddp_module_tree_has_distributed_placement(ddp_module_tree):
+    assert has_distributed_placement(ddp_module_tree)
+    assert is_distributed_module(ddp_module_tree)
+
+
+@pytest.mark.parametrize("move", [move_module_to_device, offload], ids=["restore", "offload"])
+def test_ddp_module_tree_preserves_placement(ddp_module_tree, move, mocker):
+    parameters = tuple(ddp_module_tree.parameters())
+    buffers = tuple(ddp_module_tree.buffers())
+    apply = mocker.spy(ddp_module_tree, "_apply")
+    cleanup = mocker.patch("aitune.torch.utils.module.cleanup_memory")
+
+    move(ddp_module_tree, device="meta")
+
+    apply.assert_not_called()
+    cleanup.assert_not_called()
+    assert all(actual is expected for actual, expected in zip(ddp_module_tree.parameters(), parameters, strict=True))
+    assert all(actual is expected for actual, expected in zip(ddp_module_tree.buffers(), buffers, strict=True))
+    assert all(tensor.device.type == "cpu" for tensor in (*parameters, *buffers))
+
+
+def test_integration_distributed_module_has_no_distributed_placement(mocker):
+    mocker.patch("aitune.torch.utils.module.is_integration_distributed_module", return_value=True)
+    module = nn.Linear(2, 2)
+
+    assert is_distributed_module(module)
+    assert not has_distributed_placement(module)
+
+
+def test_dtensor_module_has_distributed_placement(mocker):
+    module = nn.Linear(2, 2)
+    mocker.patch("aitune.torch.utils.module.DTensor", nn.Parameter)
+
+    assert has_distributed_placement(module)
+
+
 def test_move_module_moves_ordinary_module():
     module = nn.Linear(2, 2)
 
@@ -107,9 +157,31 @@ def test_move_module_moves_ordinary_module():
     assert next(module.parameters()).device.type == "meta"
 
 
+def test_move_module_moves_integration_distributed_module(mocker):
+    """Context-parallel modules replicate ordinary weights and can be restored after an offload."""
+    mocker.patch("aitune.torch.utils.module.is_integration_distributed_module", return_value=True)
+    module = nn.Linear(2, 2)
+
+    move_module_to_device(module, torch.device("meta"))
+
+    assert next(module.parameters()).device.type == "meta"
+
+
+def test_offload_releases_integration_distributed_module(mocker):
+    """AOT backends must release replicated context-parallel weights before loading a compiled artifact."""
+    mocker.patch("aitune.torch.utils.module.is_integration_distributed_module", return_value=True)
+    cleanup = mocker.patch("aitune.torch.utils.module.cleanup_memory")
+    module = nn.Linear(2, 2)
+
+    offload(module, device="meta")
+
+    assert next(module.parameters()).device.type == "meta"
+    cleanup.assert_called_once()
+
+
 def test_move_module_preserves_distributed_module_placement(mocker):
     module = nn.Linear(2, 2)
-    mocker.patch("aitune.torch.utils.module.is_distributed_module", return_value=True)
+    mocker.patch("aitune.torch.utils.module.has_distributed_placement", return_value=True)
 
     move_module_to_device(module, torch.device("meta"))
 
@@ -120,10 +192,11 @@ def test_move_module_preserves_distributed_module_placement(mocker):
 def parent_with_external_child():
     parent = nn.Module()
     parent.register_parameter("weight", nn.Parameter(torch.ones(2, 2)))
-    parent.child = nn.Module()
-    parent.child.layer = nn.Linear(2, 2)
+    child = nn.Module()
+    child.layer = nn.Linear(2, 2)
+    parent.child = child
     parent.sibling = nn.Linear(2, 2)
-    register_externally_managed_module(parent.child)
+    register_externally_managed_module(child)
     return parent
 
 
@@ -215,26 +288,28 @@ def test_parent_rejection_preserves_shared_parameter_identity(parent_with_extern
 @pytest.mark.parametrize("operation", [move_module_to_device, offload])
 def test_dynamically_shared_external_descendant_prevents_parent_movement(operation):
     external_root = nn.Module()
-    external_root.layer = nn.Linear(2, 2)
+    layer = nn.Linear(2, 2)
+    external_root.layer = layer
     parent = nn.Module()
-    parent.ordinary = nn.Linear(2, 2)
+    ordinary = nn.Linear(2, 2)
+    parent.ordinary = ordinary
     register_externally_managed_module(external_root)
-    parent.shared = external_root.layer
+    parent.shared = layer
     assert not is_externally_managed_module(parent)
 
     with pytest.raises(RuntimeError, match="externally managed subtree"):
         operation(parent, "meta")
 
-    assert external_root.layer.weight.device.type == "cpu"
-    assert parent.ordinary.weight.device.type == "cpu"
+    assert layer.weight.device.type == "cpu"
+    assert ordinary.weight.device.type == "cpu"
 
 
 def test_live_descendant_stays_protected_after_external_root_is_collected():
     from weakref import ref
 
     external_root = nn.Module()
-    external_root.layer = nn.Linear(2, 2)
-    descendant = external_root.layer
+    descendant = nn.Linear(2, 2)
+    external_root.layer = descendant
     root_ref, child_ref = ref(external_root), ref(descendant)
     register_externally_managed_module(external_root)
     del external_root
@@ -360,7 +435,7 @@ def test_offload_after_tuning_skips_jit_module(mocker):
 
 def test_offload_preserves_distributed_module_placement(mocker):
     model = mocker.Mock(spec=nn.Module)
-    mocker.patch("aitune.torch.utils.module.is_distributed_module", return_value=True)
+    mocker.patch("aitune.torch.utils.module.has_distributed_placement", return_value=True)
     cleanup = mocker.patch("aitune.torch.utils.module.cleanup_memory")
 
     offload(model, device="meta")

@@ -68,9 +68,9 @@ def test_tuning_failure_preserves_prepared_forward_and_hooks(failure):
     original_forward = module.forward
     trace = []
 
-    def prepared(value):
+    def prepared(input):  # noqa: A002 - Preserve nn.Linear.forward's keyword parameter.
         trace.append("prepared")
-        return original_forward(value) + 7
+        return original_forward(input) + 7
 
     module.forward = prepared
     module.register_forward_pre_hook(lambda *_: trace.append("pre-hook"))
@@ -95,9 +95,9 @@ def test_tuned_automatic_parent_detaches_child_without_losing_prepared_hooks(own
     trace = []
 
     class Child(torch.nn.Linear):
-        def forward(self, value):
+        def forward(self, input):  # noqa: A002 - Match nn.Linear.forward's keyword parameter.
             trace.append("prepared")
-            return super().forward(value) + 7
+            return super().forward(input) + 7
 
     class Parent(torch.nn.Module):
         def __init__(self):
@@ -135,7 +135,9 @@ def test_tuned_automatic_parent_detaches_child_without_losing_prepared_hooks(own
 
 def test_tuning_an_explicit_caller_preserves_its_independently_registered_callee():
     class Caller(torch.nn.Module):
-        def __init__(self, callee):
+        callee: torch.nn.Module
+
+        def __init__(self, callee: torch.nn.Module):
             super().__init__()
             object.__setattr__(self, "callee", callee)
 
@@ -162,9 +164,9 @@ def test_tuned_parent_restores_hooks_on_an_uncalled_owned_child():
     trace = []
 
     class Child(torch.nn.Linear):
-        def forward(self, value):
+        def forward(self, input):  # noqa: A002 - Match nn.Linear.forward's keyword parameter.
             trace.append("prepared")
-            return super().forward(value) + 7
+            return super().forward(input) + 7
 
     class Parent(torch.nn.Module):
         def __init__(self):
@@ -202,9 +204,9 @@ def test_parent_failure_resumes_uncalled_and_insufficiently_sampled_children():
     trace = []
 
     class Child(torch.nn.Linear):
-        def forward(self, value):
+        def forward(self, input):  # noqa: A002 - Match nn.Linear.forward's keyword parameter.
             trace.append("prepared")
-            return super().forward(value) + 7
+            return super().forward(input) + 7
 
     class Parent(torch.nn.Module):
         def __init__(self):

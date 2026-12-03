@@ -42,6 +42,14 @@ the shared executor. Check required validation arguments explicitly.
 
 ## Architecture References
 
+Read the project foundations before changing tuning behavior or reviewing an architecture decision:
+
+- [Why AITune](docs/learn/why_aitune.md) explains the problems AITune solves and what the application owns.
+- [Core Concepts](docs/learn/concepts.md) explains tuning boundaries, representative inputs, graph specifications,
+  and how a wrapped module uses a strategy and backend. It also compares the AOT and JIT workflows.
+- [Design Decisions](docs/guides/advanced/design_decisions.md) explains why AITune tunes at module boundaries
+  and lets users provide complete backend and strategy implementations through separate interfaces.
+
 AITune wraps PyTorch `nn.Module` subgraphs and compiles them with optimized backends.
 AOT mode uses explicit inspection, wrapping, tuning, and checkpoint APIs. JIT mode
 patches modules at import time and controls tuning through JIT configuration.
@@ -49,7 +57,8 @@ patches modules at import time and controls tuning through JIT configuration.
 Use these references when the task touches the corresponding area:
 
 - **AOT APIs and configuration:** `aitune/torch/tuning.py`, `aitune/torch/inspecting/`,
-  and `aitune/torch/config.py`.
+  and `aitune/torch/config.py`. See [Tuning Workflow](docs/guides/advanced/tuning_workflow.md)
+  for sample gathering, candidate evaluation, and backend activation.
 - **JIT activation, modes, and defaults:** `aitune/torch/jit/`, especially `config.py`
   and `enable.py`.
 - **Backends and lifecycle:** `aitune/torch/backend/backend.py`, backend implementations
@@ -57,6 +66,9 @@ Use these references when the task touches the corresponding area:
 - **Strategy selection and AOT/JIT backend defaults:** `aitune/torch/tune_strategy/`.
 - **Module wrapping and state transitions:** `aitune/torch/module/` and
   `aitune/torch/module_registry.py`.
+- **Execution graphs and mutable inputs:** `aitune/torch/module/`, especially `graph_spec.py` and
+  `forward_effects_spec.py`. See [Execution Graphs](docs/guides/advanced/execution_graphs.md) for
+  graph matching, dynamic shapes, and cache updates.
 - **Checkpoint persistence:** `aitune/torch/checkpoint/`.
 - **Input normalization:** `aitune/torch/dataloader.py`.
 - **Profiling:** `aitune/torch/task/profiling/` contains internal backend profiling;
@@ -68,20 +80,14 @@ Use these references when the task touches the corresponding area:
 
 ## Code Style
 
-Every production file must begin with:
+Read and follow `CODING_GUIDELINES.md` before you write or review code. It contains the SPDX header,
+the ruff and pyrefly rules, and the rules for layout, control flow, typing, errors, and tests.
 
-```python
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
-```
+## Pull Requests
 
-- **Formatter/linter:** `ruff` (line length 120, Google-style docstrings, complexity ≤ 10).
-- **Static analysis:** `pyrefly` (config in `pyproject.toml`). CI fails on errors not listed in
-  `pyrefly-baseline.json`. After fixing listed errors, run `pyrefly check --prune-baseline`.
-  When a change edits a file with baselined errors, fix them if the fix is small and typing-only (no
-  runtime behavior change). Do not add new entries to the baseline.
-- Keep docstring examples runnable; pytest executes doctests.
-- `tests/` and `examples/` are exempt from docstring and `print` rules.
+Follow the "Pull Requests" section in `CONTRIBUTING.md`. Keep each pull request to one logical
+change and about 400 changed lines, not counting generated files such as `uv.lock`. If a larger
+change is not mechanical (a rename, a move, or a tool auto-fix), split it into a stack with `gh stack`.
 
 ## Test Fixtures
 

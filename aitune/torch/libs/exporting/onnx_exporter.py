@@ -14,6 +14,11 @@ from onnx_ir.passes.common import TopologicalSortPass
 
 from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes, log_dynamic_shapes
+from aitune.torch.libs.exporting.patches.onnx import (
+    merge_dynamo_translations,
+    register_legacy_symbolics,
+    rewrite_onnx_model,
+)
 from aitune.torch.libs.exporting.preparation import TensorExportPreparation, prepare_tensor_export
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
@@ -32,6 +37,7 @@ class ONNXExporter:
 
     Both export modes use the same prepared adapter. Dynamo receives Torch dynamic-shape constraints;
     the legacy tracer receives ONNX dynamic-axis annotations. The selected mode is used without fallback.
+    Both modes apply every registered ONNX export patch.
     Export returns the artifact path after ONNX structural validation, which does not establish numerical
     equivalence with the original module. An incomplete artifact is removed on failure when possible.
 
@@ -115,10 +121,12 @@ class ONNXExporter:
             input_names=self._input_names(graph_spec),
             output_names=list(graph_spec.output_names()),
             dynamic_shapes=dynamic_shapes,
+            custom_translation_table=merge_dynamo_translations(),
             verbose=verbose,
         )
         if onnx_program is None:
             raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
+        rewrite_onnx_model(onnx_program.model)
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.
         TopologicalSortPass()(onnx_program.model)
         onnx_program.save(self.output_path, external_data=True)
@@ -132,18 +140,19 @@ class ONNXExporter:
         """Export the prepared adapter with the legacy ONNX tracer."""
         # Torch's annotation separates list and dict forms; our mapping can contain both.
         dynamic_axes = cast(dict[str, list[int]] | dict[str, dict[int, str]], self._create_dynamic_axes(graph_spec))
-        torch.onnx.export(
-            preparation.adapter,
-            args=preparation.flat_inputs,
-            kwargs=None,
-            f=self.output_path.as_posix(),
-            dynamo=False,
-            input_names=self._input_names(graph_spec),
-            output_names=list(graph_spec.output_names()),
-            opset_version=self.opset_version,
-            dynamic_axes=dynamic_axes,
-            verbose=verbose,
-        )
+        with register_legacy_symbolics():
+            torch.onnx.export(
+                preparation.adapter,
+                args=preparation.flat_inputs,
+                kwargs=None,
+                f=self.output_path.as_posix(),
+                dynamo=False,
+                input_names=self._input_names(graph_spec),
+                output_names=list(graph_spec.output_names()),
+                opset_version=self.opset_version,
+                dynamic_axes=dynamic_axes,
+                verbose=verbose,
+            )
 
     @staticmethod
     def _input_names(graph_spec: GraphSpec) -> list[str]:

@@ -161,7 +161,7 @@ def test_tune_all_backends_fail(mock_module, mock_graph_spec, mock_samples, torc
 
 def test_failed_backend_preserves_distributed_module_placement(mocker, mock_graph_spec, mock_samples, tmp_path):
     module = nn.Linear(2, 2)
-    mocker.patch("aitune.torch.utils.module.is_distributed_module", return_value=True)
+    mocker.patch("aitune.torch.utils.module.has_distributed_placement", return_value=True)
     to_spy = MagicMock(wraps=module.to)
     module.to = to_spy
     backend = MagicMock(spec=Backend)

@@ -41,6 +41,7 @@ _DTYPES = {
     DType.INT16: TritonDataType.INT16,
     DType.INT32: TritonDataType.INT32,
     DType.INT64: TritonDataType.INT64,
+    DType.BFLOAT16: TritonDataType.BFLOAT16,
     DType.FLOAT16: TritonDataType.FLOAT16,
     DType.FLOAT32: TritonDataType.FLOAT32,
     DType.FLOAT64: TritonDataType.FLOAT64,
@@ -160,9 +161,10 @@ class BaseModelConfig(BaseModel, ABC):
         """Require a batched model contract before enabling the scheduler."""
         if self.batcher is not None and self.max_batch_size == 0:
             raise ValueError("batcher requires a positive max_batch_size")
-        if isinstance(self.batcher, DynamicBatcher):
-            if any(size > self.max_batch_size for size in self.batcher.preferred_batch_size):
-                raise ValueError("preferred_batch_size cannot exceed max_batch_size")
+        if isinstance(self.batcher, DynamicBatcher) and any(
+            size > self.max_batch_size for size in self.batcher.preferred_batch_size
+        ):
+            raise ValueError("preferred_batch_size cannot exceed max_batch_size")
         if self.platform != "tensorrt_plan" and any(group.profile for group in self.instance_groups):
             raise ValueError("Instance profiles are only supported by TensorRT")
         if len({sample.name for sample in self.warmup}) != len(self.warmup):

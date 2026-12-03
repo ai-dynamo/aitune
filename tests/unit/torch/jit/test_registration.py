@@ -32,6 +32,8 @@ class _ParentModule(torch.nn.Module):
 class _NonOwningCaller(torch.nn.Module):
     """Call another module without adding it to this module's ownership tree."""
 
+    callee: torch.nn.Module
+
     def __init__(self, callee: torch.nn.Module):
         super().__init__()
         object.__setattr__(self, "callee", callee)
@@ -80,7 +82,8 @@ def test_single_module_requires_an_iterable_and_generator_is_consumed_once(tmp_p
     module = torch.nn.Linear(2, 2)
 
     with pytest.raises(TypeError, match=r"\[module\]"):
-        register_for_jit_tuning(module)
+        # A bare module deliberately exercises runtime validation of invalid inputs.
+        register_for_jit_tuning(module)  # pyrefly: ignore[bad-argument-type]
 
     yielded = []
 

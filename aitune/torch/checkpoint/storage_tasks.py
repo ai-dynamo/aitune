@@ -303,15 +303,6 @@ class ZipSaveTask(SaveTask):
 
         zip_file_size = get_file_size(zip_path)
         logger.info("✅ Checkpoint compressed and saved to %s [%s]", zip_path, format_file_size(zip_file_size))
-        # copy sha hashes aside zip if they exist
-        # Try both SHA-256 and SHA-512 files
-        for sha_type in ["256", "512"]:
-            sha_file_path = get_sha_sums_path(path, sha_type)
-            if sha_file_path.exists():
-                copy_sha_file_path = path.parent / sha_file_path.name
-                shutil.copy(sha_file_path, copy_sha_file_path)
-                logger.info("✅ SHA hash file copied to %s", copy_sha_file_path)
-                break
 
 
 class RelocateBackendArtifactsTask(LoadTask):
