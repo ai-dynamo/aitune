@@ -31,9 +31,10 @@ bash start.sh "baseline"
 The benchmark repeats one [FiQA](../ModernBERT/README.md) passage per batch at batch size 32.
 The bundled dataset contains one passage for every RoBERTa sequence length from 32 through 512,
 including special tokens, so the sweep needs no padding or truncation.
-It uses FP16 PyTorch eager only to check outputs at the shortest and longest sequence lengths.
-It measures ten CUDA-synchronized calls after four warmup calls at each length.
-Pass `--repeats N` after the run label to change the count.
+By default, it measures 12 calls after four warmup calls at each length. Pass `--repeats N`
+to `benchmark.py` to change the count. TensorRT timings use CUDA events around engine execution
+or CUDA graph replay and exclude input and output preparation. ONNX Runtime timings use wall-clock
+time for the full call. Speedups against ONNX Runtime therefore compare different timing scopes.
 
 To rebuild the dataset from the pinned FiQA corpus, install `pyarrow` and run `python prepare_dataset.py`.
 

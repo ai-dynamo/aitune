@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Benchmark RoBERTa backends across the FiQA sequence-length sweep."""
 
+from contextlib import contextmanager
 import argparse
 import hashlib
 import importlib.metadata
@@ -71,6 +72,7 @@ def main() -> None:
         "baseline": BASELINE if args.backend == BASELINE else None,
         "repeats": args.repeats,
         "warmup_per_length": WARMUP_CALLS,
+        "timing": {"tensorrt": "cuda_events", "onnxruntime": "wall_clock"},
         "sequence_lengths": list(TEST_TOKEN_LENGTHS),
         "corpus_sha256": hashlib.sha256(DATA_PATH.read_bytes()).hexdigest(),
         "backends": {args.backend: metadata},
@@ -102,7 +104,9 @@ def _merge_reports(paths: list[Path]) -> dict:
     reports = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
     shared = reports[0].keys() - {"created_at", "baseline", "backends", "cases"}
     for path, report in zip(paths, reports, strict=True):
-        if any(report[key] != reports[0][key] for key in shared):
+        if report.get("timing") != reports[0].get("timing") or any(
+            report[key] != reports[0][key] for key in shared
+        ):
             raise ValueError(f"{path} does not match the first benchmark report")
     names = [name for report in reports for name in report["backends"]]
     if sorted(names) != sorted(ONNX_BACKENDS):
@@ -160,7 +164,7 @@ def _replay(
         report: dict = {"load_seconds": perf_counter() - start}
         cases = []
         for width, batch in batches.items():
-            case = _benchmark(name, module, batch, width, repeats)
+            case = _benchmark(name, module, batch, width, repeats, backend)
             if backend is not None:
                 context = backend._context
                 if context is None:
@@ -178,20 +182,33 @@ def _replay(
             MODULE_REGISTRY.unregister(module.name)
 
 
-def _benchmark(name: str, run: Callable[..., torch.Tensor], batch: Batch, width: int, repeats: int) -> dict:
+def _benchmark(
+    name: str, run: Callable[..., torch.Tensor], batch: Batch, width: int, repeats: int, backend: TensorRTBackend | None
+) -> dict:
     for _ in range(WARMUP_CALLS):
         run(**batch)
-    torch.cuda.synchronize()
 
-    latencies = []
+    @contextmanager
+    def timing(latencies_ms: list):
+        start = perf_counter()
+        yield
+        elapsed = (perf_counter() - start) * 1000
+        latencies_ms.append(elapsed)
+
+    if backend is not None:
+        @contextmanager
+        def timing(latencies_ms: list):
+            yield
+            latencies_ms.append(backend._last_inference_ms)
+
+    latencies_ms: list[float] = []
     for _ in range(repeats):
-        start: float = perf_counter()
-        run(**batch)
-        torch.cuda.synchronize()
-        latencies.append(perf_counter() - start)
-    milliseconds = torch.tensor(latencies, dtype=torch.float64).mul(1000)
+        with timing(latencies_ms):
+            run(**batch)
+
+    milliseconds = torch.tensor(latencies_ms, dtype=torch.float64)
     p50, p90, p99 = milliseconds.quantile(torch.tensor([0.5, 0.9, 0.99], dtype=torch.float64)).tolist()
-    rate = BATCH_SIZE * repeats / sum(latencies)
+    rate = 1000 * BATCH_SIZE * repeats / sum(latencies_ms)
     return {
         "backend": name,
         "batch_size": BATCH_SIZE,
