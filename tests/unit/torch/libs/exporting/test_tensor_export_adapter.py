@@ -4,9 +4,12 @@
 
 import copy
 import functools
+from dataclasses import dataclass
 
+import pytest
 import torch
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.libs.exporting import TensorExportAdapter
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec, InputMutation, InputMutationKind
 from aitune.torch.utils.tensor import format_tensor_name
@@ -38,6 +41,24 @@ class IncrementState(torch.nn.Module):
     def forward(self, x, state):
         state[0] += 1
         return x * state[0]
+
+
+@dataclass
+class ExportState:
+    bias: torch.Tensor
+    counts: list[int]
+
+
+class StructuredStateModule(torch.nn.Module):
+    def forward(self, x, state):
+        state.counts[0] += 1
+        return x + state.bias * state.counts[0]
+
+
+class OpaqueTensorState:
+    def __init__(self):
+        self.bias = torch.ones(2)
+        self.counts = [0]
 
 
 def make_adapter(module, sample):
@@ -81,6 +102,54 @@ def test_adapter_isolates_mutable_non_tensor_inputs_between_calls():
 
     torch.testing.assert_close(first[0], x)
     torch.testing.assert_close(second[0], x)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_adapter_exports_dataclass_inputs_without_copying_tensor_storage(strict):
+    module = StructuredStateModule()
+    x = torch.ones(2)
+    state = ExportState(torch.full((2,), 3.0), [0])
+    adapter, _ = make_adapter(module, ((x, state), {}))
+
+    exported = torch.export.export(adapter, (x, state.bias), strict=strict).module()
+    replacement_x = torch.full((2,), 2.0)
+    replacement_bias = torch.full((2,), 5.0)
+
+    for _ in range(2):
+        torch.testing.assert_close(adapter(replacement_x, replacement_bias), (replacement_x + replacement_bias,))
+        torch.testing.assert_close(exported(replacement_x, replacement_bias), (replacement_x + replacement_bias,))
+    assert state.counts == [0]
+    torch.testing.assert_close(state.bias, torch.full((2,), 3.0))
+
+
+def test_adapter_rejects_unrecorded_tensors_in_opaque_input_objects():
+    # This type is not registered with Locator, so its tensor is absent from the
+    # flat input contract. Treating it as a constant would freeze sample state.
+    state = OpaqueTensorState()
+
+    with pytest.raises(AITuneUserInputError, match=r"\('state', 'bias'\).*absent from the graph input specification"):
+        make_adapter(StructuredStateModule(), ((torch.ones(2), state), {}))
+
+
+def test_adapter_preserves_shared_mutable_state_without_sharing_it_between_calls():
+    @dataclass
+    class SharedState:
+        counts: list[int]
+        alias: list[int]
+
+    class UseSharedState(torch.nn.Module):
+        def forward(self, x, state):
+            state.counts[0] += 1
+            return x * state.alias[0]
+
+    counts = [0]
+    state = SharedState(counts, counts)
+    x = torch.ones(2)
+    adapter, _ = make_adapter(UseSharedState(), ((x, state), {}))
+
+    torch.testing.assert_close(adapter(x), (x,))
+    torch.testing.assert_close(adapter(x), (x,))
+    assert counts == [0]
 
 
 def test_adapter_appends_mutated_tensor_state_to_graph_outputs():
