@@ -221,7 +221,11 @@ def _argument_copy_items(value: Any, path: tuple[int | str, ...]) -> tuple[_Argu
         attributes = {field.name: getattr(value, field.name) for field in dataclasses.fields(value)}
         attributes.update(getattr(value, "__dict__", {}))
         return _ArgumentCopy("object", type(value)), attributes.items()
-    if hasattr(value, "__dict__") and not hasattr(type(value), "__slots__"):
+    # ABC declares empty slots, which its dictionary-backed subclasses inherit.
+    # Only nonempty declarations need slot restoration; inspect every base so an
+    # empty declaration on a subclass cannot hide actual inherited slot state.
+    has_slot_fields = any(base.__dict__.get("__slots__", ()) for base in type(value).__mro__)
+    if hasattr(value, "__dict__") and not has_slot_fields:
         return _ArgumentCopy("object", type(value)), vars(value).items()
     raise AITuneUserInputError(
         f"Cannot reconstruct export input at {path!r} with type {type(value).__name__}. "

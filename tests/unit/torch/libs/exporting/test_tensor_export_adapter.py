@@ -4,6 +4,7 @@
 
 import copy
 import functools
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 import pytest
@@ -12,6 +13,7 @@ import torch
 from aitune.exceptions import AITuneUserInputError
 from aitune.torch.libs.exporting import TensorExportAdapter
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec, InputMutation, InputMutationKind
+from aitune.torch.module.locator import Locator
 from aitune.torch.utils.tensor import format_tensor_name
 from tests.utilities.helpers import make_graph_spec
 
@@ -49,6 +51,18 @@ class ExportState:
     counts: list[int]
 
 
+class AbstractExportState(ABC):
+    @abstractmethod
+    def __init__(self, bias: torch.Tensor, counts: list[int]):
+        pass
+
+
+class DictionaryExportState(AbstractExportState):
+    def __init__(self, bias: torch.Tensor, counts: list[int]):
+        self.bias = bias
+        self.counts = counts
+
+
 class StructuredStateModule(torch.nn.Module):
     def forward(self, x, state):
         state.counts[0] += 1
@@ -67,6 +81,15 @@ def make_adapter(module, sample):
         output = module(*call_sample[0], **call_sample[1])
     graph_spec = make_graph_spec(module.forward, sample, output, strict=True)
     return TensorExportAdapter(module, sample, graph_spec), graph_spec
+
+
+@pytest.fixture
+def registered_dictionary_export_state():
+    Locator.register_user_type(DictionaryExportState)
+    try:
+        yield
+    finally:
+        Locator.unregister_user_type(DictionaryExportState)
 
 
 def test_adapter_exports_nested_inputs_and_outputs_as_flat_tensors():
@@ -105,10 +128,13 @@ def test_adapter_isolates_mutable_non_tensor_inputs_between_calls():
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_adapter_exports_dataclass_inputs_without_copying_tensor_storage(strict):
+@pytest.mark.parametrize("state_type", [ExportState, DictionaryExportState], ids=["dataclass", "abc-dictionary"])
+def test_adapter_exports_structured_inputs_without_copying_tensor_storage(
+    strict, state_type, registered_dictionary_export_state
+):
     module = StructuredStateModule()
     x = torch.ones(2)
-    state = ExportState(torch.full((2,), 3.0), [0])
+    state = state_type(torch.full((2,), 3.0), [0])
     adapter, _ = make_adapter(module, ((x, state), {}))
 
     exported = torch.export.export(adapter, (x, state.bias), strict=strict).module()
@@ -120,6 +146,26 @@ def test_adapter_exports_dataclass_inputs_without_copying_tensor_storage(strict)
         torch.testing.assert_close(exported(replacement_x, replacement_bias), (replacement_x + replacement_bias,))
     assert state.counts == [0]
     torch.testing.assert_close(state.bias, torch.full((2,), 3.0))
+
+
+def test_adapter_rejects_input_objects_with_inherited_slot_state():
+    class SlottedState:
+        __slots__ = ("scale", "__dict__")
+
+        def __init__(self):
+            self.scale = 2.0
+
+    class DerivedState(SlottedState):
+        __slots__ = ()
+
+    class ReadState(torch.nn.Module):
+        def forward(self, x, state):
+            return x * state.scale
+
+    # Checking only the concrete class would miss the inherited scale slot and
+    # reconstruct an object without the state its forward method needs.
+    with pytest.raises(AITuneUserInputError, match=r"Cannot reconstruct export input.*DerivedState"):
+        make_adapter(ReadState(), ((torch.ones(2), DerivedState()), {}))
 
 
 def test_adapter_rejects_unrecorded_tensors_in_opaque_input_objects():
