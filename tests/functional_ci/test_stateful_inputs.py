@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Structured input reconstruction through backend compilation, inference, and checkpoint reload."""
+"""Caller-owned tensor state updates across inference calls and checkpoint reload."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -44,9 +44,9 @@ class StatefulMLP(nn.Module):
         return self.projection(value + state.residual)
 
 
-@pytest.mark.matrix("aot_tuning.models.input-object-reconstruction")
+@pytest.mark.matrix("aot_tuning.models.stateful-inputs")
 @with_backends("base")
-def test_input_reconstruction_aot(case: BackendCase, device: torch.device, tmp_path: Path):
+def test_stateful_inputs_aot(case: BackendCase, device: torch.device, tmp_path: Path):
     """Compile structured inputs and restore their mutations before and after checkpoint reload."""
     backend = case.factory()
     tuned = ait.Module(StatefulMLP(device).eval(), "stateful-mlp", strategy=pinned_strategy(backend))
@@ -67,7 +67,7 @@ def test_input_reconstruction_aot(case: BackendCase, device: torch.device, tmp_p
         selected_backend(tuned, type(backend))
         _check_state_updates(tuned, device, case.tolerance)
 
-        checkpoint = tmp_path / "input_reconstruction.ait"
+        checkpoint = tmp_path / "stateful_inputs.ait"
         ait.save(tuned, checkpoint)
         tuned.deactivate()
         # A different seed makes checkpoint weight restoration observable as well.
@@ -81,9 +81,9 @@ def test_input_reconstruction_aot(case: BackendCase, device: torch.device, tmp_p
         tuned.deactivate()
 
 
-@pytest.mark.matrix("jit_tuning.models.input-object-reconstruction")
+@pytest.mark.matrix("jit_tuning.models.stateful-inputs")
 @with_backends("base")
-def test_input_reconstruction_jit(case: BackendCase, device: torch.device):
+def test_stateful_inputs_jit(case: BackendCase, device: torch.device):
     """Tune from a structured call and keep subsequent caller-owned state updates correct."""
     backend = case.factory()
     jit_config.mode = JITMode.TUNE_EAGER
