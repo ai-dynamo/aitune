@@ -28,8 +28,8 @@ from torch.onnx import symbolic_helper
 
 from aitune.torch.libs.exporting.patches.onnx.registry import ONNXExportPatch, register_onnx_export_patch
 
-# ReduceMean takes axes as an input from opset 18. The legacy exporter uses this function for opsets 18 to 20.
-_RMS_NORM_SYMBOLIC_OPSET = 18
+# CastLike exists from opset 15. The legacy exporter uses this function for opsets 15 to 20.
+_RMS_NORM_SYMBOLIC_OPSET = 15
 
 # onnxscript types its operators for script mode, but the Dynamo exporter traces them with ONNX IR values.
 op: Any = onnxscript.opset18
@@ -52,9 +52,8 @@ def rms_norm_symbolic(
     # The legacy tracer keeps casts to the same type, and they stop ONNX Runtime from fusing the pattern.
     needs_cast = input_type not in {"Float", "Double"}
     x = g.op("Cast", input, to_i=computation_type) if needs_cast else input
-    axes = g.op("Constant", value_t=torch.tensor(range(-len(normalized_shape), 0)))
     exponent = g.op("Constant", value_t=torch.tensor(2.0, dtype=torch_computation_type))
-    mean_square = g.op("ReduceMean", g.op("Pow", x, exponent), axes, keepdims_i=1)
+    mean_square = _reduce_mean(g, g.op("Pow", x, exponent), list(range(-len(normalized_shape), 0)))
     epsilon = g.op("Constant", value_t=torch.tensor(_epsilon(eps, is_double), dtype=torch_computation_type))
     result = g.op("Div", x, g.op("Sqrt", g.op("Add", mean_square, epsilon)))
     has_weight = not weight.node().mustBeNone()
@@ -80,6 +79,13 @@ def has_fused_rms_norm() -> bool:
     if not hasattr(torch.ops.aten, "_fused_rms_norm"):
         return False
     return len(torch.ops.aten._fused_rms_norm.default._schema.returns) == 2
+
+
+def _reduce_mean(g, x: torch.Value, axes: list[int]) -> torch.Value:
+    """Average over the axes, which ReduceMean takes as an input from opset 18 and as an attribute before."""
+    if g.opset < 18:
+        return g.op("ReduceMean", x, axes_i=axes, keepdims_i=1)
+    return g.op("ReduceMean", x, g.op("Constant", value_t=torch.tensor(axes)), keepdims_i=1)
 
 
 def _epsilon(eps: float | None, is_double: bool) -> float:
