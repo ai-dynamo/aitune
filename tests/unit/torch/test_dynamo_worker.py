@@ -1155,6 +1155,23 @@ def test_high_level_callable_with_mapping_unpacks_kwargs(mocker):
     assert results[0]["data"][0]["b64_json"]  # bytes were packed
 
 
+def test_high_level_mapping_forwards_self_keyword(mocker):
+    mocker.patch.object(_dw_module, "get_wiring", return_value=(None, None, dict))
+
+    def infer(**kwargs):
+        return {"received": kwargs["self"]}
+
+    config = _dw_module.DynamoWorkerConfig(
+        type="embedding", model_path="org/model", mapping=lambda request: {"self": 1}
+    )
+    worker = _dw_module._HighLevelDynamoWorker(infer, config)
+
+    async def collect():
+        return [response async for response in worker.serve(object())]
+
+    assert asyncio.run(collect()) == [{"received": 1}]
+
+
 def test_high_level_mapping_not_dict_raises_type_error(mocker):
     """TypeError at request time when mapping returns non-dict."""
 
