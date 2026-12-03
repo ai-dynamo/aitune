@@ -1,16 +1,24 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import logging
+import os
+import socket
+import sys
+from datetime import timedelta
 from functools import partial
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
 
 from aitune.torch.backend import Backend
 from aitune.torch.backend.torch_eager import TorchEagerBackend
-from aitune.torch.distributed import DistributedOutcome
+from aitune.torch.distributed import DistributedOutcome, coordinator
 from aitune.torch.task.find_max_batch_size import find_max_throughput_for_backend
 from aitune.torch.task.profiling import NumStepsMeasuringStopStrategy, ProfilingConfig, ProfilingResultEvent
 from aitune.torch.task.profiling.measuring_strategy import MeasuringStrategy
@@ -20,6 +28,7 @@ from aitune.torch.task.profiling.profiling_stop_strategy import (
     AllSamplesProfilingStopStrategy,
     ThroughputSaturatedProfilingStopStrategy,
 )
+from aitune.torch.tune_strategy.latency_budget_strategy import LatencyBudgetProfilingResult, LatencyBudgetStrategy
 from aitune.torch.tune_strategy.max_throughput_strategy import MaxThroughputProfilingResult, MaxThroughputStrategy
 from aitune.torch.tune_strategy.min_latency_strategy import MinLatencyProfilingResult, MinLatencyStrategy
 from aitune.torch.utils.shape_samples import shape_boundary_samples
@@ -218,13 +227,16 @@ def test_saturation_uses_min_shape_after_collecting_both(tmp_path, latencies, ex
     assert timings.order == [(batch, width) for batch in expected_batches for width in (4, 8)]
 
 
+@pytest.mark.parametrize("strategy_type", [MaxThroughputStrategy, partial(LatencyBudgetStrategy, latency_budget_ms=20)])
 @pytest.mark.parametrize("static,latencies,expected_latency", [(False, (6, 8), 48**0.5), (True, (6, 6), 6)])
-def test_throughput_uses_one_metric_for_selection_and_reports(tmp_path, static, latencies, expected_latency):
+def test_throughput_uses_one_metric_for_selection_and_reports(
+    tmp_path, static, latencies, expected_latency, strategy_type
+):
     first_batch_latencies = (20, 20) if static else (2, 18)
     backend, graph, samples, config, _ = setup_profile(
         tmp_path, {1: first_batch_latencies, 2: latencies}, static=static
     )
-    strategy = MaxThroughputStrategy(backends=[backend], profiling_config=config)
+    strategy = strategy_type(backends=[backend], profiling_config=config)
     result = strategy._measure(backend, "model", graph, samples, config)
 
     assert result.selected_batch_size == 2
@@ -236,12 +248,19 @@ def test_throughput_uses_one_metric_for_selection_and_reports(tmp_path, static, 
     }
 
 
-def test_throughput_combines_shapes_after_reducing_each_shape_across_ranks():
-    strategy = MaxThroughputStrategy(backends=[SleepBackend(sleep_time=0)])
+@pytest.mark.parametrize(
+    "strategy_type,result_type",
+    [
+        (MaxThroughputStrategy, MaxThroughputProfilingResult),
+        (partial(LatencyBudgetStrategy, latency_budget_ms=20), LatencyBudgetProfilingResult),
+    ],
+)
+def test_throughput_combines_shapes_after_reducing_each_shape_across_ranks(strategy_type, result_type):
+    strategy = strategy_type(backends=[SleepBackend(sleep_time=0)])
 
     result = strategy._aggregate_result([
-        MaxThroughputProfilingResult(selected_batch_size=2, boundary_latencies=BoundaryLatencies(1, 9)),
-        MaxThroughputProfilingResult(selected_batch_size=2, boundary_latencies=BoundaryLatencies(4, 4)),
+        result_type(selected_batch_size=2, boundary_latencies=BoundaryLatencies(1, 9)),
+        result_type(selected_batch_size=2, boundary_latencies=BoundaryLatencies(4, 4)),
     ])
 
     assert result.boundary_latencies == BoundaryLatencies(4, 9)
@@ -277,6 +296,39 @@ def test_max_throughput_selects_batch_using_worst_rank_at_each_boundary(tmp_path
     assert measurements[0]["latency"] == pytest.approx(60)
 
 
+@pytest.mark.parametrize(
+    ("rank_zero_batch_2", "peer_batch_2", "expected_batch", "expected_latency"),
+    [((15, 18), (10, 12), 2, (15 * 18) ** 0.5), ((7, 8), (10, 21), 1, (9 * 10) ** 0.5)],
+    ids=["ranks-prefer-different-batches", "peer-exceeds-budget"],
+)
+def test_latency_budget_selects_a_batch_that_works_on_every_rank(
+    tmp_path, mocker, rank_zero_batch_2, peer_batch_2, expected_batch, expected_latency
+):
+    _, graph, samples, config, _ = setup_profile(tmp_path, {1: (4, 6), 2: rank_zero_batch_2})
+    peer_latencies = {1: BoundaryLatencies(9, 10), 2: BoundaryLatencies(*peer_batch_2)}
+
+    def collect_results(local_latencies, local_error):
+        assert local_error is None
+        return DistributedOutcome((None, None)), [local_latencies, peer_latencies]
+
+    strategy_coordinator = mocker.patch(
+        "aitune.torch.tune_strategy.latency_budget_strategy.coordinator", wraps=coordinator
+    )
+    strategy_coordinator.collect_results.side_effect = collect_results
+    strategy = LatencyBudgetStrategy(latency_budget_ms=20, backends=[TorchEagerBackend()], profiling_config=config)
+    strategy.enable_find_max_batch_size(False)
+    strategy.enable_correctness_check(False)
+    strategy.enable_performance_validation(False)
+
+    strategy.tune(torch.nn.Identity(), "model", graph, samples, torch.device("cpu"), tmp_path)
+
+    measurements = strategy.backend_results
+    assert measurements is not None
+    assert measurements[0]["selected_batch_size"] == expected_batch
+    assert measurements[0]["latency"] == pytest.approx(expected_latency)
+    assert measurements[0]["throughput"] == pytest.approx(expected_batch * 1000 / expected_latency)
+
+
 def test_batch_discovery_keeps_min_shape_policy_while_strategy_uses_both_shapes(tmp_path):
     backend, graph, samples, config, _ = setup_profile(tmp_path, {1: (2, 18), 2: (6, 8)})
 
@@ -291,11 +343,12 @@ def test_batch_discovery_keeps_min_shape_policy_while_strategy_uses_both_shapes(
 
 
 @pytest.mark.parametrize("recorded_max_batch_size", [2, 8])
-def test_boundary_selection_keeps_candidates_above_discovery_winner(tmp_path, recorded_max_batch_size):
+@pytest.mark.parametrize("strategy_type", [MaxThroughputStrategy, partial(LatencyBudgetStrategy, latency_budget_ms=20)])
+def test_boundary_selection_keeps_candidates_above_discovery_winner(tmp_path, recorded_max_batch_size, strategy_type):
     _, graph, samples, config, _ = setup_profile(
         tmp_path, {1: (2, 18), 2: (6, 20), 4: (12, 16)}, recorded_max_batch_size=recorded_max_batch_size
     )
-    strategy = MaxThroughputStrategy(backends=[TorchEagerBackend()], profiling_config=config)
+    strategy = strategy_type(backends=[TorchEagerBackend()], profiling_config=config)
     strategy.enable_correctness_check(False)
     strategy.enable_performance_validation(False)
 
@@ -339,6 +392,7 @@ def test_min_latency_combines_shapes_after_reducing_each_shape_across_ranks():
     "strategy_type,result_type",
     [
         (MaxThroughputStrategy, MaxThroughputProfilingResult),
+        (partial(LatencyBudgetStrategy, latency_budget_ms=20), LatencyBudgetProfilingResult),
     ],
 )
 def test_throughput_boundary_validation_uses_each_batch_size_regardless_of_report_label(
@@ -404,6 +458,20 @@ def test_backend_comparison_records_results_before_excluding_candidate(tmp_path,
     else:
         assert selected is not None
         assert selected.backend is backend
+
+
+@pytest.mark.parametrize("violating_latencies", [(16, 1), (1, 16)])
+def test_budget_checks_both_shapes_before_score_and_stops_scan(tmp_path, violating_latencies):
+    backend, graph, samples, config, timings = setup_profile(
+        tmp_path,
+        {1: (8, 8), 2: violating_latencies, 4: (1, 1)},
+    )
+    strategy = LatencyBudgetStrategy(latency_budget_ms=15, backends=[backend], profiling_config=config)
+    config = strategy._get_profiling_config(True, 4)
+    result = strategy._measure(backend, "model", graph, samples, config)
+
+    assert result.selected_batch_size == 1
+    assert timings.order == [(1, 4), (1, 8), (2, 4), (2, 8)]
 
 
 def test_backend_selection_and_speedup_use_aggregate_throughput(tmp_path):
@@ -475,7 +543,7 @@ def test_boundary_strategies_log_geometric_mean_speedup(
     assert backend_results[0]["latency"] == pytest.approx(expected_latency)
     expected_metric = expected_latency if strategy_type is MinLatencyStrategy else 1000 / expected_latency
     assert strategy.perf_validation_results[0].metric == pytest.approx(expected_metric)
-    if strategy_type is MaxThroughputStrategy:
+    if strategy_type is not MinLatencyStrategy:
         assert backend_results[0]["throughput"] == pytest.approx(expected_metric)
     assert strategy.perf_validation_results[0].speedup == pytest.approx(expected_speedup)
     assert strategy.perf_validation_results[0].passed is passed
@@ -490,3 +558,78 @@ def test_boundary_strategies_log_geometric_mean_speedup(
             assert f"10.000 → {expected_latency:.3f} ms" in summary
         else:
             assert f"100.00 → {expected_metric:.2f} samples/s" in summary
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin" or not dist.is_available() or not dist.is_gloo_available(),
+    reason="Requires multiprocess Gloo support on Linux",
+)
+@pytest.mark.parametrize("violating_rank", [0, 1])
+def test_latency_budget_stops_all_ranks_after_any_rank_exceeds_budget(tmp_path, violating_rank):
+    mp.spawn(
+        _latency_budget_stop_worker,
+        args=(str(tmp_path), violating_rank),
+        nprocs=2,
+        join=True,
+    )
+
+    for rank in range(2):
+        result = json.loads((tmp_path / f"rank-{rank}.json").read_text())
+        assert result["selected_batch_size"] == 1
+        assert result["measured_shapes"] == [[1, 4], [1, 8], [2, 4], [2, 8]]
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin" or not dist.is_available() or not dist.is_gloo_available(),
+    reason="Requires multiprocess Gloo support on Linux",
+)
+def test_latency_budget_keeps_rank_zero_saturation_policy(tmp_path):
+    mp.spawn(
+        _latency_budget_stop_worker,
+        args=(str(tmp_path), None),
+        nprocs=2,
+        join=True,
+    )
+
+    for rank in range(2):
+        result = json.loads((tmp_path / f"rank-{rank}.json").read_text())
+        assert result["selected_batch_size"] == 4
+        assert result["measured_shapes"] == [[1, 4], [1, 8], [2, 4], [2, 8], [4, 4], [4, 8]]
+
+
+def _latency_budget_stop_worker(rank, result_dir, violating_rank):
+    interfaces = {name for _, name in socket.if_nameindex()}
+    os.environ["GLOO_SOCKET_IFNAME"] = "lo" if "lo" in interfaces else "lo0"
+    result_path = Path(result_dir)
+    dist.init_process_group(
+        "gloo",
+        init_method=f"file://{result_path / 'rendezvous'}",
+        rank=rank,
+        world_size=2,
+        timeout=timedelta(seconds=30),
+    )
+    try:
+        rank_path = result_path / f"samples-{rank}"
+        rank_path.mkdir()
+        if violating_rank is None:
+            # Only rank one saturates at batch two; rank zero continues the sweep.
+            batch_two = (20, 20) if rank == 1 else (8, 8)
+            latencies = {1: (8, 8), 2: batch_two, 4: (20, 20)}
+            stop = ThroughputSaturatedProfilingStopStrategy(throughput_backoff_limit=0)
+            budget = 25
+        else:
+            batch_two = (8, 16) if rank == violating_rank else (8, 8)
+            latencies = {1: (8, 8), 2: batch_two, 4: (32, 32)}
+            stop = AllSamplesProfilingStopStrategy()
+            budget = 15
+        backend, graph, samples, config, timings = setup_profile(rank_path, latencies, stop=stop)
+        strategy = LatencyBudgetStrategy(latency_budget_ms=budget, backends=[backend], profiling_config=config)
+        result = strategy._measure(backend, "model", graph, samples, strategy._get_profiling_config(True, 4))
+        (result_path / f"rank-{rank}.json").write_text(
+            json.dumps({
+                "selected_batch_size": result.selected_batch_size,
+                "measured_shapes": timings.order,
+            })
+        )
+    finally:
+        dist.destroy_process_group()
