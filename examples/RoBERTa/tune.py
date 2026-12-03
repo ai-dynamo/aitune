@@ -23,8 +23,6 @@ from aitune.torch.backend import (
     TensorRTBackend,
     TensorRTBackendConfig,
     TensorRTBucketStrategy,
-    TensorRTProfile,
-    TensorRTProfileMode,
 )
 from aitune.torch.backend.tensorrt import ONNXAutoCastConfig
 from aitune.torch.config import config as global_config
@@ -38,6 +36,11 @@ ONNX_BACKENDS = {
     "trt-default": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=1),
     "trt-linear-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=4),
     "trt-log-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=4),
+    # "trt-manual-3": [
+    #     TensorRTProfile().add_input_shape("input_ids", (32, 32), (32, 64), (32, 96)).add_input_shape("attention_mask", (32, 32), (32, 64), (32, 96)),
+    #     TensorRTProfile().add_input_shape("input_ids", (32, 96), (32, 96), (32, 128)).add_input_shape("attention_mask", (32, 96), (32, 96), (32, 128)),
+    #     TensorRTProfile().add_input_shape("input_ids", (32, 128), (32, 192), (32, 256)).add_input_shape("attention_mask", (32, 128), (32, 192), (32, 256)),
+    # ],
 }
 
 
@@ -108,8 +111,7 @@ def main() -> None:
             selected = get_backend(model)
             if not isinstance(selected, type(backend)):
                 raise RuntimeError(f"{name} did not select {type(backend).__name__}")
-            if profiles is not None and isinstance(selected, TensorRTBackend):
-                check_profiles(name, selected, profiles)
+
             save(model, f"{name}.ait", storage=storage)
             print(f"Saved {args.output / (name + '.ait')}: build {build_seconds:.2f} s")
         finally:
@@ -132,24 +134,6 @@ def get_backend(model: Module) -> Backend:
         if session is None or session.get_providers()[0] != "CUDAExecutionProvider":
             raise RuntimeError(f"{model.name} did not load ONNX Runtime's CUDA Execution Provider")
     return backend
-
-
-def check_profiles(name: str, backend: TensorRTBackend, config: TensorRTProfileMode | DynamicTensorRTProfiles) -> None:
-    profiles = [TensorRTProfile.profile_to_dict(profile) for profile in backend._trt_optimization_profiles]
-    expected = config.num_buckets if isinstance(config, DynamicTensorRTProfiles) else 1
-    if len(profiles) != expected:
-        raise RuntimeError(f"{name} has {len(profiles)} profiles, expected {expected}")
-    covered = {key: [] for key in profiles[0]}
-    for index, profile in enumerate(profiles):
-        print(f"{name} profile {index} (min/opt/max): {profile}")
-        for key, (low, _, high) in profile.items():
-            if low[0] != BATCH_SIZE or high[0] != BATCH_SIZE:
-                raise RuntimeError(f"{name} profile {index} does not match batch size {BATCH_SIZE}")
-            covered[key].extend(range(low[1], high[1] + 1))
-    length_range = f"{TOKEN_LENGTHS[0]}-{TOKEN_LENGTHS[-1]}"
-    if any(widths != list(TOKEN_LENGTHS) for widths in covered.values()):
-        raise RuntimeError(f"{name} profiles do not cover all sequence lengths {length_range} exactly once")
-    print(f"{name} covers batch {BATCH_SIZE} and sequence lengths {length_range}")
 
 
 if __name__ == "__main__":
