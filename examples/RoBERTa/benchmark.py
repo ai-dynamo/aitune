@@ -51,7 +51,7 @@ def main() -> None:
     generator = FiQABatches()
     batches = {width: generator.fixed_batch(BATCH_SIZE, width) for width in TOKEN_LENGTHS}
     storage = LocalTorchStorage(base_folder=args.checkpoints)
-    print(f"START {args.backend}", flush=True)
+    print(f"START {args.backend} @ {datetime.now(UTC).isoformat()}", flush=True)
     cases, metadata = _replay(args.backend, batches, args.repeats, storage)
     report = {
         "name": args.name,
