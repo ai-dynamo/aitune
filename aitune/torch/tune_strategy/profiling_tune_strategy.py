@@ -227,12 +227,11 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
             updates["throughput"] = min(candidate.throughput for candidate in gathered_results)
         if hasattr(result, "latency"):
             updates["latency"] = max(candidate.latency for candidate in gathered_results)
-        boundaries = [candidate.boundary_latencies for candidate in gathered_results]
-        if all(boundary is not None for boundary in boundaries):
-            updates["boundary_latencies"] = BoundaryLatencies(
-                max(boundary.min_shape for boundary in boundaries if boundary is not None),
-                max(boundary.max_shape for boundary in boundaries if boundary is not None),
-            )
+        boundaries = [
+            candidate.boundary_latencies for candidate in gathered_results if candidate.boundary_latencies is not None
+        ]
+        if len(boundaries) == len(gathered_results):
+            updates["boundary_latencies"] = BoundaryLatencies.worst_across_ranks(boundaries)
         if updates:
             return replace(result, **updates)
 
@@ -438,7 +437,7 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
                     and perf_result is not None
                     and not perf_result.passed
                 ):
-                    # Measurements and geometric-mean speedup have already been reported.
+                    # Measurements and speedup have already been reported.
                     # Only eligibility changes here; diagnostic mode keeps the backend.
                     continue
                 if best is None or self._is_better(result, best.result):
@@ -460,9 +459,9 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
     def _record_perf_result(self, backend: Backend, result: BackendProfilingResult) -> BackendPerfResult | None:
         """Record eager speedup and the separate boundary-validation outcome.
 
-        When both results include boundaries, report the geometric mean of their
-        speedups, but require each boundary to reach the validation threshold.
         Each strategy calculates speedup from the same metric used in reports.
+        When both results include boundaries, require each boundary to reach the
+        validation threshold independently of the reported speedup.
         The caller applies that gate only in enabled mode, after reporting.
         """
         metric = result.metric

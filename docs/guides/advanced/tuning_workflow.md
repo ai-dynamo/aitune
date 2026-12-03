@@ -221,6 +221,13 @@ latency divided by the backend aggregate latency. For example, boundary speedups
 of `1.00x`. Performance validation checks each boundary independently, so the geometric mean cannot hide a boundary
 regression.
 
+`MaxThroughputStrategy` follows the same aggregation rule at each batch size. Throughput is the batch size
+times 1000 divided by the aggregate latency in milliseconds. It selects the batch and backend with the highest
+aggregate throughput and uses that value for reports and speedup. The reported `latency` is the aggregate latency
+at the selected batch size. Eager and candidate results may select different batch sizes; speedup compares their
+aggregate throughputs, while validation checks throughput at each boundary independently. In distributed tuning,
+both strategies take the slowest rank at each boundary before calculating the aggregate metric.
+
 `ENABLED` and `DIAGNOSTIC` add the cost of building and profiling the eager baseline. Tuning telemetry records the
 baseline and backend performance metrics, from which speedup can be derived; AITune also writes the calculated speedup
 to its logs. `DISABLED` avoids that additional baseline work. See [Observability](../../learn/observability.md) for

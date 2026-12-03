@@ -18,9 +18,11 @@ from aitune.torch.task.profiling import (
     ProfilingConfig,
     ProfilingResultEvent,
     ProfilingResults,
+    ProfilingStatus,
     StableWindowMeasuringStopStrategy,
     ThroughputSaturatedProfilingStopStrategy,
 )
+from aitune.torch.task.profiling.metrics import BoundaryLatencies
 from aitune.torch.task.profiling.profiling_stop_strategy import AllSamplesProfilingStopStrategy
 from aitune.torch.tune_strategy.max_throughput_strategy import MaxThroughputProfilingResult, MaxThroughputStrategy
 from aitune.torch.tuning import tune
@@ -137,7 +139,10 @@ def test_max_throughput_strategy_tune_max_throughput_backend(monkeypatch, torch_
 
     def mock_measure(backend, name, graph_spec, samples, profiling_cfg):
         del samples
-        return MaxThroughputProfilingResult(throughput=1.0 / backend.sleep_time, latency=10.0, selected_batch_size=1)
+        return MaxThroughputProfilingResult(
+            selected_batch_size=1,
+            boundary_latencies=BoundaryLatencies(backend.sleep_time * 1000, backend.sleep_time * 1000),
+        )
 
     strategy._measure = mock_measure
 
@@ -152,23 +157,23 @@ def test_max_throughput_strategy_tune_max_throughput_backend(monkeypatch, torch_
     assert isinstance(max_throughput_backend, SleepBackend)
 
     assert max_throughput_backend.sleep_time == faster.sleep_time
-    assert ("throughput", faster.describe(), 1.0 / faster.sleep_time) in reported_metrics
-    assert ("latency", faster.describe(), 10.0) in reported_metrics
-    assert any("mean latency: 10.000 ms" in message for message in messages)
+    assert ("throughput", faster.describe(), pytest.approx(1.0 / faster.sleep_time)) in reported_metrics
+    assert ("latency", faster.describe(), faster.sleep_time * 1000) in reported_metrics
+    assert any("mean latency: 0.010 ms" in message for message in messages)
 
 
 def test_max_throughput_measures_latency_at_selected_batch_size(monkeypatch, mock_backend):
     """Use the same measured samples for selected-batch latency and throughput."""
     results = ProfilingResults(
         entries=[
-            ProfilingResultEvent(0.0, "model", "backend", 1, "inference", execution_time=5e6),
+            ProfilingResultEvent(0.0, "model", "backend", 1, "inference", execution_time=10e6),
             ProfilingResultEvent(0.0, "model", "backend", 4, "inference", execution_time=100e6),
             ProfilingResultEvent(0.0, "model", "backend", 4, "inference", execution_time=20e6),
         ]
     )
     monkeypatch.setattr(
-        "aitune.torch.tune_strategy.max_throughput_strategy.find_max_throughput_for_backend",
-        lambda *args: (4, 200.0, results),
+        "aitune.torch.tune_strategy.max_throughput_strategy.profile_backend",
+        lambda *args, **kwargs: ProfilingStatus(status=ProfilingStatus.Status.SUCCESS, results=results),
     )
     profiling_config = _profiling_config(
         measurement_stop_strategy=NumStepsMeasuringStopStrategy(num_steps=1, warmup_samples=1)
@@ -178,8 +183,7 @@ def test_max_throughput_measures_latency_at_selected_batch_size(monkeypatch, moc
     result = strategy._measure(mock_backend, "model", MagicMock(), MagicMock(), profiling_config)
 
     assert result.selected_batch_size == 4
-    assert result.throughput == 200.0
-    assert result.latency == pytest.approx(20.0)
+    assert result.metric == pytest.approx(200.0)
     assert result.to_json_dict("throughput")["latency"] == pytest.approx(20.0)
 
 
@@ -423,9 +427,12 @@ def test_max_throughput_post_tune_emits_speedup_summary(torch_device, tmp_path):
         backends=[user_backend],
         profiling_config=_profiling_config(),
     )
-    strategy._baseline_result = MaxThroughputProfilingResult(throughput=1.0, latency=10.0, selected_batch_size=1)
+    strategy._baseline_result = MaxThroughputProfilingResult(
+        selected_batch_size=1, boundary_latencies=BoundaryLatencies(1000, 1000)
+    )
     strategy._record_perf_result(
-        user_backend, MaxThroughputProfilingResult(throughput=2.0, latency=5.0, selected_batch_size=1)
+        user_backend,
+        MaxThroughputProfilingResult(selected_batch_size=1, boundary_latencies=BoundaryLatencies(500, 500)),
     )
     strategy.enable_correctness_check(False)
 
@@ -451,7 +458,9 @@ def test_max_throughput_post_tune_emits_baseline_selected_when_baseline_wins(moc
     baseline = MagicMock(spec=Backend)
     baseline.describe.return_value = "TorchEagerBackend()"
     strategy._baseline_backend = baseline
-    strategy._baseline_result = MaxThroughputProfilingResult(throughput=42.0, latency=10.0, selected_batch_size=1)
+    strategy._baseline_result = MaxThroughputProfilingResult(
+        selected_batch_size=1, boundary_latencies=BoundaryLatencies(1000 / 42, 1000 / 42)
+    )
     strategy.perf_validation_results = []
 
     with patch.object(strategy._logger, "isEnabledFor", return_value=True):
@@ -473,7 +482,9 @@ def test_max_throughput_post_tune_silent_for_baseline_selected_when_info_disable
     baseline = MagicMock(spec=Backend)
     baseline.describe.return_value = "TorchEagerBackend()"
     strategy._baseline_backend = baseline
-    strategy._baseline_result = MaxThroughputProfilingResult(throughput=42.0, latency=10.0, selected_batch_size=1)
+    strategy._baseline_result = MaxThroughputProfilingResult(
+        selected_batch_size=1, boundary_latencies=BoundaryLatencies(1000 / 42, 1000 / 42)
+    )
     strategy.perf_validation_results = []
 
     with (
