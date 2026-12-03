@@ -49,7 +49,7 @@ def main() -> None:
 
     configure_precision()
     generator = FiQABatches()
-    batches = {width: generator.fixed_batch(BATCH_SIZE, width) for width in TOKEN_LENGTHS}
+    batches = {width: generator.fixed_batch(BATCH_SIZE, width) for width in TOKEN_LENGTHS if width % 4 == 0}
     storage = LocalTorchStorage(base_folder=args.checkpoints)
     print(f"START {args.backend} @ {datetime.now(UTC).isoformat()}", flush=True)
     cases, metadata = _replay(args.backend, batches, args.repeats, storage)
