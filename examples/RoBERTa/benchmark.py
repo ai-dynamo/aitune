@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Benchmark RoBERTa backends across the FiQA sequence-length sweep."""
 
-from contextlib import contextmanager
 import argparse
 import hashlib
 import importlib.metadata
 import json
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
@@ -16,7 +16,7 @@ import onnxruntime as ort
 import torch
 from generator import DATA_PATH, MODEL_ID, REVISION, TOKEN_LENGTHS, FiQABatches
 from tabulate import tabulate
-from tune import BATCH_SIZE, ONNX_BACKENDS, RoBERTa, configure_precision, get_backend
+from tune import BACKENDS_CONFIG, configure_precision, get_backend
 
 from aitune.torch import LocalTorchStorage, Module, load
 from aitune.torch.backend import ONNXRuntimeBackend, TensorRTBackend, TensorRTProfile
@@ -37,25 +37,49 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True, help="Path for the benchmark results JSON.")
     parser.add_argument("--name", help="Name of the benchmark run.")
     parser.add_argument("--git-sha", help="Commit used for the benchmark.")
-    parser.add_argument("--repeats", type=int, default=DEFAULT_REPEATS, help=f"Timed calls per sequence length (default: {DEFAULT_REPEATS}).")
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        default=DEFAULT_REPEATS,
+        help=f"Timed calls per sequence length (default: {DEFAULT_REPEATS}).",
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--backend", choices=ONNX_BACKENDS, help="Benchmark one backend.")
+    mode.add_argument("--backend", type=str, help="Benchmark one backend.")
     mode.add_argument("--merge", nargs="+", type=Path, metavar="REPORT", help="Combine per-backend benchmark reports.")
-    mode.add_argument("--trt-timings", action="store_true", help="Enable TensorRT timing measurements.")
+    parser.add_argument("--trt-timings", action="store_true", help="Enable TensorRT timing measurements.")
+    parser.add_argument("--backend-cfg-name", type=str, required=True, help="Profile configuration name.")
+    parser.add_argument("--batch-size", type=int, default=1, help="Batch size for tuning.")
+
     args = parser.parse_args()
     if args.output.exists():
         parser.error(f"refusing to overwrite {args.output}; choose a new --output")
+    batch_size = args.batch_size
+    if batch_size <= 0:
+        parser.error("--batch-size must be positive")
+    available_backends = BACKENDS_CONFIG.get(args.backend_cfg_name)
+    if available_backends is None:
+        parser.error(f"backend configuration '{args.backend_cfg_name}' is not available, available configurations: {list(BACKENDS_CONFIG.keys())}")
     if args.merge is not None:
-        _write_report(args.output, _merge_reports(args.merge))
+        _write_report(args.output, _merge_reports(args.merge, args.backend_cfg_name), args.batch_size)
         return
+    if args.backend not in available_backends:
+        parser.error(f"backend '{args.backend}' is not available in configuration '{args.backend_cfg_name}', available backends: {available_backends}")
+
     _check_backend_args(args, parser)
 
     configure_precision()
     generator = FiQABatches()
-    batches = {width: generator.fixed_batch(BATCH_SIZE, width) for width in TEST_TOKEN_LENGTHS}
+    batches = {width: generator.fixed_batch(batch_size, width) for width in TEST_TOKEN_LENGTHS}
     storage = LocalTorchStorage(base_folder=args.checkpoints)
     print(f"START {args.backend} @ {datetime.now(UTC).isoformat()}", flush=True)
-    cases, metadata = _replay(args.backend, batches, args.repeats, storage, args.trt_timings)
+    cases, metadata = _replay(
+        args.backend,
+        batches,
+        args.repeats,
+        storage,
+        batch_size,
+        args.trt_timings,
+    )
     report = {
         "name": args.name,
         "git_sha": args.git_sha,
@@ -79,7 +103,7 @@ def main() -> None:
         "backends": {args.backend: metadata},
         "cases": cases,
     }
-    _write_report(args.output, report)
+    _write_report(args.output, report, batch_size)
 
 
 def _check_backend_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
@@ -98,19 +122,17 @@ def _check_backend_args(args: argparse.Namespace, parser: argparse.ArgumentParse
         parser.error("a CUDA GPU is required")
 
 
-def _merge_reports(paths: list[Path]) -> dict:
+def _merge_reports(paths: list[Path], backend_cfg_name: str) -> dict:
     paths = [path for path in paths if path.exists()]
     if not paths:
         raise ValueError("No benchmark reports found")
     reports = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
     shared = reports[0].keys() - {"created_at", "baseline", "backends", "cases"}
     for path, report in zip(paths, reports, strict=True):
-        if report.get("timing") != reports[0].get("timing") or any(
-            report[key] != reports[0][key] for key in shared
-        ):
+        if report.get("timing") != reports[0].get("timing") or any(report[key] != reports[0][key] for key in shared):
             raise ValueError(f"{path} does not match the first benchmark report")
     names = [name for report in reports for name in report["backends"]]
-    if any(name not in ONNX_BACKENDS for name in names):
+    if any(name not in BACKENDS_CONFIG[backend_cfg_name] for name in names):
         raise ValueError(f"Unexpected backend names: {names}")
     return reports[0] | {
         "created_at": datetime.now(UTC).isoformat(),
@@ -120,7 +142,7 @@ def _merge_reports(paths: list[Path]) -> dict:
     }
 
 
-def _write_report(output: Path, report: dict) -> None:
+def _write_report(output: Path, report: dict, batch_size: int) -> None:
     cases = report["cases"]
     if report["baseline"] is not None:
         rates = {case["sequence_length"]: case["samples_per_second"] for case in cases if case["backend"] == BASELINE}
@@ -130,14 +152,14 @@ def _write_report(output: Path, report: dict) -> None:
     for name, metadata in report["backends"].items():
         if "actual_profiles" in metadata:
             metadata["buckets"] = _summarize_buckets(
-                name, metadata["actual_profiles"], cases, report["sequence_lengths"]
+                name, metadata["actual_profiles"], cases, report["sequence_lengths"], batch_size
             )
             bucket_rows.extend(metadata["buckets"])
     payload = json.dumps(report, indent=2, allow_nan=False) + "\n"
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as file:
         file.write(payload)
-    print(tabulate(_summarize_backends(cases), headers="keys", floatfmt=".2f"))
+    print(tabulate(_summarize_backends(cases, batch_size), headers="keys", floatfmt=".2f"))
     if bucket_rows:
         print(tabulate(bucket_rows, headers="keys", floatfmt=".2f"))
     print(f"Results: {output}")
@@ -148,6 +170,7 @@ def _replay(
     batches: dict[int, Batch],
     repeats: int,
     storage: LocalTorchStorage,
+    batch_size: int,
     trt_timings: bool = False,
 ) -> tuple[list[dict], dict]:
     start = perf_counter()
@@ -166,7 +189,7 @@ def _replay(
         report: dict = {"load_seconds": perf_counter() - start}
         cases = []
         for width, batch in batches.items():
-            case = _benchmark(name, module, batch, width, repeats, backend, trt_timings)
+            case = _benchmark(name, module, batch, width, repeats, batch_size, backend, trt_timings)
             if backend is not None:
                 context = backend._context
                 if context is None:
@@ -185,7 +208,14 @@ def _replay(
 
 
 def _benchmark(
-    name: str, run: Callable[..., torch.Tensor], batch: Batch, width: int, repeats: int, backend: TensorRTBackend | None, trt_timings: bool = False
+    name: str,
+    run: Callable[..., torch.Tensor],
+    batch: Batch,
+    width: int,
+    repeats: int,
+    batch_size: int,
+    backend: TensorRTBackend | None,
+    trt_timings: bool = False,
 ) -> dict:
     for _ in range(WARMUP_CALLS):
         run(**batch)
@@ -198,6 +228,8 @@ def _benchmark(
         latencies_ms.append(elapsed)
 
     if backend is not None and trt_timings:
+        print("Using TensorRT timings")
+
         @contextmanager
         def timing(latencies_ms: list):
             yield
@@ -210,10 +242,10 @@ def _benchmark(
 
     milliseconds = torch.tensor(latencies_ms, dtype=torch.float64)
     p50, p90, p99 = milliseconds.quantile(torch.tensor([0.5, 0.9, 0.99], dtype=torch.float64)).tolist()
-    rate = 1000 * BATCH_SIZE * repeats / sum(latencies_ms)
+    rate = 1000 * batch_size * repeats / sum(latencies_ms)
     return {
         "backend": name,
-        "batch_size": BATCH_SIZE,
+        "batch_size": batch_size,
         "sequence_length": width,
         "p50_ms": p50,
         "p90_ms": p90,
@@ -224,7 +256,9 @@ def _benchmark(
     }
 
 
-def _summarize_buckets(name: str, profiles: list[dict], cases: list[dict], sequence_lengths: list[int]) -> list[dict]:
+def _summarize_buckets(
+    name: str, profiles: list[dict], cases: list[dict], sequence_lengths: list[int], batch_size: int
+) -> list[dict]:
     measured = {(case["backend"], case["sequence_length"]): case for case in cases}
     buckets = []
     for index, profile in enumerate(profiles):
@@ -247,7 +281,7 @@ def _summarize_buckets(name: str, profiles: list[dict], cases: list[dict], seque
             "min_length": low,
             "midpoint": opt if len(profiles) > 1 else (low + high) // 2,
             "max_length": high,
-            "samples_per_second": 1000 * BATCH_SIZE * calls / elapsed_ms,
+            "samples_per_second": 1000 * batch_size * calls / elapsed_ms,
         }
         if baseline_ms:
             bucket["speedup_vs_ort"] = baseline_ms / elapsed_ms
@@ -255,7 +289,7 @@ def _summarize_buckets(name: str, profiles: list[dict], cases: list[dict], seque
     return buckets
 
 
-def _summarize_backends(cases: list[dict]) -> list[dict]:
+def _summarize_backends(cases: list[dict], batch_size: int) -> list[dict]:
     summary = []
     for name in dict.fromkeys(case["backend"] for case in cases):
         latencies = []
@@ -265,7 +299,7 @@ def _summarize_backends(cases: list[dict]) -> list[dict]:
         summary.append({
             "backend": name,
             "p50_ms": float(torch.tensor(latencies, dtype=torch.float64).quantile(0.5)),
-            "samples_per_second": 1000 * BATCH_SIZE * len(latencies) / sum(latencies),
+            "samples_per_second": 1000 * batch_size * len(latencies) / sum(latencies),
         })
     return summary
 

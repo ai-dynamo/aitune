@@ -25,7 +25,7 @@ Commit your changes before starting the benchmark so the plot label identifies t
 From this directory, run:
 
 ```sh
-bash start.sh "baseline"
+python start.py "baseline"
 ```
 
 The benchmark repeats one [FiQA](../ModernBERT/README.md) passage per batch at batch size 32.
