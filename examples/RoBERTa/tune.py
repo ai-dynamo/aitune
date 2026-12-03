@@ -32,7 +32,7 @@ from aitune.torch.dataloader import DynamicShapeDataset
 from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module_registry import MODULE_REGISTRY
 
-BATCH_SIZE = 32
+BATCH_SIZE = 8
 ONNX_BACKENDS = {
     "ait-ort-cuda": None,
     "trt-default": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=1),
@@ -48,7 +48,7 @@ class RoBERTa(nn.Module):
             MODEL_ID,
             revision=REVISION,
             attn_implementation="sdpa",
-            dtype=torch.float32,
+            dtype=torch.float16,
             return_dict=False,
         )
 

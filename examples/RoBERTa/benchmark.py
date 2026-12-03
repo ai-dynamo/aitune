@@ -26,7 +26,7 @@ BASELINE = "ait-ort-cuda"
 WARMUP_CALLS = 4
 DEFAULT_REPEATS = 12
 Batch = dict[str, torch.Tensor]
-TEST_TOKEN_LENGTHS = [width for width in TOKEN_LENGTHS if width % 4 == 0]
+TEST_TOKEN_LENGTHS = [width for width in TOKEN_LENGTHS]
 
 
 @torch.no_grad()

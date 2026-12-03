@@ -8,6 +8,7 @@ from collections import defaultdict
 from math import isfinite
 from pathlib import Path
 
+from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
@@ -79,12 +80,12 @@ def main() -> None:
             marker=None if is_sweep else "o",
             markersize=3,
         )
-    if not is_sweep:
-        ax.set_xticks(range(len(lengths)), [str(length) for length in lengths])
+    has_midpoints = _plot_midpoints(ax, report, colors, lengths) if is_sweep else False
+    _set_sequence_ticks(ax, lengths, is_sweep)
     title = "RoBERTa throughput across sequence lengths" if is_sweep else "RoBERTa throughput at bucket edges"
     title, ylabel, filename = _plot_labels(title, args)
     ax.set(
-        xlabel="Sequence length (tokens)" if is_sweep else "Bucket edge (tokens; equally spaced)",
+        xlabel=_xlabel(is_sweep, has_midpoints),
         ylabel=ylabel,
         title=f"{title}\n{args.note}" if args.note else title,
         yscale="log" if args.log_y else "linear",
@@ -107,6 +108,42 @@ def main() -> None:
     output = args.output or args.results.with_name(filename)
     figure.savefig(output, dpi=160, bbox_inches="tight", bbox_extra_artists=[backend_legend])
     print(f"Saved {output}")
+
+
+def _plot_midpoints(ax: Axes, report: dict, colors: dict[str, str], lengths: list[int]) -> bool:
+    has_midpoints = False
+    for backend, color in colors.items():
+        for bucket in report.get("backends", {}).get(backend, {}).get("buckets", []):
+            midpoint = bucket["midpoint"]
+            if lengths[0] <= midpoint <= lengths[-1]:
+                ax.axvline(midpoint, color=color, linestyle="--", alpha=0.45, linewidth=1, zorder=1)
+                has_midpoints = True
+    return has_midpoints
+
+
+def _set_sequence_ticks(ax: Axes, lengths: list[int], is_sweep: bool) -> None:
+    if not is_sweep:
+        ax.set_xticks(range(len(lengths)), [str(length) for length in lengths])
+        return
+    low, high = lengths[0], lengths[-1]
+    powers = [2**exponent for exponent in range(high.bit_length()) if low <= 2**exponent <= high]
+    if not powers:
+        return
+    # Prefer power-of-two labels when a regular tick would crowd them.
+    minimum_gap = (high - low) * 0.04
+    regular = [
+        tick
+        for tick in ax.get_xticks()
+        if low <= tick <= high and all(abs(tick - power) > minimum_gap for power in powers)
+    ]
+    ax.set_xticks(sorted([*powers, *regular]))
+
+
+def _xlabel(is_sweep: bool, has_midpoints: bool) -> str:
+    xlabel = "Sequence length (tokens)" if is_sweep else "Bucket edge (tokens; equally spaced)"
+    if has_midpoints:
+        xlabel += "\nDashed vertical lines mark TensorRT profile midpoints"
+    return xlabel
 
 
 def _plot_labels(title: str, args: argparse.Namespace) -> tuple[str, str, str]:
