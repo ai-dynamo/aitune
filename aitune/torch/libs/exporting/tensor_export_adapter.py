@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Wrap structured module calls for exporters that accept flat tensors."""
 
+from __future__ import annotations
+
+import dataclasses
+from enum import Enum
 from typing import Any
 
 import torch
 import torch.nn as nn
 from torch.utils import _pytree
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample
@@ -22,9 +27,9 @@ class TensorExportAdapter(nn.Module):
     forward effects specification needs for state restoration and that are absent from the user outputs.
 
     Non-tensor arguments come from the recorded sample. Compatible inputs use a prepared PyTree
-    recipe to keep reconstruction simple for strict Torch Export. Otherwise, recorded locators
-    reconstruct the arguments, including custom objects supported by Locator but unknown to PyTree.
-    This fallback preserves reconstruction support; export still depends on the module and exporter.
+    recipe to keep reconstruction simple for strict Torch Export. Other supported objects use a
+    prepared container and attribute recipe. Neither path deep-copies tensors during tracing;
+    export still depends on the module and exporter.
 
     Example:
         For a module whose forward returns ``{"result": (x + state["bias"]) * state["scale"]}``,
@@ -49,9 +54,9 @@ class TensorExportAdapter(nn.Module):
         PyTree is used only when tensor identity and order agree with SampleMetadata and replacing
         tensors with None preserves the tree structure and non-tensor leaf identity. Matching only
         tensor counts could silently associate a flat input with the wrong argument. On mismatch,
-        locators reconstruct from a copied template instead. Rebuilt containers isolate ordinary
-        list and dict changes between calls; input tensors are references, so tensor writes can still
-        affect supplied tensors. Custom-object reconstruction does not guarantee traceability.
+        a prepared recipe reconstructs containers and object attributes instead. Rebuilt containers
+        isolate ordinary list and dict changes between calls; input tensors are references, so tensor
+        writes can still affect supplied tensors. Custom-object reconstruction does not guarantee traceability.
     """
 
     def __init__(
@@ -69,9 +74,11 @@ class TensorExportAdapter(nn.Module):
         arguments_template = graph_spec.input_spec.without_tensors(arguments)
         reconstruction = _prepare_argument_reconstruction(arguments, arguments_template, graph_spec.input_spec)
 
-        self._arguments_template = arguments_template
+        self._argument_copy = None
+        self._num_tensor_inputs = len(graph_spec.input_spec.tensor_data)
+        if reconstruction[0] is None:
+            self._argument_copy = _prepare_argument_copy_from_spec(arguments_template, graph_spec.input_spec)
         self._call_layout = graph_spec.forward_signature.capture_call_layout(*sample)
-        self._input_spec = graph_spec.input_spec
         self._output_spec = graph_spec.output_spec
         self._state_output_locators = tuple(mutation.locator for mutation in graph_spec.extra_tensor_mutations())
         self._argument_tree_spec, self._argument_leaf_template, self._tensor_leaf_indices = reconstruction
@@ -93,18 +100,137 @@ class TensorExportAdapter(nn.Module):
     def _reconstruct_arguments(self, flat_inputs: tuple[torch.Tensor, ...]) -> dict[str, Any]:
         """Rebuild normalized arguments with fresh containers for each call.
 
-        A None TreeSpec means the PyTree compatibility checks failed. The locator fallback deep-copies
-        the template and inserts tensors at recorded paths, preserving support for custom input objects
-        without requiring global PyTree registration. The compatible path rebuilds PyTree containers
-        around the saved non-tensor leaves and current tensor inputs.
+        Preparation handles object inspection and template copying outside tracing. The fallback
+        rebuilds containers and attributes without invoking deepcopy or global PyTree registration.
+        All recorded tensor slots take their values from the current flat inputs.
         """
         if self._argument_tree_spec is None:
-            return self._input_spec.unflatten_tensors(flat_inputs, self._arguments_template)
+            if self._argument_copy is None:
+                raise RuntimeError("Export argument reconstruction was not prepared")
+            if len(flat_inputs) != self._num_tensor_inputs:
+                raise ValueError(f"Expected {self._num_tensor_inputs} tensors, got {len(flat_inputs)}.")
+            return self._argument_copy.rebuild(flat_inputs, {})
 
         argument_leaves = list(self._argument_leaf_template)
         for index, tensor in zip(self._tensor_leaf_indices, flat_inputs, strict=True):
             argument_leaves[index] = tensor
         return _pytree.tree_unflatten(argument_leaves, self._argument_tree_spec)
+
+
+@dataclasses.dataclass(eq=False)
+class _ArgumentCopy:
+    """Prepared reconstruction of containers, attributes, constants, or a tensor input slot.
+
+    Object allocation bypasses constructors, as deepcopy does, but does not invoke copy hooks.
+    The per-call memo preserves shared mutable containers and object cycles. Tuple cycles are
+    rejected during preparation because immutable tuples cannot be allocated before their children.
+    """
+
+    kind: str
+    value: Any
+    children: tuple[tuple[Any, _ArgumentCopy], ...] = ()
+    # Distinguish an empty completed tuple from a tuple encountered recursively during preparation.
+    ready: bool = False
+
+    def rebuild(self, tensors: tuple[torch.Tensor, ...], memo: dict[int, Any]) -> Any:
+        if self.kind == "tensor":
+            return tensors[self.value]
+        if self.kind == "constant":
+            return self.value
+        if id(self) in memo:
+            return memo[id(self)]
+        if self.kind == "tuple":
+            items = [child.rebuild(tensors, memo) for _, child in self.children]
+            result = self.value(*items) if hasattr(self.value, "_fields") else tuple(items)
+            memo[id(self)] = result
+            return result
+
+        result = self._allocate()
+        memo[id(self)] = result
+        for key, child in self.children:
+            value = child.rebuild(tensors, memo)
+            if self.kind == "object":
+                object.__setattr__(result, key, value)
+            elif self.kind == "list":
+                result.append(value)
+            else:
+                result[key] = value
+        return result
+
+    def _allocate(self) -> Any:
+        if self.kind == "dict":
+            return {}
+        if self.kind == "list":
+            return []
+        return object.__new__(self.value)
+
+
+def _prepare_argument_copy_from_spec(template: dict[str, Any], input_spec: SampleMetadata) -> _ArgumentCopy:
+    """Prepare fallback reconstruction using the recorded tensor input order."""
+    tensor_indices = {
+        tuple(accessor for accessor, _ in locator.path_iter()): index
+        for index, (locator, _) in enumerate(input_spec.tensor_data)
+    }
+    return _prepare_argument_copy(template, tensor_indices, (), {})
+
+
+def _prepare_argument_copy(
+    value: Any,
+    tensor_indices: dict[tuple[int | str, ...], int],
+    path: tuple[int | str, ...],
+    prepared: dict[int, _ArgumentCopy],
+) -> _ArgumentCopy:
+    """Inspect a copied template once, keeping storage operations out of exported forward.
+
+    Unrecorded tensors cannot safely become constants: a later call could supply different state.
+    Reject them before tracing instead of deep-copying their storage or freezing their contents.
+    """
+    if path in tensor_indices:
+        return _ArgumentCopy("tensor", tensor_indices[path])
+    if isinstance(value, torch.Tensor):
+        raise AITuneUserInputError(
+            f"Export input at {path!r} contains a tensor absent from the graph input specification. "
+            "Expose it as a recorded tensor input or use a supported input state representation."
+        )
+    if isinstance(value, (type(None), bool, int, float, complex, str, bytes, Enum, torch.dtype, torch.device, type)):
+        return _ArgumentCopy("constant", value)
+    if id(value) in prepared:
+        result = prepared[id(value)]
+        if result.kind == "tuple" and not result.ready:
+            raise AITuneUserInputError(f"Export input at {path!r} contains an unsupported tuple cycle")
+        return result
+
+    result, items = _argument_copy_items(value, path)
+    prepared[id(value)] = result
+    result.children = tuple(
+        (key, _prepare_argument_copy(child, tensor_indices, (*path, key), prepared)) for key, child in items
+    )
+    result.ready = True
+    return result
+
+
+def _argument_copy_items(value: Any, path: tuple[int | str, ...]) -> tuple[_ArgumentCopy, Any]:
+    """Return the state needed to rebuild ordinary containers and Python input objects."""
+    if type(value) is dict:
+        return _ArgumentCopy("dict", None), value.items()
+    if type(value) is list:
+        return _ArgumentCopy("list", None), enumerate(value)
+    if type(value) is tuple or isinstance(value, tuple) and hasattr(value, "_fields"):
+        return _ArgumentCopy("tuple", type(value)), enumerate(value)
+    if dataclasses.is_dataclass(value):
+        attributes = {field.name: getattr(value, field.name) for field in dataclasses.fields(value)}
+        attributes.update(getattr(value, "__dict__", {}))
+        return _ArgumentCopy("object", type(value)), attributes.items()
+    # ABC declares empty slots, which its dictionary-backed subclasses inherit.
+    # Only nonempty declarations need slot restoration; inspect every base so an
+    # empty declaration on a subclass cannot hide actual inherited slot state.
+    has_slot_fields = any(base.__dict__.get("__slots__", ()) for base in type(value).__mro__)
+    if hasattr(value, "__dict__") and not has_slot_fields:
+        return _ArgumentCopy("object", type(value)), vars(value).items()
+    raise AITuneUserInputError(
+        f"Cannot reconstruct export input at {path!r} with type {type(value).__name__}. "
+        "Use tensors, ordinary containers, or a dataclass for this input."
+    )
 
 
 def _prepare_argument_reconstruction(
@@ -118,7 +244,7 @@ def _prepare_argument_reconstruction(
     with tensors replaced by None and non-tensor leaves retaining their identity. This lets forward
     rebuild arguments without discovering their structure or deep-copying the template while tracing.
 
-    Return a None TreeSpec on mismatch so the adapter uses locator reconstruction instead.
+    Return a None TreeSpec on mismatch so the adapter prepares object reconstruction instead.
     For example, Locator may traverse a custom object that PyTree treats as an opaque leaf.
     """
     leaves, tree_spec = _pytree.tree_flatten(arguments)
