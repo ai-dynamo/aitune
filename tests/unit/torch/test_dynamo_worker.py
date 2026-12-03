@@ -1226,8 +1226,8 @@ def test_high_level_collective_follower_executes_without_packing_response(mocker
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Requires two visible CUDA devices")
 @pytest.mark.parametrize("use_mapping", [False, True])
-@pytest.mark.parametrize("select_in_setup", [False, True])
-def test_high_level_serving_preserves_setup_cuda_device(mocker, use_mapping, select_in_setup):
+@pytest.mark.parametrize("device_selection_phase", ["before_setup", "setup", "warmup"])
+def test_high_level_serving_preserves_cuda_device(mocker, use_mapping, device_selection_phase):
     # A worker's setup and warmup run on the calling thread, while serving uses
     # an executor thread. Device selection must survive that transition.
     mocker.patch.object(_dw_module, "get_wiring", return_value=(None, None, dict))
@@ -1242,9 +1242,14 @@ def test_high_level_serving_preserves_setup_cuda_device(mocker, use_mapping, sel
     async def collect():
         return [response async for response in worker.serve(object())]
 
-    with torch.cuda.device(0 if select_in_setup else 1):
-        setup = (lambda: torch.cuda.set_device(1)) if select_in_setup else None
-        worker = _dw_module._HighLevelDynamoWorker(infer, config, setup=setup, warmup=lambda: infer())
+    def warmup():
+        if device_selection_phase == "warmup":
+            torch.cuda.set_device(1)
+        infer()
+
+    with torch.cuda.device(1 if device_selection_phase == "before_setup" else 0):
+        setup = (lambda: torch.cuda.set_device(1)) if device_selection_phase == "setup" else None
+        worker = _dw_module._HighLevelDynamoWorker(infer, config, setup=setup, warmup=warmup)
         worker.setup()
         worker.warmup()
         responses = asyncio.run(collect())
