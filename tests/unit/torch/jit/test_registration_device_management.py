@@ -19,6 +19,7 @@ from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patcher import Patcher
 from aitune.torch.module.onnx_module import OnnxModule
+from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.tune_strategy import (
     FirstWinsStrategy,
     LatencyBudgetStrategy,
@@ -147,7 +148,8 @@ def test_invalid_device_policy_is_rejected_before_installation(tmp_path):
     _configure(tmp_path)
     source = _ModuleTree()
     with pytest.raises(ValueError, match="device_management"):
-        register_for_jit_tuning([source], device_management="application")  # pytype: disable=wrong-arg-types
+        # The invalid policy deliberately exercises runtime validation.
+        register_for_jit_tuning([source], device_management="application")  # pyrefly: ignore[bad-argument-type]
     assert "forward" not in source.__dict__
     assert not any(is_externally_managed_module(node) for node in source.modules())
     assert Patcher._entry_path is None
@@ -264,7 +266,7 @@ def test_external_backend_qualification_fails_before_registration_and_direct_bui
     register_for_jit_tuning([source], device_management="external")
     build = mocker.patch.object(backend, "_build", return_value=backend)
     with pytest.raises((ValueError, RuntimeError), match="(?i)external"):
-        backend.build(source, Mock(), [], torch.device("cpu"), tmp_path)
+        backend.build(source, Mock(), SampleStore.create(tmp_path, "samples"), torch.device("cpu"), tmp_path)
     build.assert_not_called()
     move.assert_not_called()
 
@@ -291,7 +293,10 @@ def test_ordinary_backend_is_not_restricted_by_external_qualification(tmp_path, 
     ordinary = torch.nn.Linear(2, 2)
     backend = _UnsupportedBackend()
     build = mocker.patch.object(backend, "_build", return_value=backend)
-    assert backend.build(ordinary, Mock(), [], torch.device("cpu"), tmp_path) is backend
+    assert (
+        backend.build(ordinary, Mock(), SampleStore.create(tmp_path, "samples"), torch.device("cpu"), tmp_path)
+        is backend
+    )
     build.assert_called_once()
 
 
@@ -306,7 +311,7 @@ def test_backend_rejects_unmarked_ancestor_before_any_build_mutation(tmp_path, m
     move = mocker.spy(ancestor, "to")
     cleanup = mocker.patch("aitune.torch.backend.backend.release_transient_memory")
     with pytest.raises(RuntimeError, match="unmarked ancestor"):
-        backend.build(ancestor, Mock(), [], torch.device("cpu"), tmp_path)
+        backend.build(ancestor, Mock(), SampleStore.create(tmp_path, "samples"), torch.device("cpu"), tmp_path)
     build.assert_not_called()
     save.assert_not_called()
     move.assert_not_called()

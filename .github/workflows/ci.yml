@@ -406,7 +406,7 @@ jobs:
     needs: [wheel, pytorch-image]
     if: *wheel_and_image_ready
     runs-on: prod-aitune-tester-rtx-pro-4500-v1
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: read

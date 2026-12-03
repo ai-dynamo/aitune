@@ -192,10 +192,11 @@ def test_move_module_preserves_distributed_module_placement(mocker):
 def parent_with_external_child():
     parent = nn.Module()
     parent.register_parameter("weight", nn.Parameter(torch.ones(2, 2)))
-    parent.child = nn.Module()
-    parent.child.layer = nn.Linear(2, 2)
+    child = nn.Module()
+    child.layer = nn.Linear(2, 2)
+    parent.child = child
     parent.sibling = nn.Linear(2, 2)
-    register_externally_managed_module(parent.child)
+    register_externally_managed_module(child)
     return parent
 
 
@@ -287,26 +288,28 @@ def test_parent_rejection_preserves_shared_parameter_identity(parent_with_extern
 @pytest.mark.parametrize("operation", [move_module_to_device, offload])
 def test_dynamically_shared_external_descendant_prevents_parent_movement(operation):
     external_root = nn.Module()
-    external_root.layer = nn.Linear(2, 2)
+    layer = nn.Linear(2, 2)
+    external_root.layer = layer
     parent = nn.Module()
-    parent.ordinary = nn.Linear(2, 2)
+    ordinary = nn.Linear(2, 2)
+    parent.ordinary = ordinary
     register_externally_managed_module(external_root)
-    parent.shared = external_root.layer
+    parent.shared = layer
     assert not is_externally_managed_module(parent)
 
     with pytest.raises(RuntimeError, match="externally managed subtree"):
         operation(parent, "meta")
 
-    assert external_root.layer.weight.device.type == "cpu"
-    assert parent.ordinary.weight.device.type == "cpu"
+    assert layer.weight.device.type == "cpu"
+    assert ordinary.weight.device.type == "cpu"
 
 
 def test_live_descendant_stays_protected_after_external_root_is_collected():
     from weakref import ref
 
     external_root = nn.Module()
-    external_root.layer = nn.Linear(2, 2)
-    descendant = external_root.layer
+    descendant = nn.Linear(2, 2)
+    external_root.layer = descendant
     root_ref, child_ref = ref(external_root), ref(descendant)
     register_externally_managed_module(external_root)
     del external_root
