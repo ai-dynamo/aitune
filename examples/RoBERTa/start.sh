@@ -45,3 +45,4 @@ benchmark "$run_dir"/trt-log-*.ait "$@"
 "$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note" --baseline trt-default
 "$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note" --tokens-per-second
 
+tar -czf "$run_dir/log.tgz" -C "$run_dir" "tune.log" aitune-cache/*/*/TensorRTBackend_*/build.log *results.json *.png
