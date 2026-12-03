@@ -141,6 +141,10 @@ class DynamicTensorRTProfiles(BaseModel):
     strategy: TensorRTBucketStrategy
     num_buckets: int = Field(ge=1, strict=True)
 
+    def __str__(self) -> str:
+        """Return a readable description for logs."""
+        return f"DynamicTensorRTProfiles(strategy={self.strategy.value}, num_buckets={self.num_buckets})"
+
 
 def compute_bucket_boundaries(
     low: int, high: int, num_buckets: int, strategy: TensorRTBucketStrategy

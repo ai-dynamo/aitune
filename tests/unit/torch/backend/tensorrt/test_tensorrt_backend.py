@@ -1193,6 +1193,13 @@ def test_dynamic_profiles_reject_invalid_bucket_count(num_buckets):
         DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=num_buckets)
 
 
+def test_dynamic_profiles_str_is_readable():
+    profiles = DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=1)
+    assert str(profiles) == "DynamicTensorRTProfiles(strategy=linear, num_buckets=1)"
+    describe = TensorRTBackend(TensorRTBackendConfig(profiles=profiles)).describe()
+    assert "profiles=DynamicTensorRTProfiles(strategy=linear, num_buckets=1)" in describe
+
+
 def test_profiles_eq():
     profile1 = TensorRTProfile().add_input_shape("x", (1, IN_FEATURES), (1, IN_FEATURES), (1, IN_FEATURES))
     profile2 = TensorRTProfile().add_input_shape("x", (1, IN_FEATURES), (1, IN_FEATURES), (1, IN_FEATURES))
