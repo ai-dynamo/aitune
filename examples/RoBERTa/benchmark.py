@@ -26,6 +26,7 @@ BASELINE = "ait-ort-cuda"
 WARMUP_CALLS = 4
 DEFAULT_REPEATS = 12
 Batch = dict[str, torch.Tensor]
+TEST_TOKEN_LENGTHS = [width for width in TOKEN_LENGTHS if width % 4 == 0]
 
 
 @torch.no_grad()
@@ -49,7 +50,7 @@ def main() -> None:
 
     configure_precision()
     generator = FiQABatches()
-    batches = {width: generator.fixed_batch(BATCH_SIZE, width) for width in TOKEN_LENGTHS if width % 4 == 0}
+    batches = {width: generator.fixed_batch(BATCH_SIZE, width) for width in TEST_TOKEN_LENGTHS}
     storage = LocalTorchStorage(base_folder=args.checkpoints)
     print(f"START {args.backend} @ {datetime.now(UTC).isoformat()}", flush=True)
     cases, metadata = _replay(args.backend, batches, args.repeats, storage)
@@ -70,7 +71,7 @@ def main() -> None:
         "baseline": BASELINE if args.backend == BASELINE else None,
         "repeats": args.repeats,
         "warmup_per_length": WARMUP_CALLS,
-        "sequence_lengths": list(TOKEN_LENGTHS),
+        "sequence_lengths": list(TEST_TOKEN_LENGTHS),
         "corpus_sha256": hashlib.sha256(DATA_PATH.read_bytes()).hexdigest(),
         "backends": {args.backend: metadata},
         "cases": cases,
@@ -120,7 +121,9 @@ def _write_report(output: Path, report: dict) -> None:
     bucket_rows = []
     for name, metadata in report["backends"].items():
         if "actual_profiles" in metadata:
-            metadata["buckets"] = _summarize_buckets(name, metadata["actual_profiles"], cases)
+            metadata["buckets"] = _summarize_buckets(
+                name, metadata["actual_profiles"], cases, report["sequence_lengths"]
+            )
             bucket_rows.extend(metadata["buckets"])
     payload = json.dumps(report, indent=2, allow_nan=False) + "\n"
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -199,7 +202,7 @@ def _benchmark(name: str, run: Callable[..., torch.Tensor], batch: Batch, width:
     }
 
 
-def _summarize_buckets(name: str, profiles: list[dict], cases: list[dict]) -> list[dict]:
+def _summarize_buckets(name: str, profiles: list[dict], cases: list[dict], sequence_lengths: list[int]) -> list[dict]:
     measured = {(case["backend"], case["sequence_length"]): case for case in cases}
     buckets = []
     next_width = TOKEN_LENGTHS.start
@@ -207,9 +210,12 @@ def _summarize_buckets(name: str, profiles: list[dict], cases: list[dict]) -> li
         low, opt, high = (shape[1] for shape in profile["input_input_ids"])
         if low != next_width or not low <= opt <= high < TOKEN_LENGTHS.stop:
             raise RuntimeError(f"{name} profile {index} has an unexpected sequence range: {low}-{high}")
+        next_width = high + 1
         elapsed_ms = baseline_ms = 0.0
         calls = 0
-        for width in range(low, high + 1):
+        for width in sequence_lengths:
+            if not low <= width <= high:
+                continue
             case = measured[name, width]
             if case["profile_usage"] != index:
                 raise RuntimeError(f"{name} length {width} used profile {case['profile_usage']}, expected {index}")
@@ -218,6 +224,8 @@ def _summarize_buckets(name: str, profiles: list[dict], cases: list[dict]) -> li
             if baseline_case is not None:
                 baseline_ms += sum(baseline_case["latencies_ms"])
             calls += len(case["latencies_ms"])
+        if not calls:
+            continue
         bucket = {
             "backend": name,
             "min_length": low,
@@ -228,9 +236,8 @@ def _summarize_buckets(name: str, profiles: list[dict], cases: list[dict]) -> li
         if baseline_ms:
             bucket["speedup_vs_ort"] = baseline_ms / elapsed_ms
         buckets.append(bucket)
-        next_width = high + 1
     if next_width != TOKEN_LENGTHS.stop:
-        raise RuntimeError(f"{name} profiles do not cover all benchmark lengths")
+        raise RuntimeError(f"{name} profiles do not cover the full sequence range")
     return buckets
 
 
