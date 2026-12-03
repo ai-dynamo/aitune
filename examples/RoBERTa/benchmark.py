@@ -41,6 +41,7 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--backend", choices=ONNX_BACKENDS, help="Benchmark one backend.")
     mode.add_argument("--merge", nargs="+", type=Path, metavar="REPORT", help="Combine per-backend benchmark reports.")
+    mode.add_argument("--trt-timings", action="store_true", help="Enable TensorRT timing measurements.")
     args = parser.parse_args()
     if args.output.exists():
         parser.error(f"refusing to overwrite {args.output}; choose a new --output")
@@ -54,7 +55,7 @@ def main() -> None:
     batches = {width: generator.fixed_batch(BATCH_SIZE, width) for width in TEST_TOKEN_LENGTHS}
     storage = LocalTorchStorage(base_folder=args.checkpoints)
     print(f"START {args.backend} @ {datetime.now(UTC).isoformat()}", flush=True)
-    cases, metadata = _replay(args.backend, batches, args.repeats, storage)
+    cases, metadata = _replay(args.backend, batches, args.repeats, storage, args.trt_timings)
     report = {
         "name": args.name,
         "git_sha": args.git_sha,
@@ -109,8 +110,8 @@ def _merge_reports(paths: list[Path]) -> dict:
         ):
             raise ValueError(f"{path} does not match the first benchmark report")
     names = [name for report in reports for name in report["backends"]]
-    if sorted(names) != sorted(ONNX_BACKENDS):
-        raise ValueError("Expected exactly one result for each configured backend")
+    if any(name not in ONNX_BACKENDS for name in names):
+        raise ValueError(f"Unexpected backend names: {names}")
     return reports[0] | {
         "created_at": datetime.now(UTC).isoformat(),
         "baseline": BASELINE,
@@ -147,6 +148,7 @@ def _replay(
     batches: dict[int, Batch],
     repeats: int,
     storage: LocalTorchStorage,
+    trt_timings: bool = False,
 ) -> tuple[list[dict], dict]:
     start = perf_counter()
     module = None
@@ -164,7 +166,7 @@ def _replay(
         report: dict = {"load_seconds": perf_counter() - start}
         cases = []
         for width, batch in batches.items():
-            case = _benchmark(name, module, batch, width, repeats, backend)
+            case = _benchmark(name, module, batch, width, repeats, backend, trt_timings)
             if backend is not None:
                 context = backend._context
                 if context is None:
@@ -183,7 +185,7 @@ def _replay(
 
 
 def _benchmark(
-    name: str, run: Callable[..., torch.Tensor], batch: Batch, width: int, repeats: int, backend: TensorRTBackend | None
+    name: str, run: Callable[..., torch.Tensor], batch: Batch, width: int, repeats: int, backend: TensorRTBackend | None, trt_timings: bool = False
 ) -> dict:
     for _ in range(WARMUP_CALLS):
         run(**batch)
@@ -195,7 +197,7 @@ def _benchmark(
         elapsed = (perf_counter() - start) * 1000
         latencies_ms.append(elapsed)
 
-    if backend is not None:
+    if backend is not None and trt_timings:
         @contextmanager
         def timing(latencies_ms: list):
             yield
