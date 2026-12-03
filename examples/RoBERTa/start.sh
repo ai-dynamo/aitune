@@ -20,7 +20,7 @@ printf '%s\n' "$note" > "$run_dir/note.txt"
 
 "$venv/bin/python" "$example_dir/tune.py" --backend ait-ort-cuda --output "$run_dir" > "$run_dir/tune.log" 2>&1
 "$venv/bin/python" "$example_dir/tune.py" --backend trt-default --output "$run_dir" >> "$run_dir/tune.log" 2>&1
-"$venv/bin/python" "$example_dir/tune.py" --backend trt-linear-4 --output "$run_dir" >> "$run_dir/tune.log" 2>&1
+# "$venv/bin/python" "$example_dir/tune.py" --backend trt-linear-4 --output "$run_dir" >> "$run_dir/tune.log" 2>&1
 "$venv/bin/python" "$example_dir/tune.py" --backend trt-log-4 --output "$run_dir" >> "$run_dir/tune.log" 2>&1
 
 
@@ -28,16 +28,16 @@ export PYTORCH_ALLOC_CONF=expandable_segments:True
 
 "$venv/bin/python" "$example_dir/benchmark.py" --backend "ait-ort-cuda" --checkpoints "$run_dir" --output "$run_dir/ait-ort-cuda-results.json" --name "$name" --git-sha "$sha" 
 "$venv/bin/python" "$example_dir/benchmark.py" --backend "trt-default" --checkpoints "$run_dir" --output "$run_dir/trt-default-results.json" --name "$name" --git-sha "$sha"
-"$venv/bin/python" "$example_dir/benchmark.py" --backend "trt-linear-4" --checkpoints "$run_dir" --output "$run_dir/trt-linear-4-results.json" --name "$name" --git-sha "$sha"
+# "$venv/bin/python" "$example_dir/benchmark.py" --backend "trt-linear-4" --checkpoints "$run_dir" --output "$run_dir/trt-linear-4-results.json" --name "$name" --git-sha "$sha"
 "$venv/bin/python" "$example_dir/benchmark.py" --backend "trt-log-4" --checkpoints "$run_dir" --output "$run_dir/trt-log-4-results.json" --name "$name" --git-sha "$sha"
 # "$venv/bin/python" "$example_dir/benchmark.py" --backend "trt-manual-3" --checkpoints "$run_dir" --output "$run_dir/trt-manual-3-results.json" --name "$name" --git-sha "$sha"
 
-"$venv/bin/python" "$example_dir/benchmark.py" --merge "$run_dir/ait-ort-cuda-results.json" \
+"$venv/bin/python" "$example_dir/benchmark.py" --output "$run_dir/results.json" --merge \
+     "$run_dir/ait-ort-cuda-results.json" \
      "$run_dir/trt-default-results.json" \
      "$run_dir/trt-linear-4-results.json" \
      "$run_dir/trt-log-4-results.json" \
-     "$run_dir/trt-manual-3-results.json" \
-     --output "$run_dir/results.json"
+     "$run_dir/trt-manual-3-results.json"
 
 "$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note"
 "$venv/bin/python" "$example_dir/plot_benchmark.py" "$run_dir/results.json" --note "$note" --log-y

@@ -9,10 +9,10 @@ from pathlib import Path
 import torch
 from tokenizers import Tokenizer
 
-DATA_PATH = Path(__file__).resolve().parent / "data" / "fiqa_32_256.jsonl"
+DATA_PATH = Path(__file__).resolve().parent / "data" / "fiqa_5_256.jsonl"
 MODEL_ID = "FacebookAI/roberta-base"
 REVISION = "e2da8e2f"
-TOKEN_LENGTHS = range(32, 257)
+TOKEN_LENGTHS = range(5, 64)
 
 
 class FiQABatches:
