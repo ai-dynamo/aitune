@@ -37,8 +37,18 @@ print("\n" + "\n".join(sorted( \
 # Allow these packages to resolve without unpinning the CUDA runtime or PyTorch.
 RUN sed -i -E '/^nvidia[-_](cutlass[-_]dsl|cudnn[-_]frontend)/d' "${PIP_CONSTRAINT}"
 
+# vLLM's DeepGEMM extension includes elfutils headers, which the NGC image does not provide.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libdw-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+# Set to the target GPUs' compute capabilities, for example "12.0", to compile fewer kernels.
+# The NGC image sets TORCH_CUDA_ARCH_LIST, which would override a build argument of the same name.
+ARG CUDA_ARCH_LIST=""
+
 # Build vLLM against the PyTorch and CUDA stack provided by the NGC image.
-RUN git clone --branch "v${VLLM_VERSION}" --depth 1 https://github.com/vllm-project/vllm.git /tmp/vllm && \
+RUN export TORCH_CUDA_ARCH_LIST="${CUDA_ARCH_LIST:-${TORCH_CUDA_ARCH_LIST}}" && \
+    git clone --branch "v${VLLM_VERSION}" --depth 1 https://github.com/vllm-project/vllm.git /tmp/vllm && \
     cd /tmp/vllm && \
     python tools/use_existing_torch.py && \
     uv pip install -r requirements/build/cuda.txt && \
