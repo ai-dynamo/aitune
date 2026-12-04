@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tune the native vLLM-Omni FLUX.2 Klein transformer with AITune."""
 
+import argparse
 from contextlib import closing
 
 from vllm.config import set_current_vllm_config
-from vllm_benchmark import CHECKPOINT_PATH, NUM_GPUS, OUTPUT_DIR, PARALLEL_CONFIG, PROMPT, generate
+from vllm_common import add_common_arguments, create_omni, generate, get_worker_checkpoint_path
 from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
 from vllm_omni.diffusion.forward_context import set_forward_context
 from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunner
-from vllm_omni.entrypoints.omni import Omni
 
 import aitune.torch as ait
 from aitune.torch.backend import (
@@ -24,7 +24,7 @@ from aitune.torch.backend import (
     TorchTensorRTJitBackend,
     TorchTensorRTJitBackendConfig,
 )
-from aitune.torch.distributed import coordinator, distributed_output_path
+from aitune.torch.distributed import coordinator
 from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module.wrapper_module import ModuleState
 from aitune.torch.utils.module import is_distributed_module
@@ -104,29 +104,26 @@ class Flux2KleinAITuneTuningModelRunner(DiffusionModelRunner):
                 if isinstance(backend, TorchEagerBackend):
                     raise RuntimeError(f"Graph {graph_index} fell back to TorchEagerBackend; not saving a checkpoint")
 
-        checkpoint_path = distributed_output_path(CHECKPOINT_PATH)
+        checkpoint_path = get_worker_checkpoint_path()
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
         with coordinator.raise_if_any_rank_fails("Saving the tuned vLLM transformer"):
             ait.save(transformer, checkpoint_path)
 
 
-def main():
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    with closing(
-        Omni(
-            model="black-forest-labs/FLUX.2-klein-4B",
-            diffusion_load_format="default",
-            dtype="bfloat16",
-            num_gpus=NUM_GPUS,
-            parallel_config=PARALLEL_CONFIG,
-            enforce_eager=True,
-            engine_backend=Flux2KleinAITuneTuningEngine,
-        )
-    ) as omni:
-        generate(omni, PROMPT)
+def parse_args():
+    parser = argparse.ArgumentParser()
+    add_common_arguments(parser)
+    return parser.parse_args()
 
-        tuned = generate(omni, PROMPT)
-        tuned.save(OUTPUT_DIR / "vllm-tuned.png")
+
+def main():
+    args = parse_args()
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    with closing(create_omni(args, engine_backend=Flux2KleinAITuneTuningEngine)) as omni:
+        generate(omni, args.prompt)
+
+        tuned = generate(omni, args.prompt)
+        tuned.save(args.output_dir / "vllm-tuned.png")
 
 
 if __name__ == "__main__":

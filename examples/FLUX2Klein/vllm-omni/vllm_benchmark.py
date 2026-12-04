@@ -5,61 +5,29 @@
 import argparse
 import json
 from contextlib import closing
-from pathlib import Path
 from statistics import mean, median
 from time import perf_counter
 
-from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
-from vllm_omni.diffusion.utils.image_output import extract_images_from_outputs
-from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunner
-from vllm_omni.entrypoints.omni import Omni
-from vllm_omni.inputs.data import OmniDiffusionSamplingParams
+from vllm_common import Flux2KleinAITuneEngine, add_common_arguments, create_omni, generate
 
-import aitune.torch as ait
-from aitune.torch.distributed import distributed_output_path
-
-OUTPUT_DIR = Path(__file__).resolve().parents[3] / "tuning" / "flux2-klein"
-CHECKPOINT_PATH = OUTPUT_DIR / "vllm-transformer.ait"
-NUM_GPUS = 2
-PARALLEL_CONFIG = {"tensor_parallel_size": NUM_GPUS}
-PROMPT = "A cat holding a sign that says hello world"
 MODES = ("baseline", "compile", "aitune")
 WARMUP_RUNS = 5
 RUNS = 50
 
 
-class Flux2KleinAITuneEngine(DiffusionEngine):
-    """Select the AITune model runner for vLLM-Omni workers."""
-
-    default_diffusion_model_runner_cls = "vllm_benchmark.Flux2KleinAITuneModelRunner"
-
-
-class Flux2KleinAITuneModelRunner(DiffusionModelRunner):
-    """Load the tuned transformer after vLLM-Omni constructs its pipeline."""
-
-    def load_model(self, *args, **kwargs):
-        super().load_model(*args, **kwargs)
-        # An individually saved wrapper is the checkpoint's top-level module, represented by the empty device-map key.
-        self.pipeline.transformer = ait.load(
-            self.pipeline.transformer,
-            distributed_output_path(CHECKPOINT_PATH),
-            device_map={"": self.device},
-        )
-
-
-def benchmark(omni):
+def benchmark(omni, prompt):
     for _ in range(WARMUP_RUNS):
-        generate(omni, PROMPT)
+        generate(omni, prompt)
 
     latencies = []
     for _ in range(RUNS):
         start = perf_counter()
         # The returned CPU image means generation has completed in the GPU workers.
-        image = generate(omni, PROMPT)
+        image = generate(omni, prompt)
         latencies.append(perf_counter() - start)
 
     return image, {
-        "prompt": PROMPT,
+        "prompt": prompt,
         "warmup_requests": WARMUP_RUNS,
         "measured_requests": len(latencies),
         "total_time_s": sum(latencies),
@@ -72,42 +40,8 @@ def benchmark(omni):
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    add_common_arguments(parser)
     return parser.parse_args()
-
-
-def generate(omni, prompt):
-    outputs = omni.generate(
-        {"prompt": prompt, "modalities": ["image"]},
-        sampling_params_list=[
-            OmniDiffusionSamplingParams(
-                height=1024,
-                width=1024,
-                num_inference_steps=4,
-                guidance_scale=1.0,
-                max_sequence_length=512,
-                seed=0,
-                generator_device="cpu",
-            )
-        ],
-        use_tqdm=False,
-    )
-    (image,) = extract_images_from_outputs(outputs)
-    return image
-
-
-def create_omni(mode):
-    omni_args = {
-        "model": "black-forest-labs/FLUX.2-klein-4B",
-        "diffusion_load_format": "default",  # Native implementation, not the Diffusers adapter.
-        "dtype": "bfloat16",
-        "num_gpus": NUM_GPUS,
-        "parallel_config": PARALLEL_CONFIG,
-        "enforce_eager": mode != "compile",
-    }
-    if mode == "aitune":
-        omni_args["engine_backend"] = Flux2KleinAITuneEngine
-    return Omni(**omni_args)
 
 
 def main():
@@ -115,9 +49,10 @@ def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
     results = {}
     for mode in MODES:
-        with closing(create_omni(mode)) as omni:
-            image, results[mode] = benchmark(omni)
-        results[mode].update(mode=mode, num_gpus=NUM_GPUS, parallel_config=PARALLEL_CONFIG)
+        engine_backend = Flux2KleinAITuneEngine if mode == "aitune" else None
+        with closing(create_omni(args, enforce_eager=mode != "compile", engine_backend=engine_backend)) as omni:
+            image, results[mode] = benchmark(omni, args.prompt)
+        results[mode].update(mode=mode, model=args.model, tensor_parallel_size=args.tensor_parallel_size)
         image_path = args.output_dir / f"vllm-{mode}.png"
         image.save(image_path)
         print(f"Image: {image_path}")
