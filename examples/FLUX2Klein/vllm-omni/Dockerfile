@@ -67,3 +67,6 @@ RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE="${AITUNE_VERSION}" uv pip install
 RUN apt-get update && \
     apt-get install -y --no-install-recommends libxcb1 libgl1 && \
     rm -rf /var/lib/apt/lists/*
+
+# AIPerf is only a benchmark client, so it gets its own environment and cannot change the serving stack.
+RUN env -u UV_CONSTRAINT -u UV_BUILD_CONSTRAINT UV_TOOL_BIN_DIR=/usr/local/bin uv tool install aiperf==0.14.0

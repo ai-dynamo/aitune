@@ -46,8 +46,12 @@ def add_common_arguments(parser):
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
 
 
+def get_checkpoint_path(output_dir):
+    return output_dir / "vllm-transformer.ait"
+
+
 def create_omni(args, enforce_eager=True, engine_backend=None):
-    os.environ[CHECKPOINT_PATH_ENV] = str(args.output_dir / "vllm-transformer.ait")
+    os.environ[CHECKPOINT_PATH_ENV] = str(get_checkpoint_path(args.output_dir))
     omni_args = {
         "model": args.model,
         "diffusion_load_format": "default",  # Native implementation, not the Diffusers adapter.
