@@ -32,9 +32,10 @@ print("\n" + "\n".join(sorted( \
     if dist.metadata["Name"].lower().replace("_", "-").startswith(prefixes) \
 )))' >> "${PIP_CONSTRAINT}"
 
-# vLLM 0.34 pins CUTLASS DSL 4.8.0, which differs from the version that NGC pins.
-# Allow its companion packages to resolve together without unpinning the CUDA runtime or PyTorch.
-RUN sed -i -E '/^nvidia[-_]cutlass[-_]dsl/d' "${PIP_CONSTRAINT}"
+# vLLM 0.34 pins CUTLASS DSL 4.8.0, which differs from the version that NGC pins, and requires
+# cuDNN frontend 1.31.0 or later to replay CUDA graphs correctly; NGC 26.09 pins 1.28.0.
+# Allow these packages to resolve without unpinning the CUDA runtime or PyTorch.
+RUN sed -i -E '/^nvidia[-_](cutlass[-_]dsl|cudnn[-_]frontend)/d' "${PIP_CONSTRAINT}"
 
 # Build vLLM against the PyTorch and CUDA stack provided by the NGC image.
 RUN git clone --branch "v${VLLM_VERSION}" --depth 1 https://github.com/vllm-project/vllm.git /tmp/vllm && \
