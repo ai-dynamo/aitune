@@ -5,7 +5,7 @@
 from contextlib import closing
 
 from vllm.config import set_current_vllm_config
-from vllm_inference import CHECKPOINT_PATH, NUM_GPUS, OUTPUT_DIR, PARALLEL_CONFIG, PROMPT, generate
+from vllm_benchmark import CHECKPOINT_PATH, NUM_GPUS, OUTPUT_DIR, PARALLEL_CONFIG, PROMPT, generate
 from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
 from vllm_omni.diffusion.forward_context import set_forward_context
 from vllm_omni.diffusion.worker.diffusion_model_runner import DiffusionModelRunner
