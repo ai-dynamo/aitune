@@ -51,6 +51,9 @@ workflows:
     '.github/workflows/schedule.nightly.yml': []
     '.github/workflows/schedule.stale.yml':
         - 'actions/stale@v11.0.0'
+    '.github/workflows/sonarqube.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'sonarsource/sonarqube-scan-action@v8.5.1'
     '.github/workflows/tag.docs.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.1'
@@ -127,3 +130,8 @@ dependencies:
         commit: 'sha1-2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2'
         owner_id: 9919
         repo_id: 259445878
+    'sonarsource/sonarqube-scan-action@v8.5.1':
+        ref: 'v8.5.1'
+        commit: 'sha1-70bad232163b09d998ea0707ee80c0ec80798c16'
+        owner_id: 545988
+        repo_id: 366408409
