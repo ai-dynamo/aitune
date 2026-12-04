@@ -42,7 +42,13 @@ BACKENDS_CONFIG = {
         "trt-default": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=1),
         "trt-linear-8": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=8),
         "trt-log-8": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=8),
-    }
+    },
+    "16_buckets": {
+        "ait-ort-cuda": None,
+        "trt-default": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=1),
+        "trt-linear-16": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=16),
+        "trt-log-16": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=16),
+    },
 
     # "trt-manual-3": [
     #     TensorRTProfile().add_input_shape("input_ids", (32, 32), (32, 64), (32, 96)).add_input_shape("attention_mask", (32, 32), (32, 64), (32, 96)),
