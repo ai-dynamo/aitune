@@ -519,6 +519,29 @@ def test_ensure_enough_samples_empty_dataset():
     assert dataset == []
 
 
+def test_ensure_enough_samples_empty_torch_dataset():
+    dataset = torch.utils.data.TensorDataset(torch.empty(0, 3))
+
+    samples = ensure_enough_samples(dataset, 10)
+
+    assert samples == []
+
+
+def test_ensure_enough_samples_empty_torch_dataset_in_dataloader_factory():
+    dataloader = DataLoaderFactory(torch.utils.data.TensorDataset(torch.empty(0, 3)))
+
+    limited = ensure_enough_samples(dataloader, 10)
+
+    assert isinstance(limited, DataLoaderFactory)
+    assert limited.dataset == []
+
+
+@pytest.mark.parametrize("dataset", [[], torch.utils.data.TensorDataset(torch.empty(0, 3))])
+def test_samples_generator_rejects_empty_dataset(dataset):
+    with pytest.raises(ValueError, match="Dataset is empty"):
+        list(samples_generator(dataset, [1]))
+
+
 @pytest.mark.parametrize(
     ("label", "expected_dtype"),
     [

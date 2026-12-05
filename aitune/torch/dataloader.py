@@ -347,7 +347,12 @@ class SingleBatchDatasetWrapper(torch.utils.data.Dataset):
         Args:
             dataset: The dataset to wrap.
             batch_size: The batch size.
+
+        Raises:
+            ValueError: If the dataset has no samples to repeat.
         """
+        if len(dataset) == 0:
+            raise ValueError("Dataset is empty; provide at least one sample to build a batch")
         self.dataset = dataset
         self.batch_size = batch_size
 
@@ -563,6 +568,9 @@ def ensure_enough_samples(
                 limited_dataset.append(dataset[index])
                 index += 1
             except IndexError:
+                if index == 0:
+                    # an empty map-style dataset has no samples to cycle over
+                    break
                 index = 0
 
         return limited_dataset
