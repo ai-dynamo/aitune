@@ -377,7 +377,6 @@ class PatchedModule:
 
         formatted_params = format_num_parameters(params)
         self._name += f" 📊{formatted_params}"
-        self._call_count = 1
         if PatchedModule.stack:
             parent = PatchedModule.stack[-1]
             if parent._level + 1 < config.max_depth_level:
@@ -406,11 +405,16 @@ class PatchedModule:
         PatchedModule.stack.append(self)
         try:
             self._restore_original_forward()
-            result = self._wrapper(*args, **kwargs)
-            self._proxy_forward()
+            try:
+                result = self._wrapper(*args, **kwargs)
+            finally:
+                # Reinstall the proxy and hooks even if forward raises, so later calls keep running them.
+                self._proxy_forward()
         finally:
             PatchedModule.stack.pop()
 
+        # Count the first call only once it succeeded; a failed call recorded no sample.
+        self._call_count = 1
         self._tune_on_init()
 
         return result
@@ -446,8 +450,11 @@ class PatchedModule:
             return self._original_forward(*args, **kwargs)
 
         self._restore_original_forward()
-        result = self._wrapper(*args, **kwargs)
-        self._proxy_forward()
+        try:
+            result = self._wrapper(*args, **kwargs)
+        finally:
+            # Reinstall the proxy and hooks even if forward raises, so later calls keep running them.
+            self._proxy_forward()
         self._call_count += 1
 
         if config.mode == JITMode.TUNE_EAGER or (
