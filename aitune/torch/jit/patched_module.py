@@ -406,8 +406,11 @@ class PatchedModule:
         PatchedModule.stack.append(self)
         try:
             self._restore_original_forward()
-            result = self._wrapper(*args, **kwargs)
-            self._proxy_forward()
+            try:
+                result = self._wrapper(*args, **kwargs)
+            finally:
+                # Reinstall the proxy and hooks even if forward raises, so later calls keep running them.
+                self._proxy_forward()
         finally:
             PatchedModule.stack.pop()
 
@@ -446,8 +449,11 @@ class PatchedModule:
             return self._original_forward(*args, **kwargs)
 
         self._restore_original_forward()
-        result = self._wrapper(*args, **kwargs)
-        self._proxy_forward()
+        try:
+            result = self._wrapper(*args, **kwargs)
+        finally:
+            # Reinstall the proxy and hooks even if forward raises, so later calls keep running them.
+            self._proxy_forward()
         self._call_count += 1
 
         if config.mode == JITMode.TUNE_EAGER or (
