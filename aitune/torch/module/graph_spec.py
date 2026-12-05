@@ -150,6 +150,21 @@ class GraphSpec:
                 max_shape.append(dimension.max)
         return min_shape, opt_shape, max_shape
 
+    def get_shared_batch_size_range(self) -> tuple[int, int] | None:
+        """Return the logical batch range accepted by every batched input.
+
+        Explicit ``BatchDim`` definitions and inferred axes divided by their multipliers each give a range;
+        the result is their intersection. Return None when no input has a batch axis or the ranges do not overlap.
+        """
+        ranges = tuple(self._iter_batch_size_ranges(normalized=True))
+        if not ranges:
+            return None
+        min_batch = max(minimum for minimum, _ in ranges)
+        max_batch = min(maximum for _, maximum in ranges)
+        if min_batch > max_batch:
+            return None
+        return min_batch, max_batch
+
     def get_effective_output_shapes(self, tensor_spec: TensorSpec) -> tuple[list[int], list[int]]:
         """Return output bounds using the effective logical input batch range.
 
@@ -187,13 +202,19 @@ class GraphSpec:
         """Get max batch size from input spec.
 
         Args:
-            normalized: Flag to normalize the batch size against the global batch size.
+            normalized: Divide each batch axis by its multiplier to return the logical batch size that
+                ``make_batch`` accepts. Otherwise return the largest recorded batch axis size.
         """
         return max((max_size for _, max_size in self._iter_batch_size_ranges(normalized)), default=1)
 
-    def get_min_batch_size(self) -> int | None:
-        """Get min batch size from input spec."""
-        return min((min_size for min_size, _ in self._iter_batch_size_ranges()), default=None)
+    def get_min_batch_size(self, normalized: bool = False) -> int | None:
+        """Get min batch size from input spec.
+
+        Args:
+            normalized: Divide each batch axis by its multiplier to return the logical batch size that
+                ``make_batch`` accepts. Otherwise return the smallest recorded batch axis size.
+        """
+        return min((min_size for min_size, _ in self._iter_batch_size_ranges(normalized)), default=None)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert the graph specification to a serializable dictionary."""

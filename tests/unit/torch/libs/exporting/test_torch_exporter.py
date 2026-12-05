@@ -194,6 +194,23 @@ def test_export_supports_different_batch_axis_multipliers():
         torch.testing.assert_close(actual, expected)
 
 
+def test_explicit_ranges_accept_doubled_batch_recorded_above_one():
+    # The module receives a doubled batch, recorded at logical batch sizes 2 and 3.
+    model = torch.nn.Linear(4, 4).eval()
+    samples = [
+        ((torch.ones(4, 4),), {}),
+        ((torch.ones(6, 4),), {}),
+    ]
+    graph_spec = make_graph_spec(model.forward, samples[0], model(*samples[0][0]), batch_size=2)
+    update_input_spec(graph_spec, samples[1], batch_size=3)
+
+    export_result = TorchExporter(use_dynamic=False, strict=False).export(model, samples[0], graph_spec)
+    exported_module = export_result.exported_program.module()
+
+    for args, _ in samples:
+        torch.testing.assert_close(exported_module(*args), (model(*args),))
+
+
 @pytest.fixture
 def dtensor_spec_registry():
     """Remove the process-wide DTensorSpec registration added by an export."""
