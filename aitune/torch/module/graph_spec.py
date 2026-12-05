@@ -150,6 +150,21 @@ class GraphSpec:
                 max_shape.append(dimension.max)
         return min_shape, opt_shape, max_shape
 
+    def get_shared_batch_size_range(self) -> tuple[int, int] | None:
+        """Return the logical batch range accepted by every batched input.
+
+        Explicit ``BatchDim`` definitions and inferred axes divided by their multipliers each give a range;
+        the result is their intersection. Return None when no input has a batch axis or the ranges do not overlap.
+        """
+        ranges = tuple(self._iter_batch_size_ranges(normalized=True))
+        if not ranges:
+            return None
+        min_batch = max(minimum for minimum, _ in ranges)
+        max_batch = min(maximum for _, maximum in ranges)
+        if min_batch > max_batch:
+            return None
+        return min_batch, max_batch
+
     def get_effective_output_shapes(self, tensor_spec: TensorSpec) -> tuple[list[int], list[int]]:
         """Return output bounds using the effective logical input batch range.
 

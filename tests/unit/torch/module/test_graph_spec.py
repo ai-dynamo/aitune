@@ -246,6 +246,22 @@ def test_get_min_batch_size_normalized_divides_batch_axes_by_multipliers():
     assert (graph_spec.get_min_batch_size(normalized=True), graph_spec.get_max_batch_size(normalized=True)) == (2, 3)
 
 
+def test_get_shared_batch_size_range_intersects_explicit_and_inferred_ranges():
+    def forward(x, y):
+        return x
+
+    # x receives a doubled batch, recorded at logical batch sizes 3 and 4.
+    graph_spec = make_graph_spec(forward, ((torch.randn(6, 3), torch.randn(3, 3)), {}), batch_size=3)
+    update_input_spec(graph_spec, ((torch.randn(8, 3), torch.randn(4, 3)), {}), batch_size=4)
+    assert graph_spec.get_shared_batch_size_range() == (3, 4)
+
+    graph_spec.dynamic_shapes = {"y": (BatchDim("batch", min=4, opt=4, max=8), 3)}
+    assert graph_spec.get_shared_batch_size_range() == (4, 4)
+
+    graph_spec.dynamic_shapes = {"y": (BatchDim("batch", min=5, opt=6, max=8), 3)}
+    assert graph_spec.get_shared_batch_size_range() is None
+
+
 def test_get_min_batch_size_returns_none_without_batch_axes():
     graph_spec = _graph_spec()
 

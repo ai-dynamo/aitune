@@ -208,7 +208,7 @@ def test_max_throughput_strategy_max_batch_size_in_graph_spec(torch_device, tmp_
 
 
 def test_max_throughput_profiles_logical_batch_sizes_for_scaled_batch_axes(torch_device, tmp_path):
-    """Batch sizes passed to profiling are logical, so make_batch stays within the recorded range."""
+    """Batch sizes passed to profiling are logical, so make_batch does not exceed the recorded maximum."""
     strategy = MaxThroughputStrategy(backends=[SleepBackend(sleep_time=1e-5)], profiling_config=_profiling_config())
     strategy.enable_performance_validation(False)
     strategy.enable_find_max_batch_size(False)
