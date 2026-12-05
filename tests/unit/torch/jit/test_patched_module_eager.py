@@ -634,14 +634,15 @@ def test_jit_hooks_and_patching_survive_forward_exception(failing_call):
     with pytest.raises(RuntimeError, match="forward failed"):
         module(x, fail=True)
     patched = PatchedModule.heads[0]
-    call_count = patched._call_count
+    # The failed call must not be counted: only the successful calls before it are.
+    assert patched._call_count == failing_call
 
     hooks_history.clear()
     module(x)
 
     assert hooks_history == ["pre_hook", "forward_hook"]
     assert patched._state == ModuleState.RECORDING
-    assert patched._call_count == call_count + 1
+    assert patched._call_count == failing_call + 1
     assert len(module._forward_pre_hooks) == 1
     assert len(module._forward_hooks) == 1
 
