@@ -377,7 +377,6 @@ class PatchedModule:
 
         formatted_params = format_num_parameters(params)
         self._name += f" 📊{formatted_params}"
-        self._call_count = 1
         if PatchedModule.stack:
             parent = PatchedModule.stack[-1]
             if parent._level + 1 < config.max_depth_level:
@@ -414,6 +413,8 @@ class PatchedModule:
         finally:
             PatchedModule.stack.pop()
 
+        # Count the first call only once it succeeded; a failed call recorded no sample.
+        self._call_count = 1
         self._tune_on_init()
 
         return result
