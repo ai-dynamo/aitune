@@ -204,6 +204,17 @@ def test_prepare_export_sample_uses_smallest_valid_batch(min_batch_size, max_bat
     assert tensor.shape == (max_batch_size, 3)
 
 
+def test_prepare_export_sample_keeps_scaled_batch_axes_in_recorded_range():
+    # A module that receives a doubled batch, recorded at logical batch sizes 2 and 3.
+    sample = ((torch.randn(4, 8),), {})
+    graph_spec = make_graph_spec(single_input, sample, batch_size=2)
+    update_input_spec(graph_spec, ((torch.randn(6, 8),), {}), batch_size=3)
+
+    args, _ = prepare_export_sample(sample, graph_spec)
+
+    assert args[0].shape == (4, 8)
+
+
 def test_prepare_export_sample_preserves_keyword_call_layout():
     first = torch.randn(1, 4)
     second = torch.randn(2, 4)

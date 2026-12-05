@@ -10,7 +10,7 @@ from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec
 from aitune.torch.module.forward_signature import ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_metadata import SampleMetadata
-from tests.utilities.helpers import make_input_metadata
+from tests.utilities.helpers import make_graph_spec, make_input_metadata, update_input_spec
 
 
 def _forward(x, y):
@@ -232,6 +232,18 @@ def test_get_min_batch_size_returns_smallest_local_batch_axis():
     )
 
     assert graph_spec.get_min_batch_size() == 1
+
+
+def test_get_min_batch_size_normalized_divides_batch_axes_by_multipliers():
+    def forward(x):
+        return x
+
+    # A module that receives a doubled batch, recorded at logical batch sizes 2 and 3.
+    graph_spec = make_graph_spec(forward, ((torch.randn(4, 3),), {}), batch_size=2)
+    update_input_spec(graph_spec, ((torch.randn(6, 3),), {}), batch_size=3)
+
+    assert (graph_spec.get_min_batch_size(), graph_spec.get_max_batch_size()) == (4, 6)
+    assert (graph_spec.get_min_batch_size(normalized=True), graph_spec.get_max_batch_size(normalized=True)) == (2, 3)
 
 
 def test_get_min_batch_size_returns_none_without_batch_axes():

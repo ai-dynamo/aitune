@@ -4,6 +4,7 @@
 from unittest.mock import MagicMock
 
 import pytest
+import torch
 
 from aitune.torch import Module, PerformanceValidationMode
 from aitune.torch.backend import Backend
@@ -26,7 +27,7 @@ from aitune.torch.tune_strategy.max_throughput_strategy import MaxThroughputProf
 from aitune.torch.tuning import tune
 from tests.toy_backends import BuildFailsBackend, SleepBackend
 from tests.toy_models.torch_models import ToyTorchModel
-from tests.utilities.helpers import requires_cuda
+from tests.utilities.helpers import make_graph_spec, make_sample_store, requires_cuda, update_input_spec
 
 
 @pytest.fixture
@@ -204,6 +205,34 @@ def test_max_throughput_strategy_max_batch_size_in_graph_spec(torch_device, tmp_
     # Verify tensor specs were updated with max batch size info
     for tensor_spec in graph_spec.input_spec.tensor_specs:
         assert tensor_spec.max_shape[0] == 8
+
+
+def test_max_throughput_profiles_logical_batch_sizes_for_scaled_batch_axes(torch_device, tmp_path):
+    """Batch sizes passed to profiling are logical, so make_batch stays within the recorded range."""
+    strategy = MaxThroughputStrategy(backends=[SleepBackend(sleep_time=1e-5)], profiling_config=_profiling_config())
+    strategy.enable_performance_validation(False)
+    strategy.enable_find_max_batch_size(False)
+    strategy.enable_correctness_check(False)
+
+    # The module receives a doubled batch, recorded at logical batch sizes 2 and 3.
+    model = torch.nn.Linear(4, 4).to(torch_device)
+    sample = ((torch.randn(4, 4, device=torch_device),), {})
+    graph_spec = make_graph_spec(model, sample, batch_size=2)
+    update_input_spec(graph_spec, ((torch.randn(6, 4, device=torch_device),), {}), batch_size=3)
+    samples = make_sample_store([sample], tmp_path)
+
+    profiled_rows = []
+
+    def mock_measure(backend, name, graph_spec, samples, profiling_cfg):
+        for batch_size in profiling_cfg.batch_sizes:
+            (batch,), _ = graph_spec.make_batch(*samples[0], batch_size=batch_size)
+            profiled_rows.append(batch.shape[0])
+        return MaxThroughputProfilingResult(throughput=1.0, latency=1.0, selected_batch_size=1)
+
+    strategy._measure = mock_measure
+    strategy.tune(model, "test", graph_spec, samples, torch_device, tmp_path)
+
+    assert profiled_rows == [2, 4]
 
 
 @requires_cuda

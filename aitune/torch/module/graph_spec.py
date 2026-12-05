@@ -187,13 +187,19 @@ class GraphSpec:
         """Get max batch size from input spec.
 
         Args:
-            normalized: Flag to normalize the batch size against the global batch size.
+            normalized: Divide each batch axis by its multiplier to return the logical batch size that
+                ``make_batch`` accepts. Otherwise return the largest recorded batch axis size.
         """
         return max((max_size for _, max_size in self._iter_batch_size_ranges(normalized)), default=1)
 
-    def get_min_batch_size(self) -> int | None:
-        """Get min batch size from input spec."""
-        return min((min_size for min_size, _ in self._iter_batch_size_ranges()), default=None)
+    def get_min_batch_size(self, normalized: bool = False) -> int | None:
+        """Get min batch size from input spec.
+
+        Args:
+            normalized: Divide each batch axis by its multiplier to return the logical batch size that
+                ``make_batch`` accepts. Otherwise return the smallest recorded batch axis size.
+        """
+        return min((min_size for min_size, _ in self._iter_batch_size_ranges(normalized)), default=None)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert the graph specification to a serializable dictionary."""

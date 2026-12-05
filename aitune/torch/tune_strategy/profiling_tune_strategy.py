@@ -246,8 +246,9 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
                 sink=self._sink,
             )
 
-        batching = graph_spec.input_spec.has_batch_axis() and graph_spec.get_max_batch_size() > 1
-        max_batch_size = graph_spec.get_max_batch_size()
+        # Profiling passes batch sizes to make_batch, which scales each batch axis by its multiplier.
+        max_batch_size = graph_spec.get_max_batch_size(normalized=True)
+        batching = graph_spec.input_spec.has_batch_axis() and max_batch_size > 1
         profiling_cfg = self._get_profiling_config(batching, max_batch_size)
 
         baseline_cache_dir = cache_dir / "baseline"
@@ -306,8 +307,9 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
             graph_spec.name,
             sink=self._sink,
         )
-        batching = graph_spec.input_spec.has_batch_axis() and graph_spec.get_max_batch_size() > 1
-        max_batch_size = graph_spec.get_max_batch_size()
+        # Profiling passes batch sizes to make_batch, which scales each batch axis by its multiplier.
+        max_batch_size = graph_spec.get_max_batch_size(normalized=True)
+        batching = graph_spec.input_spec.has_batch_axis() and max_batch_size > 1
 
         best = self._run_backends(module, name, graph_spec, samples, device, cache_dir, batching, max_batch_size)
         winner = self._resolve_winner(best)
