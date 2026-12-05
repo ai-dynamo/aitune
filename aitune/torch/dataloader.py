@@ -61,7 +61,11 @@ from typing import Any
 import numpy as np
 import torch
 
+from aitune.exceptions import AITuneEmptyDatasetError
+
 DatasetLike = Sequence | torch.utils.data.Dataset
+
+_EMPTY_DATASET_MESSAGE = "Dataset is empty; provide at least one sample to build a batch"
 
 
 class DataLoaderFactory:
@@ -97,7 +101,14 @@ class DataLoaderFactory:
         self.num_workers = num_workers
 
     def create_dataloader(self, batch_size: int) -> torch.utils.data.DataLoader:
-        """Create a DataLoader from the configuration."""
+        """Create a DataLoader from the configuration.
+
+        Raises:
+            AITuneEmptyDatasetError: If the dataset has no samples.
+        """
+        if len(self.dataset) == 0:
+            raise AITuneEmptyDatasetError(_EMPTY_DATASET_MESSAGE)
+
         if isinstance(self.dataset, DynamicShapeDataset):
             return torch.utils.data.DataLoader(
                 _DynamicShapeDatasetWrapper(self.dataset, batch_size),
@@ -347,7 +358,12 @@ class SingleBatchDatasetWrapper(torch.utils.data.Dataset):
         Args:
             dataset: The dataset to wrap.
             batch_size: The batch size.
+
+        Raises:
+            AITuneEmptyDatasetError: If the dataset has no samples to repeat.
         """
+        if len(dataset) == 0:
+            raise AITuneEmptyDatasetError(_EMPTY_DATASET_MESSAGE)
         self.dataset = dataset
         self.batch_size = batch_size
 
@@ -563,6 +579,9 @@ def ensure_enough_samples(
                 limited_dataset.append(dataset[index])
                 index += 1
             except IndexError:
+                if index == 0:
+                    # an empty map-style dataset has no samples to cycle over
+                    break
                 index = 0
 
         return limited_dataset
