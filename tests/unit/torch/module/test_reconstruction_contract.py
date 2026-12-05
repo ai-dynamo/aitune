@@ -22,6 +22,37 @@ class Result:
     metadata: list
 
 
+@pytest.mark.parametrize("with_projection", [False, True], ids=["hidden-first", "pooled-first"])
+def test_text_encoder_output_reconstruction_preserves_positional_and_named_access(with_projection):
+    from transformers.modeling_outputs import BaseModelOutputWithPooling
+    from transformers.models.clip.modeling_clip import CLIPTextModelOutput
+
+    hidden = torch.ones(2, 3, 4)
+    pooled = torch.ones(2, 4)
+    states = (hidden * 0.5, hidden)
+    if with_projection:
+        output = CLIPTextModelOutput(text_embeds=pooled, last_hidden_state=hidden, hidden_states=states)
+    else:
+        output = BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled, hidden_states=states)
+    metadata = SampleMetadata.from_outputs(output)
+    template = metadata.without_tensors(output)
+
+    # Reuse the tensor-free template as backends do, with distinct results on consecutive calls.
+    for offset in (2, 3):
+        replacements = tuple(tensor + offset for tensor in metadata.flatten_tensors(output))
+        restored = metadata.unflatten_tensors(replacements, template)
+
+        assert type(restored) is type(output)
+        assert tuple(restored.keys()) == tuple(output.keys())
+        assert restored.attentions is None
+        for index, key in enumerate(output):
+            assert restored[index] is restored[key]
+            assert restored[key] is getattr(restored, key)
+        assert isinstance(restored[0], torch.Tensor)
+        for actual, replacement in zip(metadata.flatten_tensors(restored), replacements, strict=True):
+            assert actual is replacement
+
+
 @pytest.mark.parametrize("tensor_template", [False, True])
 def test_reconstruction_preserves_types_and_isolates_consecutive_calls(tensor_template):
     Pair = namedtuple("Pair", ("first", "second"))
