@@ -224,7 +224,7 @@ class TorchTensorRTAotBackend(Backend[TorchTensorRTAotBackendConfig]):
             export_result = TorchExporter(
                 use_dynamic=False,
                 strict=False,
-                fallback_to_dynamic_hints=True,
+                fallback_to_dynamic_hints=False,
             ).export(
                 model,
                 samples[0],
