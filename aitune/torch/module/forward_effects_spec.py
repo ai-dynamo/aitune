@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Record the Python behavior that must surround a flat compiled module call.
+"""Record input changes, input/output aliases, and output contents around a flat compiled call.
 
 For example, a module can update a cache without returning it::
 
@@ -128,7 +128,11 @@ class OutputInputAlias:
 
 @dataclass(frozen=True)
 class ForwardEffectsSpec:
-    """Recorded output structure and input changes for one graph.
+    """Recorded output contents, input changes, and aliases for one graph.
+
+    SampleMetadata owns tensor paths, flat tensor order, and ordered-container schema. This
+    specification supplies template contents and observable effects; output reconstruction uses
+    the metadata passed to restore_outputs rather than deriving schema from those contents.
 
     Recording creates this contract on the first call for an input graph. Later
     calls must agree on which inputs change, how they change, and which outputs
@@ -159,7 +163,8 @@ class ForwardEffectsSpec:
         operation. Strict matching can reject different starting values but cannot make that update dynamic.
 
     Attributes:
-        output_template: Python output structure with tensor and aliased-object placeholders.
+        output_template: Copied output contents with tensor and aliased-object placeholders.
+            SampleMetadata owns the recorded ordered-container schema used during reconstruction.
         input_mutations: Input leaf changes and the compiled output indices or constants that restore them.
         output_input_aliases: Outputs that must reuse current input objects after their state is restored.
         ignored_input_paths: Post-call ignored objects whose paths and descendants are excluded from
