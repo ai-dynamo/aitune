@@ -22,6 +22,7 @@ from aitune.torch.backend.backend import (
     BuildMode,
     ExecutionMode,
 )
+from aitune.torch.backend.torch_tensorrt_config import CompilationSettings, TorchTensorRTConfig, torch_tensorrt
 from aitune.torch.backend.torch_tensorrt_logging import torch_tensorrt_errors, torch_tensorrt_warnings
 from aitune.torch.checkpoint.artifact import ArtifactPath
 from aitune.torch.distributed import distributed_output_path
@@ -32,32 +33,6 @@ from aitune.torch.utils.cuda_utils import assert_is_available as assert_cuda_is_
 from aitune.torch.utils.cuda_utils import get_device as get_cuda_device
 from aitune.torch.utils.module import move_module_to_device
 from aitune.torch.utils.tensor import format_tensor_name
-
-try:
-    import torch_tensorrt
-    from torch_tensorrt.dynamo import CompilationSettings as TorchTensorRTConfig
-except (ImportError, RuntimeError, OSError):
-    torch_tensorrt = None
-
-    @dataclass
-    class TorchTensorRTConfig:
-        """Fallback settings matching upstream defaults when torch_tensorrt is unavailable.
-
-        Attributes:
-            workspace_size: TensorRT workspace size. Defaults to 0.
-            use_distributed_mode_trace: Enable distributed tracing. Defaults to False.
-            min_block_size: Minimum number of operators in a TensorRT block. Defaults to 5.
-            disable_tf32: Whether to disable TF32 in TensorRT layers. Defaults to False.
-            require_full_compilation: Whether to require one TensorRT engine for the whole graph.
-                Defaults to False.
-        """
-
-        workspace_size: int = 0
-        use_distributed_mode_trace: bool = False
-        min_block_size: int = 5
-        disable_tf32: bool = False
-        require_full_compilation: bool = False
-
 
 _TORCH_TENSORRT_MISSING = "torch-tensorrt is not installed. Please install `torch-tensorrt`."
 
@@ -89,7 +64,7 @@ class TorchTensorRTAotBackendConfig(BackendConfig):
         pickle_protocol: Pickle protocol for saved compiled artifacts. Defaults to 5.
     """
 
-    compile_config: TorchTensorRTConfig = field(default_factory=TorchTensorRTConfig)
+    compile_config: CompilationSettings = field(default_factory=TorchTensorRTConfig)
     pickle_protocol: int = 5
 
     def describe(self) -> str:

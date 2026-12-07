@@ -17,15 +17,11 @@ The Torch-TensorRT AOT (Ahead-Of-Time) backend exports models with `torch.export
 ## Quick Start
 
 ```python
-from aitune.torch.backend import TorchTensorRTAotBackend, TorchTensorRTAotBackendConfig
-from torch_tensorrt.dynamo import CompilationSettings
 import aitune.torch as ait
+from aitune.torch.backend import TorchTensorRTAotBackend
 
 # Configure backend
-config = TorchTensorRTAotBackendConfig(
-    compile_config=CompilationSettings(),
-)
-backend = TorchTensorRTAotBackend(config)
+backend = TorchTensorRTAotBackend()
 
 # Use in tuning
 from aitune.torch.tune_strategy import OneBackendStrategy
@@ -57,7 +53,7 @@ class TorchTensorRTAotBackendConfig(BackendConfig):
 Compilation settings:
 
 ```python
-from aitune.torch.backend import TorchTensorRTConfig
+from aitune.torch.backend import TorchTensorRTAotBackendConfig, TorchTensorRTConfig
 
 config = TorchTensorRTAotBackendConfig(
     compile_config=TorchTensorRTConfig(
@@ -66,9 +62,14 @@ config = TorchTensorRTAotBackendConfig(
 )
 ```
 
-By default, the engine matches the model's loaded dtype. Torch-TensorRT 2.15 rejects `enabled_precisions` and `use_explicit_typing`. To request FP16 kernels, use `enable_autocast=True` with `autocast_low_precision_type`:
+`TorchTensorRTConfig` defaults to `truncate_double=True`, so TensorRT casts float64 engine inputs and weights to float32.
+Set `truncate_double=False` to disable this conversion. If you pass a native Torch-TensorRT `CompilationSettings` instance, AITune uses its settings unchanged.
+
+Torch-TensorRT 2.15 rejects `enabled_precisions` and `use_explicit_typing`. To request FP16 kernels, use `enable_autocast=True` with `autocast_low_precision_type`:
 
 ```python
+import torch
+
 config = TorchTensorRTAotBackendConfig(
     compile_config=TorchTensorRTConfig(
         enable_autocast=True,

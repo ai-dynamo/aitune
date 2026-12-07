@@ -12,6 +12,7 @@ import torch.nn as nn
 
 from aitune.exceptions import AITuneError
 from aitune.torch.backend.backend import Backend, BackendConfig, BackendState, BuildMode, ExecutionMode
+from aitune.torch.backend.torch_tensorrt_config import CompilationSettings, TorchTensorRTConfig, torch_tensorrt
 from aitune.torch.backend.torch_tensorrt_logging import torch_tensorrt_warnings
 from aitune.torch.distributed import distributed_output_path
 from aitune.torch.module.graph_spec import GraphSpec
@@ -21,30 +22,6 @@ from aitune.torch.utils.cuda_utils import get_device as get_cuda_device
 from aitune.torch.utils.memory import gc_collect
 from aitune.torch.utils.module import move_module_to_device
 from aitune.torch.utils.torch_compile import resolve_compile_dynamic
-
-try:
-    import torch_tensorrt
-    from torch_tensorrt.dynamo import CompilationSettings as TorchTensorRTConfig
-except (ImportError, RuntimeError, OSError):
-    torch_tensorrt = None
-
-    @dataclass
-    class TorchTensorRTConfig:
-        """Fallback settings matching upstream defaults when torch_tensorrt is unavailable.
-
-        Attributes:
-            workspace_size: TensorRT workspace size. Defaults to 0.
-            min_block_size: Minimum number of operators in a TensorRT block. Defaults to 5.
-            disable_tf32: Whether to disable TF32 in TensorRT layers. Defaults to False.
-            require_full_compilation: Whether to require one TensorRT engine for the whole graph.
-                Defaults to False.
-        """
-
-        workspace_size: int = 0
-        min_block_size: int = 5
-        disable_tf32: bool = False
-        require_full_compilation: bool = False
-
 
 logger = getLogger(__name__)
 
@@ -59,8 +36,6 @@ def assert_torch_tensorrt():
 class TorchTensorRTJitBackendConfig(BackendConfig):
     """Configuration for torch.compile(backend="torch_tensorrt").
 
-    Defaults preserve torch.compile behavior unless callers opt into stricter compilation options.
-
     Attributes:
         compile_config: Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig().
         fullgraph: Whether to require full-graph compilation. Defaults to False.
@@ -69,7 +44,7 @@ class TorchTensorRTJitBackendConfig(BackendConfig):
         autocast_dtype: Autocast dtype to use when autocast is enabled. Defaults to None.
     """
 
-    compile_config: TorchTensorRTConfig = field(default_factory=TorchTensorRTConfig)
+    compile_config: CompilationSettings = field(default_factory=TorchTensorRTConfig)
     fullgraph: bool = False
     dynamic: bool | None = None
     autocast_enabled: bool = False

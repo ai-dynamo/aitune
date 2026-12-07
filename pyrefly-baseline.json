@@ -519,13 +519,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "aitune/torch/backend/torch_tensorrt_aot_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `TorchTensorRTConfig` has no attribute `device`",
-      "severity": "error"
-    },
-    {
       "column": 24,
       "path": "aitune/torch/backend/torch_tensorrt_jit_backend.py",
       "name": "not-callable",
@@ -1331,13 +1324,6 @@
       "severity": "error"
     },
     {
-      "column": 75,
-      "path": "examples/FLUX/flux/tune.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `truncate_double` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "examples/FLUX/flux/tune.py",
       "name": "missing-attribute",
@@ -1877,31 +1863,10 @@
       "severity": "error"
     },
     {
-      "column": 32,
-      "path": "tests/functional/pytorch/005_aitune_torch_tune_resnet_torch_tensorrt_aot_backend_test.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `CompilationSettings | aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig` is not assignable to parameter `compile_config` with type `CompilationSettings | aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTConfig` in function `aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTAotBackendConfig.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 21,
       "path": "tests/functional/pytorch/005_aitune_torch_tune_resnet_torch_tensorrt_aot_backend_test.py",
       "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `use_python_runtime` in function `torch_tensorrt.dynamo._settings.CompilationSettings.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/functional/pytorch/005_aitune_torch_tune_resnet_torch_tensorrt_aot_backend_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `use_python_runtime` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/functional/pytorch/005_aitune_torch_tune_resnet_torch_tensorrt_aot_backend_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `assume_dynamic_shape_support` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
+      "concise_description": "Unexpected keyword argument `use_python_runtime` in function `aitune.torch.backend.torch_tensorrt_config.TorchTensorRTConfig.__init__`",
       "severity": "error"
     },
     {
@@ -2017,20 +1982,6 @@
       "severity": "error"
     },
     {
-      "column": 54,
-      "path": "tests/functional/pytorch/044_aitune_torch_nested_shapes_torch_tensorrt_aot_backend_test.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `CompilationSettings | aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig` is not assignable to parameter `compile_config` with type `CompilationSettings | aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTConfig` in function `aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTAotBackendConfig.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 74,
-      "path": "tests/functional/pytorch/044_aitune_torch_nested_shapes_torch_tensorrt_aot_backend_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `truncate_double` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 31,
       "path": "tests/functional/pytorch/049_aitune_kernel_selector_backend_for_attention_test.py",
       "name": "missing-attribute",
@@ -2049,27 +2000,6 @@
       "path": "tests/functional/pytorch/050_aitune_kernel_selector_backend_distributed_plan_test.py",
       "name": "bad-assignment",
       "concise_description": "`type[RankPlanOptimizer]` is not assignable to attribute `_create_optimizer` with type `() -> KernelOptimizer`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/functional/pytorch/051_aitune_torch_tensorrt_aot_dynamic_hints_fallback_test.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `CompilationSettings | aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig` is not assignable to parameter `compile_config` with type `CompilationSettings | aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTConfig` in function `aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTAotBackendConfig.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/functional/pytorch/051_aitune_torch_tensorrt_aot_dynamic_hints_fallback_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `min_block_size` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/functional/pytorch/051_aitune_torch_tensorrt_aot_dynamic_hints_fallback_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `assume_dynamic_shape_support` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
       "severity": "error"
     },
     {
@@ -2696,13 +2626,6 @@
       "severity": "error"
     },
     {
-      "column": 12,
-      "path": "tests/unit/torch/backend/test_torch_tensorrt_aot_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `TorchTensorRTConfig` has no attribute `timing_cache_path`",
-      "severity": "error"
-    },
-    {
       "column": 24,
       "path": "tests/unit/torch/backend/test_torch_tensorrt_jit_backend.py",
       "name": "bad-argument-type",
@@ -2784,13 +2707,6 @@
       "path": "tests/unit/torch/backend/test_torch_tensorrt_jit_backend.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `TorchTensorRTTestConfig` is not assignable to parameter `compile_config` with type `CompilationSettings | TorchTensorRTConfig` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTJitBackendConfig.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/backend/test_torch_tensorrt_jit_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `TorchTensorRTConfig` has no attribute `timing_cache_path`",
       "severity": "error"
     },
     {

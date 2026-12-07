@@ -25,8 +25,8 @@ from aitune.torch.backend.torch_tensorrt_aot_backend import (
     TorchTensorRTAotBackend,
     TorchTensorRTAotBackendConfig,
 )
+from aitune.torch.backend.torch_tensorrt_config import TorchTensorRTConfig
 from aitune.torch.backend.torch_tensorrt_jit_backend import (
-    TorchTensorRTConfig,
     TorchTensorRTJitBackend,
     TorchTensorRTJitBackendConfig,
 )
