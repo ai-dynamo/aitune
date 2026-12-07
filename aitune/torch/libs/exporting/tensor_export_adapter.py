@@ -16,6 +16,7 @@ from torch.utils import _pytree
 
 from aitune.exceptions import AITuneUserInputError
 from aitune.torch.module.graph_spec import GraphSpec
+from aitune.torch.module.locator import ObjectType
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample
 
@@ -133,6 +134,8 @@ class _ArgumentCopy:
     children: tuple[tuple[Any, _ArgumentCopy], ...] = ()
     # Container entries and instance attributes have separate namespaces, including on named tuples.
     attributes: tuple[tuple[str, _ArgumentCopy], ...] = ()
+    # UserDict entries and aliases of its data attribute must rebuild through the same recipe.
+    backing: _ArgumentCopy | None = None
     # Distinguish an empty completed tuple from a tuple encountered recursively during preparation.
     ready: bool = False
 
@@ -150,16 +153,7 @@ class _ArgumentCopy:
         else:
             result = self._allocate()
             memo[id(self)] = result
-            for key, child in self.children:
-                value = child.rebuild(tensors, memo)
-                if self.kind == "list":
-                    result.append(value)
-                elif self.kind == "ordered_dict":
-                    OrderedDict.__setitem__(result, key, value)
-                elif self.kind == "dict":
-                    result[key] = value
-                else:
-                    UserDict.__setitem__(result, key, value)
+            self._populate(result, tensors, memo)
         for name, child in self.attributes:
             object.__setattr__(result, name, child.rebuild(tensors, memo))
         return result
@@ -169,40 +163,53 @@ class _ArgumentCopy:
             return {}
         if self.kind == "ordered_dict":
             return OrderedDict.__new__(self.value)
-        if self.kind == "user_dict":
-            result = object.__new__(self.value)
-            result.data = {}
-            return result
         if self.kind == "list":
             return []
         return object.__new__(self.value)
 
+    def _populate(self, result: Any, tensors: tuple[torch.Tensor, ...], memo: dict[int, Any]) -> None:
+        if self.kind == "user_dict":
+            if self.backing is None:
+                raise RuntimeError("Export UserDict reconstruction has no backing dictionary recipe")
+            result.data = self.backing.rebuild(tensors, memo)
+            return
+        for key, child in self.children:
+            value = child.rebuild(tensors, memo)
+            if self.kind == "list":
+                result.append(value)
+            elif self.kind == "ordered_dict":
+                OrderedDict.__setitem__(result, key, value)
+            else:
+                result[key] = value
+
 
 def _prepare_argument_copy_from_spec(template: dict[str, Any], input_spec: SampleMetadata) -> _ArgumentCopy:
     """Prepare fallback reconstruction using the recorded tensor input order."""
-    tensor_indices = {
-        tuple(accessor for accessor, _ in locator.path_iter()): index
-        for index, (locator, _) in enumerate(input_spec.tensor_data)
-    }
+    tensor_indices = {tuple(locator.path_iter()): index for index, (locator, _) in enumerate(input_spec.tensor_data)}
     result = _prepare_argument_copy(template, tensor_indices, (), {})
     # A shared container may first be reached through an unrecorded alias. Install every recorded
     # replacement after preparation so all aliases see the current tensor, regardless of visit order.
     for path, index in tensor_indices.items():
         parent = result
-        for accessor in path[:-1]:
-            entries = parent.attributes if parent.kind == "object" else parent.children
-            parent = dict(entries)[accessor]
-        field_name = "attributes" if parent.kind == "object" else "children"
-        entries = dict(getattr(parent, field_name))
-        entries[path[-1]] = _ArgumentCopy("tensor", index)
-        setattr(parent, field_name, tuple(entries.items()))
+        for depth, (accessor, access_kind) in enumerate(path):
+            if parent.kind == "user_dict" and access_kind == ObjectType.DICT:
+                if parent.backing is None:
+                    raise RuntimeError("Export UserDict reconstruction has no backing dictionary recipe")
+                parent = parent.backing
+            field_name = "attributes" if access_kind in (ObjectType.DATACLASS, ObjectType.USER_TYPE) else "children"
+            entries = dict(getattr(parent, field_name))
+            if depth == len(path) - 1:
+                entries[accessor] = _ArgumentCopy("tensor", index)
+                setattr(parent, field_name, tuple(entries.items()))
+            else:
+                parent = entries[accessor]
     return result
 
 
 def _prepare_argument_copy(
     value: Any,
-    tensor_indices: dict[tuple[int | str, ...], int],
-    path: tuple[int | str, ...],
+    tensor_indices: dict[tuple[tuple[int | str, ObjectType], ...], int],
+    path: tuple[tuple[int | str, ObjectType], ...],
     prepared: dict[int, _ArgumentCopy],
 ) -> _ArgumentCopy:
     """Inspect a copied template once, keeping storage operations out of exported forward.
@@ -214,7 +221,8 @@ def _prepare_argument_copy(
         return _ArgumentCopy("tensor", tensor_indices[path])
     if isinstance(value, torch.Tensor):
         raise AITuneUserInputError(
-            f"Export input at {path!r} contains a tensor absent from the graph input specification. "
+            f"Export input at {tuple(accessor for accessor, _ in path)!r} contains a tensor absent "
+            "from the graph input specification. "
             "Expose it as a recorded tensor input or use a supported input state representation."
         )
     # Scalar subclasses may carry mutable attributes, so they cannot be shared as constants across calls.
@@ -230,26 +238,33 @@ def _prepare_argument_copy(
 
     result, items = _argument_copy_items(value, path)
     prepared[id(value)] = result
-    result.children = tuple(
-        (key, _prepare_argument_copy(child, tensor_indices, (*path, key), prepared)) for key, child in items
-    )
+    if result.kind == "user_dict":
+        # Locator exposes mapping keys directly, but data owns the dictionary identity used by aliases.
+        result.backing = _prepare_argument_copy(value.data, tensor_indices, path, prepared)
+    else:
+        access_kind = ObjectType.SEQUENCE if result.kind in ("list", "tuple") else ObjectType.DICT
+        result.children = tuple(
+            (key, _prepare_argument_copy(child, tensor_indices, (*path, (key, access_kind)), prepared))
+            for key, child in items
+        )
     attributes = _argument_copy_attributes(value, path, tensor_indices)
+    attribute_kind = ObjectType.DATACLASS if dataclasses.is_dataclass(value) else ObjectType.USER_TYPE
     result.attributes = tuple(
-        (name, _prepare_argument_copy(child, tensor_indices, (*path, name), prepared))
+        (name, _prepare_argument_copy(child, tensor_indices, (*path, (name, attribute_kind)), prepared))
         for name, child in attributes.items()
     )
     result.ready = True
     return result
 
 
-def _argument_copy_items(value: Any, path: tuple[int | str, ...]) -> tuple[_ArgumentCopy, Any]:
+def _argument_copy_items(value: Any, path: tuple[tuple[int | str, ObjectType], ...]) -> tuple[_ArgumentCopy, Any]:
     """Return the state needed to rebuild ordinary containers and Python input objects."""
     if isinstance(value, OrderedDict):
         return _ArgumentCopy("ordered_dict", type(value)), OrderedDict.items(value)
     if type(value) is dict:
         return _ArgumentCopy("dict", type(value)), dict.items(value)
     if type(value) is UserDict:
-        return _ArgumentCopy("user_dict", type(value)), value.items()
+        return _ArgumentCopy("user_dict", type(value)), ()
     if type(value) is list:
         return _ArgumentCopy("list", None), enumerate(value)
     if type(value) is tuple or isinstance(value, tuple) and hasattr(value, "_fields"):
@@ -274,12 +289,14 @@ def _argument_copy_items(value: Any, path: tuple[int | str, ...]) -> tuple[_Argu
 
 
 def _argument_copy_attributes(
-    value: Any, path: tuple[int | str, ...], tensor_indices: dict[tuple[int | str, ...], int]
+    value: Any,
+    path: tuple[tuple[int | str, ObjectType], ...],
+    tensor_indices: dict[tuple[tuple[int | str, ObjectType], ...], int],
 ) -> dict[str, Any]:
     """Include instance state, supported slots, and recorded inherited attributes."""
     attributes = dict(getattr(value, "__dict__", {}))
     if type(value) is UserDict:
-        # Mapping entries already use Locator's key paths; data is the implementation's backing dictionary.
+        # The backing recipe owns data; other attributes can refer to that same recipe through the memo.
         attributes.pop("data", None)
     if dataclasses.is_dataclass(value):
         attributes.update((field.name, getattr(value, field.name)) for field in dataclasses.fields(value))
@@ -290,8 +307,12 @@ def _argument_copy_attributes(
     if not isinstance(value, (dict, list, tuple, UserDict)):
         for tensor_path in tensor_indices:
             if tensor_path[: len(path)] == path and len(tensor_path) > len(path):
-                name = tensor_path[len(path)]
-                if isinstance(name, str) and name not in attributes:
+                name, access_kind = tensor_path[len(path)]
+                if (
+                    access_kind in (ObjectType.DATACLASS, ObjectType.USER_TYPE)
+                    and isinstance(name, str)
+                    and name not in attributes
+                ):
                     attributes[name] = getattr(value, name)
     return attributes
 
