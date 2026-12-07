@@ -6,7 +6,7 @@ import inspect
 from dataclasses import asdict, dataclass, field
 from logging import getLogger
 from pathlib import Path
-from typing import Any, ClassVar, Self, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 import torch
 import torch.nn as nn
@@ -22,7 +22,6 @@ from aitune.torch.backend.backend import (
     BuildMode,
     ExecutionMode,
 )
-from aitune.torch.backend.torch_tensorrt_config import CompilationSettings, TorchTensorRTConfig, torch_tensorrt
 from aitune.torch.backend.torch_tensorrt_logging import torch_tensorrt_errors, torch_tensorrt_warnings
 from aitune.torch.checkpoint.artifact import ArtifactPath
 from aitune.torch.distributed import distributed_output_path
@@ -34,9 +33,36 @@ from aitune.torch.utils.cuda_utils import get_device as get_cuda_device
 from aitune.torch.utils.module import move_module_to_device
 from aitune.torch.utils.tensor import format_tensor_name
 
+try:
+    import torch_tensorrt
+    from torch_tensorrt.dynamo import CompilationSettings
+except (ImportError, RuntimeError, OSError):
+    torch_tensorrt = None
+
+    if not TYPE_CHECKING:
+
+        @dataclass
+        class CompilationSettings:
+            """Fallback settings for configuring a backend when Torch-TensorRT is unavailable."""
+
+            workspace_size: int = 0
+            min_block_size: int = 5
+            disable_tf32: bool = False
+            require_full_compilation: bool = False
+            truncate_double: bool = False
+            use_distributed_mode_trace: bool = False
+
+
 _TORCH_TENSORRT_MISSING = "torch-tensorrt is not installed. Please install `torch-tensorrt`."
 
 logger = getLogger(__name__)
+
+
+@dataclass
+class TorchTensorRTConfig(CompilationSettings):
+    """Torch-TensorRT AOT settings with float64 engine inputs and weights cast to float32 by default."""
+
+    truncate_double: bool = True
 
 
 class TorchTensorRTAotBuildStep(BackendBuildStep):

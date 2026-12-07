@@ -1866,7 +1866,7 @@
       "column": 21,
       "path": "tests/functional/pytorch/005_aitune_torch_tune_resnet_torch_tensorrt_aot_backend_test.py",
       "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `use_python_runtime` in function `aitune.torch.backend.torch_tensorrt_config.TorchTensorRTConfig.__init__`",
+      "concise_description": "Unexpected keyword argument `use_python_runtime` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
       "severity": "error"
     },
     {
