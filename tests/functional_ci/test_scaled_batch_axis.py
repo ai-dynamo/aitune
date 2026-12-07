@@ -11,6 +11,10 @@ from torch import nn
 
 import aitune.torch as ait
 from aitune.torch.dynamic_shapes import DynamicShapes
+from aitune.torch.task.profiling import AllSamplesProfilingStopStrategy, ProfilingConfig
+from aitune.torch.task.profiling.measuring_stop_strategy import NumStepsMeasuringStopStrategy
+from aitune.torch.task.profiling.measuring_strategy import ModelExecutionTimeMeasuringStrategy
+from aitune.torch.tune_strategy.performance_validation import PerformanceValidationMode
 from tests.functional_ci.backends import BackendCase, with_backends
 from tests.functional_ci.lifecycle import assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import IN_FEATURES, make_input, make_mlp
@@ -99,6 +103,51 @@ def test_tune_child_with_inferred_and_explicit_batch_bounds(case: BackendCase, d
     assert graph_spec.dynamic_shapes == dynamic_shapes
     assert selected_backend(child, type(backend)).key() == backend.key()
     assert_matches_eager(pipeline, reference, device, case.tolerance, batch_sizes=(3, 4), seeds=(5, 7))
+
+
+@pytest.mark.matrix("aot_tuning.models.scaled-batch-profiling")
+@with_backends("base")
+def test_profile_child_with_doubled_batch_axis(
+    case: BackendCase, device: torch.device, monkeypatch: pytest.MonkeyPatch
+):
+    backend = case.factory()
+    strategy = ait.MaxThroughputStrategy(
+        [backend],
+        profiling_config=ProfilingConfig(
+            batch_sizes=[1, 3, 4],
+            measurement_stop_strategy=NumStepsMeasuringStopStrategy(num_steps=3, warmup_samples=1),
+            profiling_stop_strategy=AllSamplesProfilingStopStrategy(),
+        ),
+    )
+    strategy.enable_performance_validation(PerformanceValidationMode.DIAGNOSTIC).enable_find_max_batch_size(False)
+    child = ait.Module(make_mlp(device), "profiled-projection", strategy=strategy)
+    pipeline = DoubledBatchPipeline(child).eval()
+    reference = DoubledBatchPipeline(make_mlp(device)).eval()
+
+    measured_rows: set[tuple[int, int]] = set()
+    measure = ModelExecutionTimeMeasuringStrategy.do_measurement
+
+    def record_measurement(self, batch_size, model, sample, **kwargs):
+        args, _ = sample
+        measured_rows.add((batch_size, args[0].shape[0]))
+        return measure(self, batch_size, model, sample, **kwargs)
+
+    monkeypatch.setattr(ModelExecutionTimeMeasuringStrategy, "do_measurement", record_measurement)
+    # Recording batch 1 keeps the export example within bounds even with the old preparation code.
+    # The old profiling cap still admits batch 4 and passes 8 rows to backend inference.
+    ait.tune(
+        pipeline,
+        list(make_input(device, batch_size=3).unbind(0)),
+        batch_sizes=[1, 3],
+        max_num_batches_per_batch_size=1,
+        device=device,
+        ignore_failing_modules=False,
+    )
+
+    assert measured_rows == {(1, 2), (3, 6)}
+    assert strategy.perf_validation_results
+    assert selected_backend(child, type(backend)).key() == backend.key()
+    assert_matches_eager(pipeline, reference, device, case.tolerance, batch_sizes=(1, 3), seeds=(5, 7))
 
 
 def _run_mixed_batch_pipeline(
