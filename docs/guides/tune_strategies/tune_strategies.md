@@ -92,7 +92,7 @@ Use the table below as a quick decision guide. If you already know a backend is 
 | OneBackendStrategy        | Known backend works, production               | Fast        | High (if backend works) | Depends on backend              |
 | FirstWinsStrategy         | Want reliability, quick tuning                | Fast-Medium | Very High               | Good                            |
 | MaxThroughputStrategy     | Maximum throughput, batch workloads           | Slow        | High                    | Best throughput                 |
-| MinLatencyStrategy        | Minimum latency at batch size 1              | Slow        | High                    | Best latency at batch size 1    |
+| MinLatencyStrategy        | Minimum latency at the smallest allowed batch | Slow        | High                    | Best latency at that batch      |
 | LatencyBudgetStrategy     | Maximum throughput with a latency SLO         | Slow        | High                    | Best throughput under budget    |
 
 ## OneBackendStrategy
@@ -253,9 +253,35 @@ ait.tune(model, input_data)
 - Development iteration (overkill)
 - Memory-constrained systems (keeps multiple builds)
 
+### Maximum-batch discovery
+
+When enabled, discovery filters `profiling_config.batch_sizes` below the shared logical input minimum and tries
+the remaining entries in the supplied order, subject to the configured stopping strategy.
+For example, with minimum 3, `[1, 2, 3, 4, 8]` becomes `[3, 4, 8]`. These are logical batch sizes: with a doubled
+input axis, candidates `[3, 4, 8]` produce
+physical axis sizes `[6, 8, 16]`. Discovery selects the tested batch with the highest throughput and extends the
+recorded upper bound if needed. It does not filter candidates against recorded or explicit maximums.
+Include at least one candidate at or above the minimum; otherwise discovery raises a configuration error.
+Choose candidates the model can execute during the search.
+Explicit compilation bounds still take precedence when backends are compiled afterward.
+
+For example, if the model requires at least logical batch 3:
+
+```python
+from aitune.torch.task.profiling import ProfilingConfig
+
+strategy = ait.MaxThroughputStrategy(
+    backends=backends,
+    profiling_config=ProfilingConfig(batch_sizes=[1, 2, 3, 4, 8]),
+)
+```
+
+Use `strategy.enable_find_max_batch_size(False)` to skip discovery. Candidate-backend profiling then filters
+the configured list against the shared logical range supported by the recorded or explicit input bounds.
+
 ## MinLatencyStrategy
 
-Tries all backends, profiles their latency at batch size 1, and selects the backend with the lowest latency that beats the Torch eager baseline. Use this instead of `MaxThroughputStrategy` when you care about per-request response time rather than throughput.
+Tries all backends, profiles their latency at the smallest allowed logical batch size, and selects the backend with the lowest latency that beats the Torch eager baseline. This is batch size 1 when the input bounds allow it. Use this instead of `MaxThroughputStrategy` when you care about per-request response time rather than throughput.
 
 ### Usage
 
@@ -288,7 +314,17 @@ model = ait.Module(model, "my-model", strategy=strategy)
 ait.tune(model, input_data)
 ```
 
-`MinLatencyStrategy` always profiles at batch size 1 regardless of `profiling_config.batch_sizes`.
+`MinLatencyStrategy` profiles the smallest allowed logical batch regardless of `profiling_config.batch_sizes`.
+For example, recording batches 3 and 5 gives a minimum of 3 unless explicit input shapes override that range.
+
+All three profiling strategies intersect the input batch ranges after dividing physical axis sizes by their
+recorded multipliers. Throughput and latency-budget strategies filter their configured candidates against both
+ends of this shared logical range. If no candidate fits, they profile its maximum. Inputs without detected batch
+axes keep their recorded sample shapes. Maximum-batch discovery, when enabled, is a separate step that can extend
+the upper bound before profiling. Torch Export selects its example batch from the same shared range, so a scaled
+input stays within its physical bounds during both export and profiling.
+`OneBackendStrategy` and `FirstWinsStrategy` use the upper bound of that same range for their eager and candidate
+performance-validation measurements. Without detected batch axes, validation uses the recorded sample unchanged.
 
 ### When to Use
 

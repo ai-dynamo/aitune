@@ -17,11 +17,12 @@ from aitune.torch.backend import (
 )
 from aitune.torch.backend.backend import BackendState
 from aitune.torch.module.wrapper_module import ModuleState
+from aitune.torch.task.profiling import AllSamplesProfilingStopStrategy, NumStepsMeasuringStopStrategy, ProfilingConfig
 from aitune.torch.tune_strategy.performance_validation import PerformanceValidationMode
 from aitune.torch.tune_strategy.profiling_tune_strategy import ProfilingTuneStrategy
-from tests.functional_ci.backends import BACKENDS
+from tests.functional_ci.backends import BACKENDS, BackendCase, with_backends
 from tests.functional_ci.lifecycle import TENSORRT_FP32, assert_matches_eager, pinned_strategy, selected_backend
-from tests.functional_ci.models import make_input, make_mlp
+from tests.functional_ci.models import IN_FEATURES, make_input, make_mlp
 from tests.toy_backends import BuildFailsBackend
 
 
@@ -34,6 +35,21 @@ class SlowInductorAotBackend(TorchInductorAotBackend):
     def _infer(self, *args, **kwargs):
         time.sleep(0.01)
         return super()._infer(*args, **kwargs)
+
+
+class MinimumBatchMLP(torch.nn.Module):
+    """Reject requests below the supported batch size, including during profiling."""
+
+    def __init__(self, device: torch.device, min_batch_size: int, multiplier: int):
+        super().__init__()
+        self.projection = make_mlp(device)
+        self.min_batch_size = min_batch_size * multiplier
+        self.max_batch_size = 5 * multiplier
+
+    def forward(self, x):
+        if not self.min_batch_size <= x.shape[0] <= self.max_batch_size:
+            raise ValueError(f"Batch {x.shape[0]} outside {self.min_batch_size}..{self.max_batch_size}")
+        return self.projection(x)
 
 
 PROFILING_STRATEGIES: dict[str, Callable[[list[Backend]], ProfilingTuneStrategy]] = {
@@ -76,13 +92,76 @@ def test_profiling_strategy_diagnostic(strategy_id: str, device: torch.device):
     assert_matches_eager(tuned, make_mlp(device), device, TENSORRT_FP32)
 
 
+@pytest.mark.matrix("strategies.{strategy_id}/aot-tune", "aot_tuning.models.minimum-batch-{bounds}")
+@pytest.mark.parametrize("strategy_id", PROFILING_STRATEGIES)
+@pytest.mark.parametrize("bounds", ["recorded", "explicit"])
+@pytest.mark.parametrize("multiplier", [1, 2], ids=["ordinary-batch", "doubled-batch"])
+@with_backends("base")
+def test_profiling_respects_minimum_batch_size(
+    case: BackendCase, strategy_id: str, bounds: str, multiplier: int, device: torch.device
+):
+    min_batch_size = 2 if bounds == "explicit" else 3
+    backend = case.factory()
+    strategy = PROFILING_STRATEGIES[strategy_id]([backend])
+    strategy.profiling_config = ProfilingConfig(
+        batch_sizes=[1, 2, 4, 8],
+        measurement_stop_strategy=NumStepsMeasuringStopStrategy(num_steps=2, warmup_samples=1),
+        profiling_stop_strategy=AllSamplesProfilingStopStrategy(),
+    )
+    strategy.enable_find_max_batch_size(False)
+    strategy.enable_performance_validation(PerformanceValidationMode.DIAGNOSTIC)
+    shapes = (
+        {"x": (ait.BatchDim("batch", min=2 * multiplier, max=5 * multiplier), IN_FEATURES)}
+        if bounds == "explicit"
+        else None
+    )
+    tuned = ait.Module(
+        MinimumBatchMLP(device, min_batch_size, multiplier).eval(),
+        "minimum-batch-mlp",
+        strategy=strategy,
+        dynamic_shapes=shapes,
+    )
+    reference = MinimumBatchMLP(device, min_batch_size, multiplier).eval()
+
+    def pipeline(value):
+        return tuned(value.repeat_interleave(multiplier, dim=0))[::multiplier]
+
+    def reference_pipeline(value):
+        return reference(value.repeat_interleave(multiplier, dim=0))[::multiplier]
+
+    try:
+        ait.tune(
+            pipeline,
+            list(make_input(device, batch_size=5).unbind(0)),
+            batch_sizes=[3, 5],
+            device=device,
+            ignore_failing_modules=False,
+        )
+        assert selected_backend(tuned, type(backend)).key() == backend.key()
+        # A failed eager baseline must not silently turn this into candidate-only profiling.
+        assert strategy.perf_validation_results
+        if strategy_id == "min-latency":
+            assert strategy.backend_results[-1]["selected_batch_size"] == min_batch_size
+        assert_matches_eager(
+            pipeline,
+            reference_pipeline,
+            device,
+            case.tolerance,
+            batch_sizes=(min_batch_size, 5),
+        )
+    finally:
+        tuned.deactivate()
+
+
 @pytest.mark.matrix("strategies.find-max-batch-size/aot-tune", "strategies.find-max-batch-size/selection-checked")
 def test_find_max_batch_size(device: torch.device):
     """Max-batch discovery extends the dynamic TensorRT range beyond the recorded batch sizes."""
     strategy = ait.OneBackendStrategy(BACKENDS["tensorrt"].factory()).enable_performance_validation(False)
     tuned = _tune(strategy, device, batch_sizes=(1, 2))
     (graph_spec,) = tuned.graph_specs
-    max_batch_size = graph_spec.get_max_batch_size()
+    shared_range = graph_spec.batch_size_range()
+    assert shared_range is not None
+    _, max_batch_size = shared_range
     assert max_batch_size > 2
     assert_matches_eager(tuned, make_mlp(device), device, TENSORRT_FP32, batch_sizes=(max_batch_size,))
 

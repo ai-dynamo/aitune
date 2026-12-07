@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Contains GraphSpec which represents a graph specification."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any, Literal, cast
 
-from aitune.torch.dynamic_shapes import BatchDim, DynamicShapes, ShapeDefinition
+from aitune.exceptions import AITuneUserInputError
+from aitune.torch.dynamic_shapes import DynamicShapes, ShapeDefinition
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec, InputMutation, TensorMutationPolicy
 from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSignature
 from aitune.torch.module.locator import Locator
@@ -150,6 +151,31 @@ class GraphSpec:
                 max_shape.append(dimension.max)
         return min_shape, opt_shape, max_shape
 
+    def batch_size_range(self) -> tuple[int, int] | None:
+        """Return the logical batch range accepted by all detected input batch axes.
+
+        Explicit physical shapes override recorded bounds. Divide each axis by its recorded multiplier,
+        rounding minimums up and maximums down, then intersect the ranges. Return None without detected
+        batch axes and reject incompatible ranges before profiling or exporting an invalid example.
+        """
+        ranges = []
+        for locator, tensor_spec in self.input_spec.tensor_data:
+            min_shape, _, max_shape = self.get_effective_input_shapes(locator, tensor_spec)
+            for axis, multiplier in tensor_spec.get_batch_axis_multipliers().items():
+                # A non-divisible physical minimum must round up so make_batch cannot undershoot it.
+                ranges.append(((min_shape[axis] + multiplier - 1) // multiplier, max_shape[axis] // multiplier))
+        if not ranges:
+            return None
+        minimum = max(lower for lower, _ in ranges)
+        maximum = min(upper for _, upper in ranges)
+        if minimum > maximum:
+            raise AITuneUserInputError(
+                f"Graph {self.name!r} inputs have no shared logical batch range: "
+                f"minimum {minimum} exceeds maximum {maximum}. "
+                "Check the explicit input shapes and recorded batch-axis multipliers."
+            )
+        return minimum, maximum
+
     def get_effective_output_shapes(self, tensor_spec: TensorSpec) -> tuple[list[int], list[int]]:
         """Return output bounds using the effective logical input batch range.
 
@@ -158,42 +184,13 @@ class GraphSpec:
         other dimensions retain their observed bounds. Recorded metadata is unchanged.
         """
         min_shape, max_shape = tensor_spec.min_shape[:], tensor_spec.max_shape[:]
-        ranges = tuple(self._iter_batch_size_ranges(normalized=True))
-        if ranges:
-            min_batch = max(minimum for minimum, _ in ranges)
-            max_batch = min(maximum for _, maximum in ranges)
-            if min_batch > max_batch:
-                raise ValueError(f"Graph {self.name!r} inputs have no shared logical batch range")
+        batch_range = self.batch_size_range()
+        if batch_range is not None:
+            min_batch, max_batch = batch_range
             for axis, multiplier in tensor_spec.get_batch_axis_multipliers().items():
                 min_shape[axis] = min_batch * multiplier
                 max_shape[axis] = max_batch * multiplier
         return min_shape, max_shape
-
-    def _iter_batch_size_ranges(self, normalized: bool = False) -> Iterator[tuple[int, int]]:
-        """Yield batch ranges from explicit definitions or inferred metadata."""
-        for locator, tensor_spec in self.input_spec.tensor_data:
-            definition = self.get_shape_definition(locator)
-            if definition is not None:
-                for dimension in definition:
-                    if isinstance(dimension, BatchDim):
-                        yield dimension.min, dimension.max
-                continue
-
-            for axis, multiplier in tensor_spec.get_batch_axis_multipliers().items():
-                multiplier = multiplier if normalized else 1
-                yield tensor_spec.min_shape[axis] // multiplier, tensor_spec.max_shape[axis] // multiplier
-
-    def get_max_batch_size(self, normalized: bool = False) -> int:
-        """Get max batch size from input spec.
-
-        Args:
-            normalized: Flag to normalize the batch size against the global batch size.
-        """
-        return max((max_size for _, max_size in self._iter_batch_size_ranges(normalized)), default=1)
-
-    def get_min_batch_size(self) -> int | None:
-        """Get min batch size from input spec."""
-        return min((min_size for min_size, _ in self._iter_batch_size_ranges()), default=None)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert the graph specification to a serializable dictionary."""

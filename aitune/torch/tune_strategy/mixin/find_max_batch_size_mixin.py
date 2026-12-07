@@ -6,11 +6,13 @@ Looks for best batch size for the module using Torch Eager backend.
 """
 
 import traceback
+from dataclasses import replace
 from pathlib import Path
 
 import torch
 import torch.nn as nn
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.backend.backend import Backend
 from aitune.torch.backend.torch_eager import TorchEagerBackend
 from aitune.torch.distributed import coordinator
@@ -58,6 +60,16 @@ class FindMaxBatchSizeMixin(TuneStrategy):
     ):
         """Finds max batch size for the module."""
         if self._enable_find_max_batch_size:
+            minimum, _ = graph_spec.batch_size_range() or (1, 1)
+            # Discovery can extend the upper bound, but smaller inputs may violate the model's minimum.
+            candidates = [batch for batch in self.profiling_config.batch_sizes if batch >= minimum]
+            if not candidates:
+                raise AITuneUserInputError(
+                    f"No discovery candidates reach the minimum logical batch size {minimum} "
+                    f"for graph {graph_spec.name!r}. Add an allowed size to profiling_config.batch_sizes "
+                    "or disable maximum-batch discovery."
+                )
+            profiling_config = replace(self.profiling_config, batch_sizes=candidates)
             self._logger.info("🚀 Finding max batch size for %s", name)
             find_max_batch_size_cache_dir = cache_dir / "find_max_batch_size"
             build_log_file = self._log_file(find_max_batch_size_cache_dir, "build.log")
@@ -86,7 +98,7 @@ class FindMaxBatchSizeMixin(TuneStrategy):
                     name,
                     graph_spec,
                     samples,
-                    self.profiling_config,
+                    profiling_config,
                 )
             except Exception as e:
                 error_log_file = self._log_file(find_max_batch_size_cache_dir, "error.log")

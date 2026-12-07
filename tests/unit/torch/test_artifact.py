@@ -5,6 +5,7 @@
 import pytest
 import torch
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.records import BoundedTensorSpec, DType, TensorSample
 from aitune.torch.artifact import artifact_input_sample, bounded_tensor_specs
 from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
@@ -143,6 +144,28 @@ def test_output_bounds_intersect_effective_logical_input_batch_ranges():
     assert specs[1].max_shape == (8, 8)
 
 
+@pytest.mark.parametrize(
+    ("minimum", "maximum", "expected_min", "expected_max"),
+    [(4, 6, 2, 3), (5, 9, 3, 4)],
+    ids=["divisible", "rounded"],
+)
+def test_output_bounds_normalize_explicit_scaled_input_bounds(minimum, maximum, expected_min, expected_max):
+    graph_spec = _graph_spec()
+    graph_spec.dynamic_shapes = {
+        "tokens": (BatchDim("tokens_batch", min=1, max=8), 8),
+        "mask": (BatchDim("mask_batch", min=minimum, max=maximum), 8),
+    }
+
+    specs = bounded_tensor_specs(graph_spec, "output")
+
+    assert specs[0].min_shape == (expected_min, 8)
+    assert specs[0].max_shape == (expected_max, 8)
+    assert specs[1].min_shape == (2 * expected_min, 8)
+    assert specs[1].max_shape == (2 * expected_max, 8)
+    assert graph_spec.output_spec.tensor_specs[1].min_shape == [2, 8]
+    assert graph_spec.output_spec.tensor_specs[1].max_shape == [8, 8]
+
+
 def test_output_bounds_follow_explicit_batch_range_without_changing_other_dimensions():
     graph_spec = None
     for batch_size in (1, 4):
@@ -177,12 +200,16 @@ def test_output_bounds_reject_disjoint_input_batch_ranges():
     locator, _ = graph_spec.input_spec.tensor_data[0]
     graph_spec.dynamic_shapes[locator.path] = (BatchDim("batch", min=8, max=16), 8)
 
-    with pytest.raises(ValueError, match="no shared logical batch range"):
+    with pytest.raises(AITuneUserInputError, match="no shared logical batch range"):
         bounded_tensor_specs(graph_spec, "output")
 
 
 def test_output_bounds_preserve_observations_without_logical_input_batch_axes():
     graph_spec = _graph_spec()
+    graph_spec.input_spec = SampleMetadata.from_inputs({
+        "tokens": torch.zeros(4, 8, dtype=torch.int64),
+        "mask": torch.zeros(8, 8, dtype=torch.bool),
+    })
     for index, (locator, _) in enumerate(graph_spec.input_spec.tensor_data):
         graph_spec.dynamic_shapes[locator.path] = (DynamicDim(f"length{index}", min=1, max=16), 8)
 
