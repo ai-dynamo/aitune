@@ -17,7 +17,8 @@ from tests.utilities.helpers import requires_cuda
 def test_create_forward_loop():
     """Test the creation of a forward loop function."""
     quantizer = TorchQuantizer()
-    forward_loop = quantizer._create_forward_loop([(torch.randn(1, 3, 224, 224),), (torch.randn(1, 3, 224, 224),)])
+    samples = [((torch.randn(1, 3, 224, 224),), {}), ((torch.randn(1, 3, 224, 224),), {})]
+    forward_loop = quantizer._create_forward_loop(samples=samples, device="cpu")
     assert callable(forward_loop)
     assert forward_loop(torch.nn.Identity()) is None
 
@@ -124,3 +125,18 @@ def test_quantize_calibrates_on_all_samples(monkeypatch):
     assert len(seen) == len(samples)
     for got, expected in zip(seen, inputs, strict=True):
         assert torch.equal(got, expected)
+
+
+def test_forward_loop_runs_every_sample_on_each_pass():
+    """Multi-pass algorithms such as AWQ re-run the loop; every pass must see all samples."""
+    seen = []
+    samples = [((t,), {}) for t in (torch.zeros(2), torch.ones(2))]
+
+    forward_loop = TorchQuantizer()._create_forward_loop(samples=samples, device="cpu")
+    forward_loop(lambda x: seen.append(x))
+    forward_loop(lambda x: seen.append(x))
+
+    assert len(seen) == 2 * len(samples)
+    for pass_idx in range(2):
+        for sample_idx, ((tensor,), _) in enumerate(samples):
+            assert torch.equal(seen[pass_idx * len(samples) + sample_idx], tensor)

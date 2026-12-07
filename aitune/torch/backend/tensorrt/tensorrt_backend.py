@@ -482,7 +482,9 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             with annotate("build: Offloading model to cpu device"):
                 offload(module, device="cpu")
 
-            self._warn_single_sample_calibration(samples)
+            if quantization_config.calibration_method != "rtn_dq":
+                # rtn_dq sets weight scales from the weights alone; it never reads the samples.
+                self._warn_single_sample_calibration(samples)
             step = TensorRTBuildStep.MODELOPT_ONNX_QUANTIZATION
             with annotate(step.annotation), self._track_build_step(step) as result:
                 logger.info("Initializing ONNX quantizer")

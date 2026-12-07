@@ -112,17 +112,11 @@ class TorchQuantizer:
             # Move model to target device
             model_copy = model_copy.to(config.device)
 
-        # Prepare calibration data up front: algorithms such as AWQ and SmoothQuant run
-        # the forward loop more than once, so the samples must be reusable.
-        calibration_samples = [
-            self._prepare_calibration_sample(sample=sample, device=config.device) for sample in samples
-        ]
-
         # Get quantization configuration
         quant_config = self._get_quantization_config(config.quantization_config)
 
         # Create forward loop for calibration
-        forward_loop = self._create_forward_loop(calibration_samples=calibration_samples)
+        forward_loop = self._create_forward_loop(samples=samples, device=config.device)
 
         # Quantize the model
         logger.info("Starting model quantization with config: %s", config.quantization_config)
@@ -142,11 +136,12 @@ class TorchQuantizer:
 
         return quantized_model
 
-    def _create_forward_loop(self, calibration_samples: list[Any]):
+    def _create_forward_loop(self, samples: Sequence[Sample], device: str):
         """Create forward loop function for model calibration.
 
         Args:
-            calibration_samples: List of calibration samples
+            samples: Calibration samples for the model
+            device: Target device for calibration
 
         Returns:
             Forward loop function for calibration
@@ -154,7 +149,11 @@ class TorchQuantizer:
 
         def forward_loop(model):
             """Forward loop for model calibration."""
-            for cal_sample in calibration_samples:
+            # Prepare each sample when the loop reaches it, so only one prepared sample
+            # sits on the device at a time. Re-iterating on every pass keeps multi-pass
+            # algorithms such as AWQ and SmoothQuant working.
+            for sample in samples:
+                cal_sample = self._prepare_calibration_sample(sample=sample, device=device)
                 with torch.no_grad():
                     if isinstance(cal_sample, tuple) and len(cal_sample) == 2:
                         # Handle Sample tuple format (args, kwargs)

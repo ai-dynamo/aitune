@@ -1708,3 +1708,41 @@ def test_build_modelopt_torch_warns_on_single_sample_calibration(mock_tensorrt_c
     with caplog.at_level("WARNING", logger="aitune.torch.backend.tensorrt.tensorrt_backend"):
         backend._build_modelopt_torch(model, graph_spec, samples, tmp_path, config)
     assert "static quantization scales on 1 recorded sample" not in caplog.text
+
+
+def test_build_modelopt_onnx_warns_on_single_sample_unless_rtn_dq(mock_tensorrt_components, mocker, tmp_path, caplog):
+    """The warning fires for sample-driven methods but not for rtn_dq."""
+    from aitune.torch.backend.tensorrt.onnx_quantization import ONNXQuantizationConfig
+
+    mock_quantizer = mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.ONNXQuantizer")
+    _, onnx_path = _stub_ptq_engine(tmp_path)
+    mocker.patch.object(TensorRTBackend, "_export_onnx", return_value=onnx_path)
+    mocker.patch.object(TensorRTBackend, "_prepare_onnx_model_path", return_value=onnx_path)
+    mocker.patch.object(TensorRTBackend, "get_profiles", return_value=[])
+    mock_quantizer.return_value.quantize.return_value = onnx_path
+
+    backend = TensorRTBackend()
+    model = ToyTorchModel()
+    graph_spec = model.graph_spec(device="cpu")
+    samples = model.samples(batch_sizes=[2], device="cpu")
+
+    with caplog.at_level("WARNING", logger="aitune.torch.backend.tensorrt.tensorrt_backend"):
+        backend._build_modelopt_onnx(
+            model,
+            graph_spec,
+            samples,
+            tmp_path,
+            ONNXQuantizationConfig(precision="int4", calibration_method="rtn_dq"),
+        )
+    assert "static quantization scales on 1 recorded sample" not in caplog.text
+
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="aitune.torch.backend.tensorrt.tensorrt_backend"):
+        backend._build_modelopt_onnx(
+            model,
+            graph_spec,
+            samples,
+            tmp_path,
+            ONNXQuantizationConfig(precision="int8", calibration_method="max"),
+        )
+    assert "static quantization scales on 1 recorded sample" in caplog.text
