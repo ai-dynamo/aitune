@@ -6,6 +6,7 @@ on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -26,7 +27,15 @@ jobs:
       - name: Build and verify release wheel
         shell: bash
         run: |
-          export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE="${GITHUB_REF_NAME#v}"
+          release_tag="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$GITHUB_REF_TYPE" != branch || ! "$GITHUB_REF_NAME" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Dispatch this workflow on a release/vX.Y.Z branch."
+              exit 1
+            fi
+            release_tag="${GITHUB_REF_NAME#release/}"
+          fi
+          export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE="${release_tag#v}"
           uv build --wheel
           python - <<'PY'
           import os
