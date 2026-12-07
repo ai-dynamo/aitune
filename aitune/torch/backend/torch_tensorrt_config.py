@@ -25,6 +25,9 @@ except (ImportError, RuntimeError, OSError):
             use_distributed_mode_trace: bool = False
 
 
+__all__ = ["CompilationSettings", "TorchTensorRTConfig", "torch_tensorrt"]
+
+
 @dataclass
 class TorchTensorRTConfig(CompilationSettings):
     """Torch-TensorRT settings with float64 engine inputs and weights cast to float32 by default."""
