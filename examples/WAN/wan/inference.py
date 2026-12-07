@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare original and AITune-tuned WAN video generation."""
 
+import gc
 import os
 import time
 from logging import basicConfig, getLogger
@@ -82,7 +83,17 @@ def do_inference(
         export_to_video(original_frames, output_path / "wan_original.mp4", fps=fps)
 
     synchronize()
+    del pipeline
+    gc.collect()
+    torch.cuda.empty_cache()
+
     logger.info("Loading tuned WAN pipeline")
+    pipeline = get_pipeline(
+        model_name=model_name,
+        device="meta",
+        multi_gpu=multi_gpu,
+        context_parallel=context_parallel,
+    )
     pipeline = ait.load(pipeline, tuned_model_path)
     tuned_frames = _generate(pipeline, kwargs, "tuned")
     if is_rank_zero():
