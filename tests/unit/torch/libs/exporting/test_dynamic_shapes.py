@@ -217,6 +217,39 @@ def test_prepare_export_sample_preserves_keyword_call_layout():
     assert kwargs["x"].shape == (2, 4)
 
 
+def test_prepare_export_sample_respects_explicit_bounds_for_scaled_batch_axis():
+    # Both observations satisfy the explicit physical bounds. The batch multipliers are 2 and 1.
+    sample = ((torch.randn(4, 3), torch.randn(2, 5)), {})
+    graph_spec = make_graph_spec(two_inputs, sample, batch_size=2)
+    update_input_spec(graph_spec, ((torch.randn(6, 3), torch.randn(3, 5)), {}), batch_size=3)
+    graph_spec.dynamic_shapes = {
+        "x": (BatchDim("x_batch", min=4, max=6), 3),
+        "y": (BatchDim("y_batch", min=2, max=8), 5),
+    }
+
+    (x, y), _ = prepare_export_sample(sample, graph_spec)
+
+    assert 4 <= x.shape[0] <= 6
+    assert 2 <= y.shape[0] <= 8
+    assert x.shape[0] == 2 * y.shape[0]
+
+
+def test_prepare_export_sample_preserves_explicit_static_input_with_valid_observations():
+    # A consistently static input never acquires an inferred batch-axis multiplier.
+    sample = ((torch.randn(4, 3), torch.randn(3, 5)), {})
+    graph_spec = make_graph_spec(two_inputs, sample, batch_size=3)
+    update_input_spec(graph_spec, ((torch.randn(4, 3), torch.randn(4, 5)), {}), batch_size=4)
+    graph_spec.dynamic_shapes = {
+        "x": (4, 3),
+        "y": (BatchDim("y_batch", min=3, max=8), 5),
+    }
+
+    (x, y), _ = prepare_export_sample(sample, graph_spec)
+
+    assert x.shape == (4, 3)
+    assert 3 <= y.shape[0] <= 8
+
+
 def test_prepare_export_sample_expands_keyword_sequence_axis():
     """Keep keyword inputs when expanding a size-one non-batch dynamic axis."""
     first = torch.zeros(2, 1)
