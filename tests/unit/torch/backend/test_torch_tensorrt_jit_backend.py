@@ -7,8 +7,9 @@ import torch
 
 from aitune.exceptions import AITuneError
 from aitune.torch import FirstWinsStrategy
-from aitune.torch.backend import TorchTensorRTAotBackendConfig, TorchTensorRTConfig
+from aitune.torch.backend import TorchTensorRTAotBackendConfig
 from aitune.torch.backend.torch_tensorrt_jit_backend import (
+    TorchTensorRTConfig,
     TorchTensorRTJitBackend,
     TorchTensorRTJitBackendConfig,
 )

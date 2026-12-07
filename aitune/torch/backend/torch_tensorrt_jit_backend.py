@@ -5,7 +5,7 @@
 from dataclasses import asdict, dataclass, field
 from logging import getLogger
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Self
+from typing import Any, ClassVar, Self
 
 import torch
 import torch.nn as nn
@@ -28,28 +28,36 @@ try:
 except (ImportError, RuntimeError, OSError):
     torch_tensorrt = None
 
-    if not TYPE_CHECKING:
+    @dataclass
+    class TorchTensorRTConfig:
+        """Fallback settings when torch_tensorrt is unavailable.
 
-        @dataclass
-        class CompilationSettings:
-            """Fallback settings for configuring a backend when Torch-TensorRT is unavailable."""
+        Attributes:
+            workspace_size: TensorRT workspace size. Defaults to 0.
+            min_block_size: Minimum number of operators in a TensorRT block. Defaults to 5.
+            disable_tf32: Whether to disable TF32 in TensorRT layers. Defaults to False.
+            require_full_compilation: Whether to require one TensorRT engine for the whole graph.
+                Defaults to False.
+            truncate_double: Whether to cast float64 engine inputs and weights to float32. Defaults to True.
+        """
 
-            workspace_size: int = 0
-            min_block_size: int = 5
-            disable_tf32: bool = False
-            require_full_compilation: bool = False
-            truncate_double: bool = False
-            use_distributed_mode_trace: bool = False
+        workspace_size: int = 0
+        min_block_size: int = 5
+        disable_tf32: bool = False
+        require_full_compilation: bool = False
+        truncate_double: bool = True
+
+    CompilationSettings = TorchTensorRTConfig
+else:
+
+    @dataclass
+    class TorchTensorRTConfig(CompilationSettings):
+        """Torch-TensorRT settings with float64 truncation enabled by default."""
+
+        truncate_double: bool = True
 
 
 logger = getLogger(__name__)
-
-
-@dataclass
-class TorchTensorRTConfig(CompilationSettings):
-    """Torch-TensorRT JIT settings with float64 engine inputs and weights cast to float32 by default."""
-
-    truncate_double: bool = True
 
 
 def assert_torch_tensorrt():
