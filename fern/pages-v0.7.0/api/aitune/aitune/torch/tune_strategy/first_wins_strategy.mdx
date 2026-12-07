@@ -1,0 +1,101 @@
+---
+layout: overview
+slug: aitune/aitune/torch/tune_strategy/first_wins_strategy
+title: aitune.torch.tune_strategy.first_wins_strategy
+---
+
+First Wins tune strategy.
+
+## Module Contents
+
+### Classes
+
+| Name | Description |
+|------|-------------|
+| [`FirstWinsStrategy`](#aitune-torch-tune_strategy-first_wins_strategy-FirstWinsStrategy) | Try backends in order and stop at the first that passes the configured checks. |
+
+### API
+
+<Anchor id="aitune-torch-tune_strategy-first_wins_strategy-FirstWinsStrategy">
+
+<CodeBlock links={{"aitune.torch.backend.Backend":"../backend/backend.mdx#aitune-torch-backend-backend-Backend"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.FirstWinsStrategy(
+    backends: list[aitune.torch.backend.Backend],
+    kwargs = {}
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** [PerformanceValidationMixin](./mixin/performance_validation_mixin.mdx#aitune-torch-tune_strategy-mixin-performance_validation_mixin-PerformanceValidationMixin), [MultiBackendStrategy](./multi_backend_strategy.mdx#aitune-torch-tune_strategy-multi_backend_strategy-MultiBackendStrategy)
+
+Try backends in order and stop at the first that passes the configured checks.
+
+Backend order is a fallback policy, not a measured performance ranking. The
+caller supplies candidates directly or obtains them from the dynamic resolver.
+
+
+<Anchor id="aitune-torch-tune_strategy-first_wins_strategy-FirstWinsStrategy-_describe_parts">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.FirstWinsStrategy._describe_parts() -> list[str]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Returns the parts of the description.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-first_wins_strategy-FirstWinsStrategy-_tune">
+
+<CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"../module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"../module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore","aitune.torch.backend.Backend":"../backend/backend.mdx#aitune-torch-backend-backend-Backend"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.FirstWinsStrategy._tune(
+    module: torch.nn.Module,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    device: torch.device,
+    cache_dir: pathlib.Path
+) -> aitune.torch.backend.Backend
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tune a torch module with the provided graph specification and samples.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-first_wins_strategy-FirstWinsStrategy-to_json_dict">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.FirstWinsStrategy.to_json_dict() -> dict[str, typing.Any]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Returns config dict for first wins strategy.
+
+
+</Indent>
+</Indent>
