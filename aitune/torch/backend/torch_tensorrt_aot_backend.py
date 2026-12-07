@@ -13,6 +13,7 @@ import torch.nn as nn
 from torch._export.verifier import SpecViolationError
 from torch.export import ExportedProgram
 from torch.export.graph_signature import ConstantArgument, InputKind
+from torch.utils._pytree import tree_iter
 
 from aitune.torch.backend.backend import (
     Backend,
@@ -265,11 +266,14 @@ class TorchTensorRTAotBackend(Backend[TorchTensorRTAotBackendConfig]):
 
         with self._track_build_step(TorchTensorRTAotBuildStep.TORCHTRT_COMPILE):
             logger.info("Compile model with Torch-TensorRT.")
+            settings = self._compile_settings()
+            if settings.get("truncate_double"):
+                _warn_on_double_precision(exported, type(module).__name__)
             with torch_tensorrt_warnings(torch_tensorrt):
                 trt_model_compiled = torch_tensorrt.dynamo.compile(
                     exported,
                     inputs=input_signature,
-                    **self._compile_settings(),
+                    **settings,
                 )
 
         with self._track_build_step(TorchTensorRTAotBuildStep.COMPILED_MODEL_SAVE) as result:
@@ -356,6 +360,25 @@ class TorchTensorRTAotBackend(Backend[TorchTensorRTAotBackendConfig]):
         backend._graph_spec = GraphSpec.from_dict(state_dict[cls.STATE_GRAPH_SPEC])
         backend.state = BackendState.CHECKPOINT_LOADED
         return backend
+
+
+def _warn_on_double_precision(program: ExportedProgram, module_name: str) -> None:
+    dtypes: set[str] = set()
+    for module in program.graph_module.modules():
+        if not isinstance(module, torch.fx.GraphModule):
+            continue
+        for node in module.graph.nodes:
+            for value in tree_iter(node.meta.get("val")):
+                if isinstance(value, torch.Tensor) and value.dtype in (torch.float64, torch.complex128):
+                    dtypes.add(str(value.dtype))
+    if dtypes:
+        logger.warning(
+            "Detected %s while building %s with truncate_double=True. Torch-TensorRT may reduce double precision "
+            "to single precision. To opt out, pass compile_config=TorchTensorRTConfig(truncate_double=False). "
+            "The graph may not compile without truncation.",
+            ", ".join(sorted(dtypes)),
+            module_name,
+        )
 
 
 def _is_primitive(value: Any) -> bool:

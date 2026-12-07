@@ -374,6 +374,55 @@ def test_mock_build(
 
 
 @pytest.mark.parametrize(
+    ("dtype", "use_complex_view", "truncate_double", "expected_dtypes"),
+    [
+        (torch.float64, False, True, "torch.float64"),
+        (torch.complex128, False, True, "torch.complex128"),
+        (torch.float64, True, True, "torch.complex128, torch.float64"),
+        (torch.float32, True, True, None),
+        (torch.float64, True, False, None),
+    ],
+    ids=["float64", "complex128", "both", "single-precision", "truncation-disabled"],
+)
+def test_build_warns_on_double_precision_intermediates(
+    dtype, use_complex_view, truncate_double, expected_dtypes, mocker, mock_torch_tensorrt, tmp_path, caplog
+):
+    class Square(nn.Module):
+        def forward(self, x):
+            value = x.to(dtype)
+            if use_complex_view:
+                value = torch.view_as_complex(value)
+            return value.square().to(torch.complex64 if value.is_complex() else torch.float32)
+
+    model = Square()
+    samples = [((torch.ones(2, 2),), {})]
+    mocker.patch.object(torch_tensorrt_aot_backend, "assert_cuda_is_available")
+    mocker.patch.object(torch_tensorrt_aot_backend, "get_cuda_device", return_value=0)
+    mocker.patch.object(TorchTensorRTAotBackend, "_devices", ["cpu"])
+    backend = TorchTensorRTAotBackend(
+        TorchTensorRTAotBackendConfig(compile_config=TorchTensorRTConfig(truncate_double=truncate_double))
+    )
+
+    backend.build(
+        model,
+        _graph_spec_from_samples(model, samples),
+        make_sample_store(samples, tmp_path),
+        torch.device("cpu"),
+        tmp_path,
+    )
+
+    messages = [
+        r.getMessage() for r in caplog.records if r.levelname == "WARNING" and "truncate_double" in r.getMessage()
+    ]
+    if expected_dtypes:
+        (message,) = messages
+        assert f"Detected {expected_dtypes} while building Square" in message
+        assert "TorchTensorRTConfig(truncate_double=False)" in message
+    else:
+        assert not messages
+
+
+@pytest.mark.parametrize(
     ("dynamic_shapes", "expected_opt", "expected_max"),
     [
         pytest.param(None, 4, 4, id="inferred"),
