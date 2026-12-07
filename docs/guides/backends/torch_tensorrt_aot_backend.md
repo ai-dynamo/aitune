@@ -63,7 +63,10 @@ config = TorchTensorRTAotBackendConfig(
 )
 ```
 
-By default, AITune casts float64 engine inputs and weights to float32. Set `truncate_double=False` to opt out. Torch-TensorRT 2.15 rejects `enabled_precisions` and `use_explicit_typing`. To request FP16 kernels, use `enable_autocast=True` with `autocast_low_precision_type`:
+When `compile_config` is omitted or supplied as a dictionary, AITune defaults `truncate_double` to `True`, casting float64 engine inputs and weights to float32. Set it to `False` to opt out.
+AITune uses a supplied `TorchTensorRTConfig` object unchanged; pass `truncate_double=True` to its constructor to enable truncation.
+
+Torch-TensorRT 2.15 rejects `enabled_precisions` and `use_explicit_typing`. To request FP16 kernels, use `enable_autocast=True` with `autocast_low_precision_type`:
 
 ```python
 config = TorchTensorRTAotBackendConfig(

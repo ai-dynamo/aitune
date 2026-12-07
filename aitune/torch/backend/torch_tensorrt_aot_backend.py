@@ -35,13 +35,13 @@ from aitune.torch.utils.tensor import format_tensor_name
 
 try:
     import torch_tensorrt
-    from torch_tensorrt.dynamo import CompilationSettings
+    from torch_tensorrt.dynamo import CompilationSettings as TorchTensorRTConfig
 except (ImportError, RuntimeError, OSError):
     torch_tensorrt = None
 
     @dataclass
     class TorchTensorRTConfig:
-        """Fallback settings when torch_tensorrt is unavailable.
+        """Fallback settings matching upstream defaults when torch_tensorrt is unavailable.
 
         Attributes:
             workspace_size: TensorRT workspace size. Defaults to 0.
@@ -50,7 +50,7 @@ except (ImportError, RuntimeError, OSError):
             disable_tf32: Whether to disable TF32 in TensorRT layers. Defaults to False.
             require_full_compilation: Whether to require one TensorRT engine for the whole graph.
                 Defaults to False.
-            truncate_double: Whether to cast float64 engine inputs and weights to float32. Defaults to True.
+            truncate_double: Whether to cast float64 engine inputs and weights to float32. Defaults to False.
         """
 
         workspace_size: int = 0
@@ -58,16 +58,7 @@ except (ImportError, RuntimeError, OSError):
         min_block_size: int = 5
         disable_tf32: bool = False
         require_full_compilation: bool = False
-        truncate_double: bool = True
-
-    CompilationSettings = TorchTensorRTConfig
-else:
-
-    @dataclass
-    class TorchTensorRTConfig(CompilationSettings):
-        """Torch-TensorRT settings with float64 truncation enabled by default."""
-
-        truncate_double: bool = True
+        truncate_double: bool = False
 
 
 _TORCH_TENSORRT_MISSING = "torch-tensorrt is not installed. Please install `torch-tensorrt`."
@@ -96,11 +87,11 @@ class TorchTensorRTAotBackendConfig(BackendConfig):
     See torch_tensorrt/dynamo/_settings.py CompilationSettings for compile_config(TorchTensorRTConfig)
 
     Attributes:
-        compile_config: Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig().
+        compile_config: Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig(truncate_double=True).
         pickle_protocol: Pickle protocol for saved compiled artifacts. Defaults to 5.
     """
 
-    compile_config: CompilationSettings = field(default_factory=TorchTensorRTConfig)
+    compile_config: TorchTensorRTConfig = field(default_factory=lambda: TorchTensorRTConfig(truncate_double=True))
     pickle_protocol: int = 5
 
     def describe(self) -> str:
@@ -134,7 +125,9 @@ class TorchTensorRTAotBackendConfig(BackendConfig):
         data = dict(data)
         data.pop("ir", None)
         if isinstance(data.get("compile_config"), dict):
-            data["compile_config"] = TorchTensorRTConfig(**data["compile_config"])
+            compile_config = dict(data["compile_config"])
+            compile_config.setdefault("truncate_double", True)
+            data["compile_config"] = TorchTensorRTConfig(**compile_config)
         return cls(**data)
 
 

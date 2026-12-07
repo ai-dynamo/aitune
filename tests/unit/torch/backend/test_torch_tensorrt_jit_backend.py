@@ -370,9 +370,13 @@ def test_torch_tensorrt_jit_backend_config_key():
 @pytest.mark.parametrize("config_class", [TorchTensorRTAotBackendConfig, TorchTensorRTJitBackendConfig])
 def test_torch_tensorrt_config_truncates_double_by_default(config_class):
     assert config_class().compile_config.truncate_double is True
-    config = config_class(compile_config=TorchTensorRTConfig(workspace_size=1))
-    assert config.compile_config.truncate_double is True
-    assert config_class.from_dict({"compile_config": {"workspace_size": 1}}).compile_config.truncate_double is True
+    settings = TorchTensorRTConfig(workspace_size=1)
+    assert config_class(compile_config=settings).compile_config is settings
+    assert settings.truncate_double is False
+
+    data = {"compile_config": {"workspace_size": 1}}
+    assert config_class.from_dict(data).compile_config.truncate_double is True
+    assert "truncate_double" not in data["compile_config"]
 
     config = config_class(compile_config=TorchTensorRTConfig(truncate_double=False))
     restored = config_class.from_dict(config.to_dict())
