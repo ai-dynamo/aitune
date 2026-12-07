@@ -5,13 +5,14 @@ name: Remind PR authors to sign commits
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
 
 concurrency:
   group: pr-commit-signatures-${{ github.event.pull_request.number }}
 
 jobs:
   remind:
+    if: github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-24.04
     permissions:
       contents: read
