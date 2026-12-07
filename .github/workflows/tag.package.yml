@@ -37,7 +37,7 @@ jobs:
           fi
           export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE="${release_tag#v}"
           uv build --wheel
-          python - <<'PY'
+          uv run --no-project python - <<'PY'
           import os
           from email import message_from_bytes
           from pathlib import Path
