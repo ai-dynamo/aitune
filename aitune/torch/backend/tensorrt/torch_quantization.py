@@ -3,6 +3,7 @@
 """NVIDIA ModelOpt PyTorch quantization module for TensorRT backend."""
 
 import logging
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
@@ -76,7 +77,7 @@ class TorchQuantizer:
     def quantize(
         self,
         module: nn.Module,
-        sample: Sample,
+        samples: Sequence[Sample],
         config: TorchQuantizationConfig,
     ) -> nn.Module:
         """Quantize the module using NVIDIA ModelOpt.
@@ -86,7 +87,7 @@ class TorchQuantizer:
 
         Args:
             module: PyTorch module to export
-            sample: Example input for the model
+            samples: Calibration inputs for the model. ModelOpt sets the static quantization scales from all of them.
             config: TorchQuantizationConfig
 
         Returns:
@@ -111,14 +112,17 @@ class TorchQuantizer:
             # Move model to target device
             model_copy = model_copy.to(config.device)
 
-        # Prepare calibration data
-        calibration_sample = self._prepare_calibration_sample(sample=sample, device=config.device)
+        # Prepare calibration data up front: algorithms such as AWQ and SmoothQuant run
+        # the forward loop more than once, so the samples must be reusable.
+        calibration_samples = [
+            self._prepare_calibration_sample(sample=sample, device=config.device) for sample in samples
+        ]
 
         # Get quantization configuration
         quant_config = self._get_quantization_config(config.quantization_config)
 
         # Create forward loop for calibration
-        forward_loop = self._create_forward_loop(calibration_samples=[calibration_sample])
+        forward_loop = self._create_forward_loop(calibration_samples=calibration_samples)
 
         # Quantize the model
         logger.info("Starting model quantization with config: %s", config.quantization_config)

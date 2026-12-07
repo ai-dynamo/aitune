@@ -75,7 +75,7 @@ def test_quantize():
     model = ToyTorchModel()
     sample = ((model.sample(),), {})
     config = TorchQuantizationConfig()
-    quantized_model = quantizer.quantize(model, sample, config)
+    quantized_model = quantizer.quantize(model, [sample], config)
     assert quantized_model is not None
     assert isinstance(quantized_model, torch.nn.Module)
 
@@ -91,10 +91,36 @@ def test_quantize_leaves_kept_weights_on_the_device():
     keep_on_device([head.weight], owner=head)
     try:
         sample = ((torch.randn(2, 8, device="cuda"),), {})
-        TorchQuantizer().quantize(head, sample, TorchQuantizationConfig(quantization_config="INT8_DEFAULT_CFG"))
+        TorchQuantizer().quantize(head, [sample], TorchQuantizationConfig(quantization_config="INT8_DEFAULT_CFG"))
 
         assert embed.weight.device.type == "cuda"
         assert head.bias.device.type == "cpu"  # not kept: still offloaded to free GPU memory
         embed(torch.randint(0, 16, (2, 4), device="cuda"))  # the outside reader still works
     finally:
         clear_kept_on_device()
+
+
+def test_quantize_calibrates_on_all_samples(monkeypatch):
+    """The calibration forward loop runs the model once per stored sample."""
+    seen = []
+
+    class CountingModel(ToyTorchModel):
+        def forward(self, x):
+            seen.append(x)
+            return super().forward(x)
+
+    def fake_quantize(model, quant_config, forward_loop):
+        forward_loop(model)
+        return model
+
+    monkeypatch.setattr(mtq, "quantize", fake_quantize)
+
+    inputs = [torch.full(CountingModel().sample().shape, float(i)) for i in range(3)]
+    samples = [((t,), {}) for t in inputs]
+
+    quantized_model = TorchQuantizer().quantize(CountingModel(), samples, TorchQuantizationConfig(device="cpu"))
+
+    assert quantized_model is not None
+    assert len(seen) == len(samples)
+    for got, expected in zip(seen, inputs, strict=True):
+        assert torch.equal(got, expected)

@@ -403,12 +403,13 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         """
         try:
+            self._warn_single_sample_calibration(samples)
             step = TensorRTBuildStep.MODELOPT_TORCH_QUANTIZATION
             with annotate(step.annotation), self._track_build_step(step):
                 torch_quantizer = TorchQuantizer()
                 module = torch_quantizer.quantize(
                     module=module,
-                    sample=samples[0],
+                    samples=samples,
                     config=quantization_config,
                 )
 
@@ -445,6 +446,16 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             self._deactivate()
             raise e
 
+    @staticmethod
+    def _warn_single_sample_calibration(samples: Sequence[Sample]) -> None:
+        if len(samples) == 1:
+            logger.warning(
+                "ModelOpt calibrates the static quantization scales on 1 recorded sample. "
+                "Inputs with larger values than this sample are clipped, which can reduce accuracy. "
+                "Set `aitune.torch.config.max_num_samples_stored` to the number of samples to calibrate on, "
+                "for example 100."
+            )
+
     def _build_modelopt_onnx(
         self,
         module: nn.Module,
@@ -471,6 +482,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             with annotate("build: Offloading model to cpu device"):
                 offload(module, device="cpu")
 
+            self._warn_single_sample_calibration(samples)
             step = TensorRTBuildStep.MODELOPT_ONNX_QUANTIZATION
             with annotate(step.annotation), self._track_build_step(step) as result:
                 logger.info("Initializing ONNX quantizer")
