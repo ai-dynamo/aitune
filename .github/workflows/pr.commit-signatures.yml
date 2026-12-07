@@ -28,9 +28,10 @@ jobs:
           comments="$repo/issues/$PR_NUMBER/comments"
           # The PR commits endpoint returns at most 250 commits.
           comparison=$(gh api "$repo/pulls/$PR_NUMBER" --jq '"\(.base.sha)...\(.head.sha)"')
-          unverified=$(gh api --paginate "$repo/compare/$comparison?per_page=100" | jq -r '
-            .commits[] | select(.commit.verification.verified == false)
-            | "- `\(.sha[:7])`: `\(.commit.verification.reason)`"')
+          unverified=$(gh api --paginate "$repo/compare/$comparison?per_page=100" | jq -rs --argjson limit 50 '
+            [.[].commits[] | select(.commit.verification.verified == false)] as $commits
+            | ($commits[:$limit][] | "- `\(.sha[:7])`: `\(.commit.verification.reason)`"),
+              (($commits | length) - $limit | select(. > 0) | "\n…and \(.) more unverified commits.")')
           comment_id=$(gh api --paginate "$comments?per_page=100" | jq -r --arg marker "$marker" '
             .[] | select(.user.login == "github-actions[bot]" and (.body | startswith($marker))) | .id')
 
