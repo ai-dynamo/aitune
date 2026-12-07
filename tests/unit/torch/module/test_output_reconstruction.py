@@ -17,6 +17,7 @@ from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import Locator, ObjectType
 from aitune.torch.module.output_reconstruction import OutputReconstruction
 from aitune.torch.module.sample_metadata import SampleMetadata
+from tests.functional_ci.test_ordered_outputs import OrderedOutput
 
 
 def _forward(x):
@@ -80,6 +81,38 @@ def test_prepared_reconstruction_uses_recorded_paths_instead_of_template_leaf_or
     assert list(restored) == ["second", "first"]
     assert restored["first"] is first
     assert restored["second"] is second
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_ordered_outputs_restore_without_copying_the_template(nested, monkeypatch):
+    value = OrderedOutput(hidden=torch.ones(2), pooled=torch.zeros(2), states=(torch.ones(2),), pooled_first=True)
+    value.move_to_end("pooled")
+    expected_order = tuple(value)
+    graph = _graph({"nested": (value,)} if nested else value)
+    graph = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+
+    def reject_general_copy(*args, **kwargs):
+        pytest.fail("Ordered output unexpectedly used general reconstruction")
+
+    monkeypatch.setattr(SampleMetadata, "unflatten_tensors", reject_general_copy)
+    first_tensors = tuple(torch.full((2,), float(i)) for i in range(3))
+    second_tensors = tuple(tensor + 1 for tensor in first_tensors)
+    first = graph.restore_outputs(first_tensors, {})
+    second = graph.restore_outputs(second_tensors, {})
+    if nested:
+        first, second = first["nested"][0], second["nested"][0]
+
+    assert first is not second
+    for output, (hidden, state, pooled) in ((first, first_tensors), (second, second_tensors)):
+        assert type(output) is OrderedOutput
+        assert tuple(output) == expected_order
+        assert output[0] is output.hidden is hidden
+        assert output["states"] is output.states
+        assert output.states is not None
+        assert output.states[0] is state
+        assert output.pooled is pooled
+        assert output.pooled_first is True
+        assert output.optional is None
 
 
 @pytest.mark.parametrize("scalar_count", [0, 32, 1024])

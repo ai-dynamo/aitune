@@ -232,6 +232,11 @@ class SampleMetadata:
         return self._other_data
 
     @property
+    def ordered_mapping_keys(self) -> tuple[tuple[Locator, tuple[Any, ...]], ...]:
+        """Return the original key order for each recorded ordered mapping."""
+        return getattr(self, "_ordered_mapping_keys", ())  # Older pickled samples lack this field.
+
+    @property
     def strict(self) -> bool:
         """Return whether non-tensor leaves are included in this metadata."""
         return self._strict
@@ -314,7 +319,7 @@ class SampleMetadata:
             current_value = locator.get_value(template)
             if isinstance(current_value, torch.Tensor):
                 tensor_memo[id(current_value)] = current_value
-        result = _copy_preserving_mapping_order(template, tensor_memo, self._ordered_mapping_keys)
+        result = _copy_preserving_mapping_order(template, tensor_memo, self.ordered_mapping_keys)
 
         tensor_replacements = (
             (locator, tensor)
@@ -332,7 +337,7 @@ class SampleMetadata:
         """
         memo = {id(tensor): None for tensor in self.flatten_tensors(value)}
         memo.update({id(preserved): None for preserved in preserved_values})
-        return _copy_preserving_mapping_order(value, memo, self._ordered_mapping_keys)
+        return _copy_preserving_mapping_order(value, memo, self.ordered_mapping_keys)
 
     @staticmethod
     def from_inputs(inputs: dict[str, Any], strict: bool = False, batch_size: int | None = None) -> "SampleMetadata":
@@ -413,7 +418,7 @@ class SampleMetadata:
             "other_data": pickle.dumps(self._other_data),
             "strict": self._strict,
             "llm_phase": self._llm_phase,
-            "ordered_mapping_keys": pickle.dumps(self._ordered_mapping_keys),
+            "ordered_mapping_keys": pickle.dumps(self.ordered_mapping_keys),
         }
 
     def to_json_dict(self) -> dict:
@@ -447,7 +452,7 @@ class SampleMetadata:
             "llm_phase": self._llm_phase,
             "ordered_mapping_keys": [
                 {"access_path": locator.display_path, "semantic_path": locator.path, "keys": keys}
-                for locator, keys in self._ordered_mapping_keys
+                for locator, keys in self.ordered_mapping_keys
             ],
         })
 

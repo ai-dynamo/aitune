@@ -8,12 +8,14 @@ general SampleMetadata deepcopy and locator replacement steps. Preparation runs 
 fills prepared leaf positions and asks PyTree to rebuild the containers around the backend tensors.
 """
 
+from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any, cast
 
 import torch
 from torch.utils import _pytree
 
-from aitune.torch.module.locator import ObjectType
+from aitune.torch.module.locator import Locator, ObjectType
 from aitune.torch.module.sample_metadata import SampleMetadata
 
 # Match these types exactly so subclasses with instance state or custom copy hooks
@@ -28,17 +30,19 @@ class OutputReconstruction:
     tensor positions and rebuild containers with PyTree. Supported templates use built-in
     dict, list, and tuple containers, including nested combinations, with tensor slots and
     supported immutable values. Each call creates fresh mutable containers and inserts the
-    current tensors by reference. The recipe retains neither sample tensors nor previous results.
+    current tensors by reference. Supported ordered mappings regain their type, key order, and
+    attributes after PyTree reconstruction. The recipe retains neither sample tensors nor previous results.
 
     Backends use GraphSpec.restore_outputs(). ForwardEffectsSpec applies input updates and
-    removes internal mutation results before rebuilding the user output. Custom objects,
-    shared containers, and outputs that alias caller-owned inputs use general reconstruction
-    to preserve copy behavior and object identity.
+    removes internal mutation results before rebuilding the user output. Unsupported custom
+    objects, shared containers, and outputs that alias caller-owned inputs use general
+    reconstruction to preserve copy behavior and object identity.
     """
 
     # Previously pickled recipes have no collapsed scalar containers. An immutable class default
     # lets those recipes retain their original reconstruction without a per-call compatibility check.
     _scalar_container_templates: tuple[tuple[int, dict | list], ...] = ()
+    _ordered_mappings: tuple[tuple[Locator, "_OrderedMapping"], ...] = ()
 
     def __init__(
         self,
@@ -47,6 +51,7 @@ class OutputReconstruction:
         leaf_template: tuple[Any, ...],
         tensor_leaf_indices: tuple[int, ...],
         scalar_container_templates: tuple[tuple[int, dict | list], ...] = (),
+        ordered_mappings: tuple[tuple[Locator, "_OrderedMapping"], ...] = (),
     ) -> None:
         """Store a recipe already checked by prepare().
 
@@ -57,12 +62,14 @@ class OutputReconstruction:
             tensor_leaf_indices: Leaf position for each recorded tensor; all positions must be resolved.
             scalar_container_templates: Leaf positions and independent scalar-container snapshots
                 that require a fresh shallow copy on each call.
+            ordered_mappings: Locations and recipes for ordered mappings, with children before parents.
         """
         self._tensor_data = output_spec.tensor_data
         self._tree_spec = tree_spec
         self._leaf_template = leaf_template
         self._tensor_leaf_indices = tensor_leaf_indices
         self._scalar_container_templates = scalar_container_templates
+        self._ordered_mappings = ordered_mappings
 
     @classmethod
     def prepare(cls, output_spec: SampleMetadata, template: Any) -> "OutputReconstruction | None":
@@ -84,10 +91,6 @@ class OutputReconstruction:
             incompatible leaves, and missing tensor positions. Complete flat tensor tuples also
             return None because SampleMetadata already returns their replacement tuple directly.
         """
-        # A root tensor has no container tree to prepare. Custom root types must retain their
-        # existing reconstruction and copy behavior, including named tuples and dataclasses.
-        if type(template) not in (dict, list, tuple):
-            return None
         tensor_paths = {tuple(locator.path_iter()): index for index, (locator, _) in enumerate(output_spec.tensor_data)}
         # Skip PyTree for tuples whose every slot is a tensor in recorded order: the existing
         # SampleMetadata fast path returns the validated tensor tuple without rebuilding it.
@@ -97,10 +100,10 @@ class OutputReconstruction:
             and all(tensor_paths.get(((index, ObjectType.SEQUENCE),)) == index for index in range(len(template)))
         ):
             return None
-        # Check the whole tree before taking snapshots. A shared container or custom object
-        # anywhere in the output requires the fallback to preserve identity and copy semantics.
-        if not _supports_container_tree(template, set()):
+        prepared = _prepare_container_tree(template, output_spec)
+        if prepared is None:
             return None
+        template, mappings = prepared
 
         # Protect every tensor path and all its ancestors from scalar-container collapsing.
         # For {"tensors": [None, None], "metadata": [1, 2]}, recorded tensor paths protect
@@ -145,7 +148,14 @@ class OutputReconstruction:
         # Reject the recipe instead of using -1 as an index and overwriting the last leaf.
         if -1 in tensor_leaf_indices:
             return None
-        return cls(output_spec, tree_spec, tuple(leaves), tuple(tensor_leaf_indices), tuple(scalar_container_templates))
+        return cls(
+            output_spec,
+            tree_spec,
+            tuple(leaves),
+            tuple(tensor_leaf_indices),
+            tuple(scalar_container_templates),
+            tuple(mappings),
+        )
 
     def unflatten_tensors(self, tensors: Any) -> Any:
         """Rebuild the user output from the current backend tensor results.
@@ -185,7 +195,97 @@ class OutputReconstruction:
             leaves[index] = tensor
         for index, container in self._scalar_container_templates:
             leaves[index] = container.copy()
-        return _pytree.tree_unflatten(leaves, self._tree_spec)
+        output = _pytree.tree_unflatten(leaves, self._tree_spec)
+        for locator, mapping in self._ordered_mappings:
+            output = locator.set_value(output, mapping.rebuild(cast(dict, locator.get_value(output))))
+        return output
+
+
+@dataclass(frozen=True)
+class _OrderedMapping:
+    """Rebuild an ordered mapping with scalar or entry-backed instance attributes."""
+
+    mapping_type: type[OrderedDict]
+    constants: dict[str, Any]
+    mirrored_keys: tuple[str, ...]
+
+    @classmethod
+    def prepare(cls, value: OrderedDict) -> "_OrderedMapping":
+        constants = {}
+        mirrored_keys = []
+        for name, attribute in vars(value).items():
+            if name in value:
+                if attribute is not value[name]:
+                    raise _UnsupportedOrderedMapping
+                mirrored_keys.append(name)
+            elif type(attribute) in _IMMUTABLE_LEAF_TYPES:
+                constants[name] = attribute
+            else:
+                raise _UnsupportedOrderedMapping
+        return cls(type(value), constants, tuple(mirrored_keys))
+
+    def rebuild(self, values: dict) -> OrderedDict:
+        # Constructors can omit fields and reorder entries. Populate the base mapping directly,
+        # then bind mirrored attributes to the same runtime values as their mapping entries.
+        result = OrderedDict.__new__(self.mapping_type)
+        for key, value in values.items():
+            OrderedDict.__setitem__(result, key, value)
+        vars(result).update(self.constants)
+        for key in self.mirrored_keys:
+            vars(result)[key] = values[key]
+        return result
+
+
+class _UnsupportedOrderedMapping(Exception):
+    """Fall back to general reconstruction when the prepared recipe cannot preserve state."""
+
+
+def _prepare_container_tree(
+    template: Any, output_spec: SampleMetadata
+) -> tuple[Any, list[tuple[Locator, _OrderedMapping]]] | None:
+    """Check container identity, then represent ordered mappings as plain dicts in PyTree."""
+    orders = dict(output_spec.ordered_mapping_keys)
+    if type(template) not in (dict, list, tuple) and not (orders and isinstance(template, OrderedDict)):
+        return None
+    if not _supports_container_tree(template, set(), allow_ordered=bool(orders)):
+        return None
+    mappings: list[tuple[Locator, _OrderedMapping]] = []
+    if orders:
+        try:
+            template = _prepare_ordered_mappings(template, (), orders, mappings)
+        except _UnsupportedOrderedMapping:
+            return None
+    return template, mappings
+
+
+def _prepare_ordered_mappings(
+    value: Any,
+    path: tuple[tuple[int | str, ObjectType], ...],
+    orders: dict[Locator, tuple[Any, ...]],
+    mappings: list[tuple[Locator, _OrderedMapping]],
+) -> Any:
+    """Convert ordered mappings recursively and save recipes in child-first order."""
+    if isinstance(value, dict):
+        locator = Locator(path, is_output=True)
+        keys = tuple(value)
+        if isinstance(value, OrderedDict):
+            recorded = orders.get(locator)
+            if recorded is None or set(recorded) != set(keys):
+                raise _UnsupportedOrderedMapping
+            keys = recorded
+        result = {
+            key: _prepare_ordered_mappings(value[key], (*path, (key, ObjectType.DICT)), orders, mappings)
+            for key in keys
+        }
+        if isinstance(value, OrderedDict):
+            mappings.append((locator, _OrderedMapping.prepare(value)))
+        return result
+    if type(value) in (tuple, list):
+        return type(value)(
+            _prepare_ordered_mappings(child, (*path, (index, ObjectType.SEQUENCE)), orders, mappings)
+            for index, child in enumerate(value)
+        )
+    return value
 
 
 def _prepare_scalar_containers(
@@ -235,13 +335,12 @@ def _prepare_scalar_containers(
     return templates
 
 
-def _supports_container_tree(value: Any, seen: set[int]) -> bool:
+def _supports_container_tree(value: Any, seen: set[int], *, allow_ordered: bool = False) -> bool:
     """Check whether ordinary PyTree rebuilding can preserve the template's container contract.
 
-    Accept exact dict, list, and tuple containers, with exact int or str dictionary keys.
-    Leaves may be tensors or the exact immutable types in _IMMUTABLE_LEAF_TYPES. Container and
-    scalar subclasses are excluded because their instance state or copy hooks require the general
-    reconstruction path. Tensor leaves are checked against recorded paths later in prepare().
+    Accept exact dict, list, and tuple containers and eligible ordered mappings, with exact int or
+    str keys. Leaves may be tensors or exact immutable types. Ordered-mapping attributes and
+    tensor paths are checked separately during preparation.
 
     Track container identities across the entire traversal, not just the current recursion path.
     Seeing a container twice indicates sharing or a cycle. PyTree rebuilding would duplicate shared
@@ -252,20 +351,26 @@ def _supports_container_tree(value: Any, seen: set[int]) -> bool:
         value: Current subtree or leaf being checked.
         seen: Container identities encountered anywhere in this preparation traversal. The caller
             supplies an empty set for the root; recursive calls update and share that same set.
+        allow_ordered: Whether the graph recorded ordered-mapping key sequences.
 
     Returns:
         True if every visited value uses supported types and every container occurs only once.
         False if custom types, unsupported keys, shared containers, or cycles require fallback.
     """
-    if type(value) in (dict, list, tuple):
+    ordered = allow_ordered and isinstance(value, OrderedDict)
+    if type(value) in (dict, list, tuple) or ordered:
         if id(value) in seen:
             return False
         seen.add(id(value))
-        if type(value) is dict:
+        if ordered and (
+            hasattr(value, "__deepcopy__") or any(base.__dict__.get("__slots__") for base in type(value).__mro__)
+        ):
+            return False
+        if type(value) is dict or ordered:
             if any(type(key) not in (int, str) for key in value):
                 return False
             children = value.values()
         else:
             children = value
-        return all(_supports_container_tree(child, seen) for child in children)
+        return all(_supports_container_tree(child, seen, allow_ordered=allow_ordered) for child in children)
     return type(value) in _IMMUTABLE_LEAF_TYPES or isinstance(value, torch.Tensor)
