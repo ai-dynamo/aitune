@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Remind PR authors to sign commits
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: pr-commit-signatures-${{ github.event.pull_request.number }}
+
+jobs:
+  remind:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Update reminder
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          marker='<!-- aitune-commit-signature-reminder -->'
+          repo="repos/$GITHUB_REPOSITORY"
+          comments="$repo/issues/$PR_NUMBER/comments"
+          # The PR commits endpoint returns at most 250 commits.
+          comparison=$(gh api "$repo/pulls/$PR_NUMBER" --jq '"\(.base.sha)...\(.head.sha)"')
+          unverified=$(gh api --paginate "$repo/compare/$comparison?per_page=100" | jq -r '
+            .commits[] | select(.commit.verification.verified == false)
+            | "- `\(.sha[:7])`: `\(.commit.verification.reason)`"')
+          comment_id=$(gh api --paginate "$comments?per_page=100" | jq -r --arg marker "$marker" '
+            .[] | select(.user.login == "github-actions[bot]" and (.body | startswith($marker))) | .id')
+
+          if [[ -n "$unverified" ]]; then
+            guide='https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification'
+            body=$(printf '%s\n\n%s\n\n%s\n\n%s' "$marker" \
+              'GitHub could not verify these commits:' "$unverified" \
+              "Please sign these commits with GPG and push the updated branch. See the [GitHub guide to commit signature verification]($guide) to get started.")
+            if [[ -n "$comment_id" ]]; then
+              gh api --method PATCH "$repo/issues/comments/$comment_id" -f body="$body" --silent
+            else
+              gh api --method POST "$comments" -f body="$body" --silent
+            fi
+          elif [[ -n "$comment_id" ]]; then
+            gh api --method DELETE "$repo/issues/comments/$comment_id" --silent
+          fi
