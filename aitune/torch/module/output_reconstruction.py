@@ -369,7 +369,7 @@ def _supports_container_tree(value: Any, seen: set[int], *, allow_ordered: bool 
         if type(value) is dict or ordered:
             if any(type(key) not in (int, str) for key in value):
                 return False
-            children = value.values()
+            children = dict.values(value)
         else:
             children = value
         return all(_supports_container_tree(child, seen, allow_ordered=allow_ordered) for child in children)

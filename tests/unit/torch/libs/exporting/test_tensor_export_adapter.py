@@ -5,6 +5,7 @@
 import copy
 import functools
 from abc import ABC, abstractmethod
+from collections import OrderedDict, UserDict, namedtuple
 from dataclasses import dataclass
 
 import pytest
@@ -49,6 +50,16 @@ class IncrementState(torch.nn.Module):
 class ExportState:
     bias: torch.Tensor
     counts: list[int]
+
+
+@dataclass
+class PayloadState:
+    payload: object
+
+
+class MappingStateModule(torch.nn.Module):
+    def forward(self, x, state):
+        return x + state.payload["bias"]
 
 
 class AbstractExportState(ABC):
@@ -228,3 +239,131 @@ def test_adapter_appends_mutated_tensor_state_to_graph_outputs():
         format_tensor_name((), "output"),
         format_tensor_name(("state", 0), "state"),
     )
+
+
+def test_adapter_reconstructs_ordered_mapping_nested_in_dataclass():
+    x = torch.ones(2)
+    state = PayloadState(OrderedDict(bias=torch.full((2,), 3.0)))
+    adapter, _ = make_adapter(MappingStateModule(), ((x, state), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
+
+
+def test_adapter_preserves_slots_inherited_by_dataclass():
+    class SlottedState:
+        __slots__ = ("scale",)
+
+    @dataclass
+    class State(SlottedState):
+        bias: torch.Tensor
+
+        def __post_init__(self):
+            self.scale = 2
+
+    class ReadState(torch.nn.Module):
+        def forward(self, x, state):
+            return x * state.scale + state.bias
+
+    x = torch.ones(2)
+    adapter, _ = make_adapter(ReadState(), ((x, State(torch.zeros(2))), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x * 2 + replacement_bias,))
+
+
+def test_adapter_rejects_scalar_subclass_with_mutable_attributes_during_preparation():
+    class Count(int):
+        pass
+
+    class ReadHistory(torch.nn.Module):
+        def forward(self, x, state):
+            state.payload.history.append(1)
+            return x * len(state.payload.history)
+
+    count = Count(2)
+    count.history = []
+    x = torch.ones(2)
+    with pytest.raises(AITuneUserInputError, match=r"Cannot reconstruct export input.*Count"):
+        make_adapter(ReadHistory(), ((x, PayloadState(count)), {}))
+    assert count.history == []
+
+
+@pytest.mark.parametrize(
+    "callback", [lambda value: int(value), functools.partial(int, base=10)], ids=["function", "partial"]
+)
+def test_adapter_rejects_unsupported_callable_allocation_during_preparation(callback):
+    class ReadCallback(torch.nn.Module):
+        def forward(self, x, state):
+            return x * state.payload("2")
+
+    with pytest.raises(AITuneUserInputError, match=r"Cannot reconstruct export input"):
+        make_adapter(ReadCallback(), ((torch.ones(2), PayloadState(callback)), {}))
+
+
+def test_adapter_replaces_tensor_through_public_alias_of_private_container():
+    class State:
+        def __init__(self, bias):
+            self._cache = [bias]
+            self.cache = self._cache
+
+    class ReadCache(torch.nn.Module):
+        def forward(self, x, state):
+            if state._cache is not state.cache:
+                raise RuntimeError("Cache aliases must refer to the same list")
+            return x + state.cache[0]
+
+    Locator.register_user_type(State)
+    try:
+        x = torch.ones(2)
+        adapter, _ = make_adapter(ReadCache(), ((x, State(torch.zeros(2))), {}))
+        replacement_bias = torch.full((2,), 5.0)
+
+        torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
+    finally:
+        Locator.unregister_user_type(State)
+
+
+def test_adapter_preserves_additional_attributes_on_namedtuple_subclass():
+    class Payload(namedtuple("Payload", "bias")):  # noqa: SLOT002 - Extra attributes require an instance dictionary.
+        pass
+
+    class ReadPayload(torch.nn.Module):
+        def forward(self, x, state):
+            return x * state.payload.scale + state.payload.bias
+
+    payload = Payload(torch.zeros(2))
+    payload.scale = 2
+    x = torch.ones(2)
+    adapter, _ = make_adapter(ReadPayload(), ((x, PayloadState(payload)), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x * 2 + replacement_bias,))
+
+
+def test_adapter_replaces_tensor_in_user_dict_nested_in_dataclass():
+    x = torch.ones(2)
+    state = PayloadState(UserDict(bias=torch.zeros(2)))
+    adapter, _ = make_adapter(MappingStateModule(), ((x, state), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
+
+
+def test_adapter_replaces_recorded_class_level_tensor_attribute():
+    class State:
+        bias = torch.zeros(2)
+
+        def __init__(self):
+            self.counts = [0]
+
+    Locator.register_user_type(State)
+    try:
+        x = torch.ones(2)
+        adapter, _ = make_adapter(StructuredStateModule(), ((x, State()), {}))
+        replacement_bias = torch.full((2,), 5.0)
+
+        torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
+        torch.testing.assert_close(State.bias, torch.zeros(2))
+    finally:
+        Locator.unregister_user_type(State)

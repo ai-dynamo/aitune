@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import dataclasses
+from collections import OrderedDict, UserDict
 from enum import Enum
+from types import MemberDescriptorType
 from typing import Any
 
 import torch
@@ -129,6 +131,8 @@ class _ArgumentCopy:
     kind: str
     value: Any
     children: tuple[tuple[Any, _ArgumentCopy], ...] = ()
+    # Container entries and instance attributes have separate namespaces, including on named tuples.
+    attributes: tuple[tuple[str, _ArgumentCopy], ...] = ()
     # Distinguish an empty completed tuple from a tuple encountered recursively during preparation.
     ready: bool = False
 
@@ -143,23 +147,32 @@ class _ArgumentCopy:
             items = [child.rebuild(tensors, memo) for _, child in self.children]
             result = self.value(*items) if hasattr(self.value, "_fields") else tuple(items)
             memo[id(self)] = result
-            return result
-
-        result = self._allocate()
-        memo[id(self)] = result
-        for key, child in self.children:
-            value = child.rebuild(tensors, memo)
-            if self.kind == "object":
-                object.__setattr__(result, key, value)
-            elif self.kind == "list":
-                result.append(value)
-            else:
-                result[key] = value
+        else:
+            result = self._allocate()
+            memo[id(self)] = result
+            for key, child in self.children:
+                value = child.rebuild(tensors, memo)
+                if self.kind == "list":
+                    result.append(value)
+                elif self.kind == "ordered_dict":
+                    OrderedDict.__setitem__(result, key, value)
+                elif self.kind == "dict":
+                    result[key] = value
+                else:
+                    UserDict.__setitem__(result, key, value)
+        for name, child in self.attributes:
+            object.__setattr__(result, name, child.rebuild(tensors, memo))
         return result
 
     def _allocate(self) -> Any:
         if self.kind == "dict":
             return {}
+        if self.kind == "ordered_dict":
+            return OrderedDict.__new__(self.value)
+        if self.kind == "user_dict":
+            result = object.__new__(self.value)
+            result.data = {}
+            return result
         if self.kind == "list":
             return []
         return object.__new__(self.value)
@@ -171,7 +184,19 @@ def _prepare_argument_copy_from_spec(template: dict[str, Any], input_spec: Sampl
         tuple(accessor for accessor, _ in locator.path_iter()): index
         for index, (locator, _) in enumerate(input_spec.tensor_data)
     }
-    return _prepare_argument_copy(template, tensor_indices, (), {})
+    result = _prepare_argument_copy(template, tensor_indices, (), {})
+    # A shared container may first be reached through an unrecorded alias. Install every recorded
+    # replacement after preparation so all aliases see the current tensor, regardless of visit order.
+    for path, index in tensor_indices.items():
+        parent = result
+        for accessor in path[:-1]:
+            entries = parent.attributes if parent.kind == "object" else parent.children
+            parent = dict(entries)[accessor]
+        field_name = "attributes" if parent.kind == "object" else "children"
+        entries = dict(getattr(parent, field_name))
+        entries[path[-1]] = _ArgumentCopy("tensor", index)
+        setattr(parent, field_name, tuple(entries.items()))
+    return result
 
 
 def _prepare_argument_copy(
@@ -192,7 +217,10 @@ def _prepare_argument_copy(
             f"Export input at {path!r} contains a tensor absent from the graph input specification. "
             "Expose it as a recorded tensor input or use a supported input state representation."
         )
-    if isinstance(value, (type(None), bool, int, float, complex, str, bytes, Enum, torch.dtype, torch.device, type)):
+    # Scalar subclasses may carry mutable attributes, so they cannot be shared as constants across calls.
+    if type(value) in (type(None), bool, int, float, complex, str, bytes, torch.dtype, torch.device) or isinstance(
+        value, (Enum, type)
+    ):
         return _ArgumentCopy("constant", value)
     if id(value) in prepared:
         result = prepared[id(value)]
@@ -205,32 +233,67 @@ def _prepare_argument_copy(
     result.children = tuple(
         (key, _prepare_argument_copy(child, tensor_indices, (*path, key), prepared)) for key, child in items
     )
+    attributes = _argument_copy_attributes(value, path, tensor_indices)
+    result.attributes = tuple(
+        (name, _prepare_argument_copy(child, tensor_indices, (*path, name), prepared))
+        for name, child in attributes.items()
+    )
     result.ready = True
     return result
 
 
 def _argument_copy_items(value: Any, path: tuple[int | str, ...]) -> tuple[_ArgumentCopy, Any]:
     """Return the state needed to rebuild ordinary containers and Python input objects."""
+    if isinstance(value, OrderedDict):
+        return _ArgumentCopy("ordered_dict", type(value)), OrderedDict.items(value)
     if type(value) is dict:
-        return _ArgumentCopy("dict", None), value.items()
+        return _ArgumentCopy("dict", type(value)), dict.items(value)
+    if type(value) is UserDict:
+        return _ArgumentCopy("user_dict", type(value)), value.items()
     if type(value) is list:
         return _ArgumentCopy("list", None), enumerate(value)
     if type(value) is tuple or isinstance(value, tuple) and hasattr(value, "_fields"):
         return _ArgumentCopy("tuple", type(value)), enumerate(value)
-    if dataclasses.is_dataclass(value):
-        attributes = {field.name: getattr(value, field.name) for field in dataclasses.fields(value)}
-        attributes.update(getattr(value, "__dict__", {}))
-        return _ArgumentCopy("object", type(value)), attributes.items()
     # ABC declares empty slots, which its dictionary-backed subclasses inherit.
     # Only nonempty declarations need slot restoration; inspect every base so an
     # empty declaration on a subclass cannot hide actual inherited slot state.
     has_slot_fields = any(base.__dict__.get("__slots__", ()) for base in type(value).__mro__)
-    if hasattr(value, "__dict__") and not has_slot_fields:
-        return _ArgumentCopy("object", type(value)), vars(value).items()
+    if dataclasses.is_dataclass(value) or hasattr(value, "__dict__") and not has_slot_fields:
+        try:
+            object.__new__(type(value))
+        except TypeError as error:
+            raise AITuneUserInputError(
+                f"Cannot reconstruct export input at {path!r} with type {type(value).__name__}. "
+                "Use tensors, ordinary containers, or a dataclass with ordinary Python storage."
+            ) from error
+        return _ArgumentCopy("object", type(value)), ()
     raise AITuneUserInputError(
         f"Cannot reconstruct export input at {path!r} with type {type(value).__name__}. "
         "Use tensors, ordinary containers, or a dataclass for this input."
     )
+
+
+def _argument_copy_attributes(
+    value: Any, path: tuple[int | str, ...], tensor_indices: dict[tuple[int | str, ...], int]
+) -> dict[str, Any]:
+    """Include instance state, supported slots, and recorded inherited attributes."""
+    attributes = dict(getattr(value, "__dict__", {}))
+    if type(value) is UserDict:
+        # Mapping entries already use Locator's key paths; data is the implementation's backing dictionary.
+        attributes.pop("data", None)
+    if dataclasses.is_dataclass(value):
+        attributes.update((field.name, getattr(value, field.name)) for field in dataclasses.fields(value))
+    for base in type(value).__mro__:
+        for name, descriptor in vars(base).items():
+            if isinstance(descriptor, MemberDescriptorType) and hasattr(value, name):
+                attributes[name] = getattr(value, name)
+    if not isinstance(value, (dict, list, tuple, UserDict)):
+        for tensor_path in tensor_indices:
+            if tensor_path[: len(path)] == path and len(tensor_path) > len(path):
+                name = tensor_path[len(path)]
+                if isinstance(name, str) and name not in attributes:
+                    attributes[name] = getattr(value, name)
+    return attributes
 
 
 def _prepare_argument_reconstruction(
