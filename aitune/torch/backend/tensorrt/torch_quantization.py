@@ -147,24 +147,28 @@ class TorchQuantizer:
             Forward loop function for calibration
         """
 
+        def run_sample(model, cal_sample):
+            with torch.no_grad():
+                if isinstance(cal_sample, tuple) and len(cal_sample) == 2:
+                    # Handle Sample tuple format (args, kwargs)
+                    args, kwargs = cal_sample
+                    model(*args, **kwargs)
+                elif isinstance(cal_sample, list | tuple):
+                    model(*cal_sample)
+                elif isinstance(cal_sample, dict):
+                    model(**cal_sample)
+                else:
+                    model(cal_sample)
+
         def forward_loop(model):
             """Forward loop for model calibration."""
-            # Prepare each sample when the loop reaches it, so only one prepared sample
-            # sits on the device at a time. Re-iterating on every pass keeps multi-pass
-            # algorithms such as AWQ and SmoothQuant working.
+            # Prepare each sample when the loop reaches it and release it before the
+            # next one loads, so only one prepared sample sits on the device at a time.
+            # Re-iterating on every pass keeps multi-pass algorithms such as AWQ and
+            # SmoothQuant working.
             for sample in samples:
-                cal_sample = self._prepare_calibration_sample(sample=sample, device=device)
-                with torch.no_grad():
-                    if isinstance(cal_sample, tuple) and len(cal_sample) == 2:
-                        # Handle Sample tuple format (args, kwargs)
-                        args, kwargs = cal_sample
-                        model(*args, **kwargs)
-                    elif isinstance(cal_sample, list | tuple):
-                        model(*cal_sample)
-                    elif isinstance(cal_sample, dict):
-                        model(**cal_sample)
-                    else:
-                        model(cal_sample)
+                run_sample(model, self._prepare_calibration_sample(sample=sample, device=device))
+                del sample
 
         return forward_loop
 

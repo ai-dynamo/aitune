@@ -3,6 +3,9 @@
 
 """Unit tests for TorchQuantizer."""
 
+import weakref
+from collections.abc import Sequence
+
 import modelopt
 import modelopt.torch.quantization as mtq
 import pytest
@@ -140,3 +143,27 @@ def test_forward_loop_runs_every_sample_on_each_pass():
     for pass_idx in range(2):
         for sample_idx, ((tensor,), _) in enumerate(samples):
             assert torch.equal(seen[pass_idx * len(samples) + sample_idx], tensor)
+
+
+def test_forward_loop_releases_each_sample_before_loading_the_next():
+    """The loop must not keep sample i alive while the store loads sample i+1."""
+    refs = []
+
+    class StoreLike(Sequence):
+        def __len__(self):
+            return 3
+
+        def __getitem__(self, index):
+            raise NotImplementedError("iteration only")
+
+        def __iter__(self):
+            for _ in range(3):
+                assert not refs or refs[-1]() is None
+                tensor = torch.zeros(2)
+                refs.append(weakref.ref(tensor))
+                sample = ((tensor,), {})
+                yield sample
+                del tensor, sample
+
+    forward_loop = TorchQuantizer()._create_forward_loop(samples=StoreLike(), device="cpu")
+    forward_loop(lambda x: None)
