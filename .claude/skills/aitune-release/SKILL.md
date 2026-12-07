@@ -49,8 +49,4 @@ Before tagging, verify:
    git push origin v1.3.0
    ```
 
-6. Wait for the GitHub **Release package** workflow (`tag.package.yml`) to succeed and produce the `dist` artifact.
-   To build without pushing a tag, dispatch the workflow on `release/vX.Y.Z` and note the GitHub run ID.
-7. In GitLab `ai-tune-ci`, start a web pipeline on `main` with `AITUNE_ACTION=package` and `AITUNE_RELEASE_TAG=vX.Y.Z`.
-   For a release branch build, also set `AITUNE_RELEASE_RUN_ID` to its GitHub run ID.
-8. After the upload job succeeds, start the manual `publish-kitmaker` job.
+Pushing the tag triggers the GitLab CI tag pipeline automatically.
