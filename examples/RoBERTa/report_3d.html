@@ -1,0 +1,186 @@
+<!doctype html>
+<!--
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoBERTa 3D report</title>
+<style>
+:root { --ink:#193328; --green:#214d3d; --paper:#fbf9f1; --line:#d9e0d6; }
+* { box-sizing:border-box; }
+body { margin:0; color:var(--ink); background:radial-gradient(ellipse at 85% 0%,#dfebe0,transparent 50%),var(--paper); font:16px/1.45 Georgia,serif; }
+main { max-width:1400px; margin:auto; padding:clamp(1rem,3vw,3rem); }
+.kicker, label, th, select, input { font:600 .9rem/1.3 'Trebuchet MS',sans-serif; }
+.kicker { text-transform:uppercase; letter-spacing:.15em; }
+h1 { font-size:clamp(2rem,5vw,4rem); line-height:1; margin:.3em 0; }
+h2 { font-size:1.2rem; font-weight:normal; }
+.controls { display:flex; flex-wrap:wrap; gap:.75rem 1.5rem; align-items:end; margin:1rem 0; }
+label { display:flex; flex-direction:column; gap:.25rem; }
+select { font:inherit; padding:.45rem .7rem; border:1px solid var(--green); border-radius:.25rem; color:var(--green); background:white; }
+input[type=range] { accent-color:var(--green); min-width:200px; }
+input[type=checkbox] { accent-color:var(--green); width:1.1rem; height:1.1rem; }
+:focus-visible { outline:2px solid #925326; outline-offset:2px; }
+#status { background:#f6e7df; border-left:4px solid #925326; padding:.7rem 1rem; }
+#chart { height:clamp(480px,70vh,850px); background:white; border:1px solid var(--line); }
+.table-scroll { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; min-width:640px; background:white; }
+th, td { border:1px solid var(--line); padding:.5rem .7rem; text-align:left; }
+th { background:#e9efe6; }
+</style>
+<main>
+<header><p class="kicker">Inference benchmark</p><h1>RoBERTa in 3D</h1>
+<p><span id="provenance"></span> The chart opens in the latency-throughput view. Rotate it to see sequence length in 3D. Bold lines connect batch sizes 2, 4, 8, 16, and 32 at the highlighted sequence length. Use the table checkboxes or chart legend to show or hide a backend.</p></header>
+<div class="controls">
+<label>Sweep <select id="profiles"><option value="4">4 profiles</option><option value="8">8 profiles</option><option value="16">16 profiles</option></select></label>
+<label for="length">Highlight sequence length: <output id="selected-length" for="length">100</output> tokens</label>
+<input id="length" type="range" min="5" max="255" step="1" value="100">
+</div>
+<p id="status" role="status" hidden></p>
+<div id="chart" role="region" aria-label="Interactive 3D throughput versus latency by sequence length"></div>
+<h2>Highlighted measurements</h2>
+<div class="table-scroll"><table><thead><tr><th scope="col">Visible</th><th scope="col">Backend</th><th scope="col">Batch size</th><th scope="col">Median batch latency (ms)</th><th scope="col">Throughput (sequences/s)</th></tr></thead><tbody id="measurements"></tbody></table></div>
+</main>
+<script id="benchmark-data" type="application/json">
+<!-- BENCHMARK_DATA -->
+</script>
+<script src="https://cdn.plot.ly/plotly-3.3.0.min.js" integrity="sha384-9j4dOnaStvA18a0L9YXraOfBpiADen+WXfxp1U03QguLoXMW9b5bKHada4AwQAxK" crossorigin="anonymous"></script>
+<script>
+const byId = id => document.getElementById(id);
+const {lengths, runs, gpu, runCount, latencyRange, throughputRange} = JSON.parse(byId('benchmark-data').textContent);
+byId('provenance').textContent = `${gpu}${gpu === 'NVIDIA RTX A6000' ? ' (Ampere)' : ''} / ${runCount} saved benchmark runs.`;
+const lengthInput = byId('length');
+lengthInput.min = lengths[0];
+lengthInput.max = lengths.at(-1);
+lengthInput.value = Math.min(lengths.at(-1), Math.max(lengths[0], 100));
+const backends = [
+  ['default', 'TensorRT Default (1 profile)', '#315eab'],
+  ['linear', 'TensorRT Linear', '#13805d'],
+  ['log', 'TensorRT Log', '#b34b23'],
+  ['onnx', 'AITune ONNX Runtime CUDA', '#636769'],
+];
+const format = new Intl.NumberFormat('en-US', {maximumFractionDigits: 2});
+const chart = byId('chart');
+const status = byId('status');
+const visibility = new Map();
+let busy = false;
+let pending = false;
+let plottedProfiles;
+async function render() {
+  if (busy) { pending = true; return; }
+  busy = true;
+  try {
+    const profiles = byId('profiles').value;
+    const batches = ['2', '4', '8', '16', '32'];
+    const length = Number(byId('length').value);
+    const index = lengths.indexOf(length);
+    byId('selected-length').value = length;
+    const tbody = byId('measurements');
+    tbody.replaceChildren();
+    const traces = [];
+    for (const [key, name, color] of backends) {
+      for (const [i, size] of batches.entries()) {
+        const points = runs[profiles][size][key];
+        const [latency, throughput] = points[index];
+        const row = tbody.insertRow();
+        if (i === 0) {
+          const cell = row.insertCell();
+          cell.rowSpan = batches.length;
+          const checkbox = document.createElement('input');
+          checkbox.type = 'checkbox';
+          checkbox.dataset.backend = key;
+          checkbox.setAttribute('aria-label', `Show ${name}`);
+          checkbox.checked = (visibility.get(key) ?? true) === true;
+          checkbox.addEventListener('change', () => {
+            const visible = checkbox.checked ? true : 'legendonly';
+            visibility.set(key, visible);
+            if (!chart.data) return;
+            const indices = chart.data.flatMap((trace, index) => trace.legendgroup === key ? [index] : []);
+            Plotly.restyle(chart, {visible}, indices);
+          });
+          cell.append(checkbox);
+        }
+        for (const value of [name, size, format.format(latency), format.format(throughput)]) row.insertCell().textContent = value;
+        const base = {
+          type: 'scatter3d', name, legendgroup: key, visible: visibility.get(key) ?? true,
+          hovertemplate: `${name}<br>Batch ${size}<br>%{z} tokens<br>%{x:.3f} ms<br>%{y:,.1f} sequences/s<extra></extra>`,
+        };
+        traces.push({
+          ...base, mode: 'lines', showlegend: i === 0,
+          x: points.map(([x]) => x), y: points.map(([, y]) => y), z: lengths,
+          line: {color, width: 2}, opacity: 0.18,
+        });
+        traces.push({
+          ...base, mode: 'markers', showlegend: false,
+          meta: {sequenceHighlight: true},
+          x: [latency], y: [throughput], z: [length],
+          marker: {color, size: 4, opacity: 0.55, symbol: 'diamond'},
+        });
+      }
+      const points = batches.map(size => runs[profiles][size][key][index]);
+      traces.push({
+        type: 'scatter3d', name, mode: 'lines', legendgroup: key, showlegend: false,
+        visible: visibility.get(key) ?? true, hoverinfo: 'skip',
+        meta: {sequenceHighlight: true},
+        x: points.map(([x]) => x), y: points.map(([, y]) => y), z: batches.map(() => length),
+        line: {color, width: 8},
+      });
+    }
+    if (typeof Plotly === 'undefined') throw new Error('CDN unavailable');
+    if (plottedProfiles !== undefined) {
+      const indices = traces.flatMap((trace, i) => profiles !== plottedProfiles || trace.meta?.sequenceHighlight ? [i] : []);
+      const update = Object.fromEntries(['x', 'y', 'z'].map(axis => [axis, indices.map(i => traces[i][axis])]));
+      await Plotly.restyle(chart, update, indices);
+      plottedProfiles = profiles;
+      status.hidden = true;
+      return;
+    }
+    const layout = {
+      uirevision: 'roberta-3d', margin: {l: 0, r: 0, b: 24, t: 28},
+      paper_bgcolor: '#fff', legend: {orientation: 'h', y: 1.06, groupclick: 'togglegroup'},
+      scene: {
+        xaxis: {
+          title: {text: 'Median batch latency (ms)'},
+          range: latencyRange, autorange: false,
+          tickmode: 'array', tickvals: [1, 2, 3, 4, 5, 7.5, 10, 15, 20, 30, 40, 50],
+        },
+        yaxis: {
+          title: {text: 'Throughput (sequences/s)'},
+          range: throughputRange, autorange: false,
+          tickmode: 'array', tickvals: [500, 1500, 2500, 3500, 5000, 7500, 10000, 15000, 20000, 25000],
+          tickformat: ',d',
+        },
+        zaxis: {title: {text: 'Sequence length (tokens)'}, range: [lengths[0], lengths.at(-1)]},
+        dragmode: 'pan',
+        aspectmode: 'cube',
+        camera: {
+          eye: {x: 0, y: 0, z: 2.5},
+          up: {x: 0, y: 1, z: 0},
+          projection: {type: 'orthographic'},
+        },
+      },
+    };
+    await Plotly.react(chart, traces, layout, {responsive: true, displaylogo: false});
+    plottedProfiles = profiles;
+    chart.on('plotly_restyle', ([changes, indices]) => {
+      if (!changes.visible) return;
+      for (const i of indices) {
+        const {legendgroup, visible} = chart.data[i];
+        visibility.set(legendgroup, visible);
+        const checkbox = tbody.querySelector(`input[data-backend="${legendgroup}"]`);
+        if (checkbox) checkbox.checked = visible === true;
+      }
+    });
+    status.hidden = true;
+  } catch (error) {
+    status.textContent = 'The 3D chart needs Internet access to load Plotly and a WebGL-enabled browser. The highlighted measurements are still available below.';
+    status.hidden = false;
+    console.error(error);
+  } finally {
+    busy = false;
+    if (pending) { pending = false; render(); }
+  }
+}
+for (const id of ['profiles', 'length']) byId(id).addEventListener(id === 'length' ? 'input' : 'change', render);
+render();
+</script>
+</html>

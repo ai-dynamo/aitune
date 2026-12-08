@@ -74,3 +74,16 @@ The script saves both an SVG and a PNG next to the checkpoints. Pass `--profiles
 for the other sweeps, and `--output-dir` to write into an existing alternative directory. The script
 never overwrites existing files, so use an empty output folder if plots with the same name already
 exist.
+
+To generate a standalone 3D HTML report from the saved benchmark matrix, run:
+
+```sh
+python generate_3d_report.py --output checkpoints/roberta-3d-report-new.html
+```
+
+The report reads all five batch sizes for each of the 4-, 8-, and 16-profile sweeps. It embeds
+latency and throughput measurements from the saved results and loads Plotly from a public CDN.
+Pass `--checkpoints` to read a different results directory. If `--output` is omitted, the script
+writes `roberta-3d-report.html` in the results directory. Existing files are not overwritten.
+Measurements are rounded to two decimal places in the HTML by default. Pass `--full-precision` to keep
+the saved precision.
