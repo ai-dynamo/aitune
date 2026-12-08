@@ -58,7 +58,12 @@ class FindMaxBatchSizeMixin(TuneStrategy):
         device: torch.device,
         cache_dir: Path,
     ):
-        """Finds max batch size for the module."""
+        """Find the tested batch size with the highest throughput.
+
+        Try the configured profiling batch sizes, skipping sizes below the minimum supported by
+        the inputs. The search can extend the batch range recorded during tuning. Explicit input
+        bounds still take precedence during subsequent backend compilation.
+        """
         if self._enable_find_max_batch_size:
             minimum, _ = graph_spec.batch_size_range() or (1, 1)
             # Discovery can extend the upper bound, but smaller inputs may violate the model's minimum.

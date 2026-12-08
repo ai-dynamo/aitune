@@ -255,29 +255,42 @@ ait.tune(model, input_data)
 
 ### Maximum-batch discovery
 
-When enabled, discovery filters `profiling_config.batch_sizes` below the shared logical input minimum and tries
-the remaining entries in the supplied order, subject to the configured stopping strategy.
-For example, with minimum 3, `[1, 2, 3, 4, 8]` becomes `[3, 4, 8]`. These are logical batch sizes: with a doubled
-input axis, candidates `[3, 4, 8]` produce
-physical axis sizes `[6, 8, 16]`. Discovery selects the tested batch with the highest throughput and extends the
-recorded upper bound if needed. It does not filter candidates against recorded or explicit maximums.
-Include at least one candidate at or above the minimum; otherwise discovery raises a configuration error.
-Choose candidates the model can execute during the search.
-Explicit compilation bounds still take precedence when backends are compiled afterward.
+The batch sizes supplied to `ait.tune()` let AITune record representative module inputs while running your
+application. They do not establish which batch size gives the best throughput. Maximum-batch discovery measures
+the original module at different batch sizes and selects the tested size with the highest throughput. It can
+extend the recorded upper bound before compiling backend candidates.
 
-For example, if the model requires at least logical batch 3:
+The two `batch_sizes` settings control different steps:
+
+- `ait.tune(..., batch_sizes=[2, 4])` runs the application at batches 2 and 4 to record module inputs.
+- `ProfilingConfig(batch_sizes=[1, 2, 4, 8])` configures the sizes to explore during discovery and later backend profiling.
+  Discovery can therefore explore batch 8 even though it was not supplied to `tune()`.
+
+For an existing `model`, `dataset`, and list of `backends`:
 
 ```python
+import aitune.torch as ait
 from aitune.torch.task.profiling import ProfilingConfig
 
 strategy = ait.MaxThroughputStrategy(
     backends=backends,
-    profiling_config=ProfilingConfig(batch_sizes=[1, 2, 3, 4, 8]),
+    profiling_config=ProfilingConfig(batch_sizes=[1, 2, 4, 8]),
 )
+tuned_model = ait.Module(model, strategy=strategy)
+ait.tune(tuned_model, dataset, batch_sizes=[2, 4])
 ```
 
-Use `strategy.enable_find_max_batch_size(False)` to skip discovery. Candidate-backend profiling then filters
-the configured list against the shared logical range supported by the recorded or explicit input bounds.
+For a module that receives these batches directly and has no explicit input bounds, recording establishes a
+minimum batch size of 2 and a maximum of 4. Discovery skips batch 1 because it is below that minimum, leaving
+batches 2, 4, and 8 to try. The configured stopping strategy may end the search before all sizes are tested.
+Discovery selects the tested batch size with the highest throughput. If batch 8 wins, the recorded maximum
+becomes 8. If batch 2 or 4 wins, the maximum stays at 4 because discovery preserves batches already recorded.
+The minimum remains 2.
+
+Maximum-batch discovery is enabled by default for AOT tuning. Choose discovery sizes the model can execute;
+explicit input bounds still control backend compilation. Use `strategy.enable_find_max_batch_size(False)` to
+skip discovery. Backend profiling then stays within the recorded or explicitly configured input bounds;
+in this example, it uses batches 2 and 4.
 
 ## MinLatencyStrategy
 
