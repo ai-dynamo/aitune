@@ -113,6 +113,99 @@ must preserve updates across consecutive decode calls. `DynamicCache` is exclude
 the LLM recipe uses Torch eager for that configuration. See the [LLM recipe](../../../examples/LLM/README.md)
 for cache configurations and [Known Issues](../../known_issues.md) for backend-specific limitations.
 
+### Application-defined objects and caches
+
+Cache support is not limited to Transformers. A module can accept your own objects containing tensors,
+including nested dictionaries, lists, and dataclasses. Dataclasses are traversed automatically. For an ordinary
+Python class, register its concrete type with `Locator` before recording or inference so AITune can find its
+public data attributes. Registration applies to that type; register subclasses separately.
+
+For example, a streaming model can keep accumulated features in a caller-owned cache:
+
+```python
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+
+import aitune.torch as ait
+from aitune.torch.module.locator import Locator
+
+
+@dataclass
+class ChunkOptions:
+    gain: float = 0.5
+
+
+class FeatureCache:
+    def __init__(self):
+        self.values: torch.Tensor | None = None
+        self.initialized = False
+
+
+# Track tensors and ordinary Python fields, including the initialization flag.
+Locator.register_user_type(FeatureCache, only_tensors=False)
+
+
+class StreamingModel(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.projection = nn.Linear(128, 64)
+
+    def forward(self, chunk, options, cache):
+        projected = self.projection(chunk) * options.gain
+        cache.values = projected if cache.values is None else cache.values + projected
+        cache.initialized = True
+        return projected + cache.values
+
+
+model = ait.Module(StreamingModel().cuda().eval())
+
+
+def record_stream(chunk):
+    cache = FeatureCache()
+    options = ChunkOptions()
+    model(chunk, options, cache)       # Record cache initialization.
+    return model(chunk + 1, options, cache)  # Record reuse of an initialized cache.
+
+
+with torch.no_grad():
+    samples = list(torch.randn(4, 128, device="cuda").unbind(0))
+    ait.tune(record_stream, samples, batch_sizes=[2], device="cuda")
+
+    cache = FeatureCache()
+    options = ChunkOptions()
+    first = model(torch.randn(2, 128, device="cuda"), options, cache)
+    second = model(torch.randn(2, 128, device="cuda"), options, cache)
+    assert cache.initialized
+```
+
+The cache is an input owned by the application. Keep it between chunks from the same stream and create a
+separate cache for each independent stream. The model does not return the cache, but AITune records supported
+changes to `values` and `initialized` and restores them on the caller's object after inference. Replacing
+`cache.values` with a new tensor is supported by the mutation contract; the tensor's Python identity need not
+stay the same.
+
+An empty cache and an initialized cache have different input structures. Record both before deployment;
+recording only initialization does not provide a compiled graph for later updates. Keep the gain at its recorded
+value, or record additional values with strict mode enabled so they can select separate graphs. Dataclass fields
+follow the same rule as ordinary non-tensor arguments.
+
+You can replace `FeatureCache` with a dataclass containing the same fields without registering it. Registration
+also applies to JIT tuning and must be repeated in a new process before loading a checkpoint and using the custom
+type. An AITune checkpoint stores the tuned model, not the live cache of an active stream; the application supplies
+the cache when calling the restored model.
+
+Use `only_tensors=False` when Python field values must participate in graph matching. For types intentionally
+registered with `only_tensors=True`, `mutation_fields=("initialized",)` can expose selected Python fields for
+mutation restoration, but does not add those fields to ordinary graph matching. Restored Python values are the
+constants recorded for that graph; AITune does not recompute Python counters or other input-dependent updates.
+Registration exposes state to AITune; the operations in `forward` still need support from the selected backend.
+
+The functional tests in `tests/functional_ci/test_custom_cache.py` cover both dataclass and registered-class
+caches, initialization and reuse, independent callers, AOT checkpoint reload, and JIT tuning. Run those tests
+on the target backends before relying on this pattern in deployment.
+
 ## Graph Detection in the Tuning Workflow
 
 Execution graphs are detected during the **Sample Gathering Phase** of tuning:

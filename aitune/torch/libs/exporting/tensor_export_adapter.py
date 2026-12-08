@@ -263,7 +263,7 @@ def _argument_copy_items(value: Any, path: tuple[tuple[int | str, ObjectType], .
         return _ArgumentCopy("ordered_dict", type(value)), OrderedDict.items(value)
     if type(value) is dict:
         return _ArgumentCopy("dict", type(value)), dict.items(value)
-    if type(value) is UserDict:
+    if isinstance(value, UserDict):
         return _ArgumentCopy("user_dict", type(value)), ()
     if type(value) is list:
         return _ArgumentCopy("list", None), enumerate(value)
@@ -295,7 +295,7 @@ def _argument_copy_attributes(
 ) -> dict[str, Any]:
     """Include instance state, supported slots, and recorded inherited attributes."""
     attributes = dict(getattr(value, "__dict__", {}))
-    if type(value) is UserDict:
+    if isinstance(value, UserDict):
         # The backing recipe owns data; other attributes can refer to that same recipe through the memo.
         attributes.pop("data", None)
     if dataclasses.is_dataclass(value):

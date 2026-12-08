@@ -57,6 +57,10 @@ class PayloadState:
     payload: object
 
 
+class UserDictSubclass(UserDict):
+    pass
+
+
 class MappingStateModule(torch.nn.Module):
     def forward(self, x, state):
         return x + state.payload["bias"]
@@ -353,6 +357,25 @@ def test_adapter_replaces_tensor_in_user_dict_nested_in_dataclass():
     torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_adapter_exports_nested_mapping_entries_in_user_dict_subclass(strict):
+    class ReadNestedBias(torch.nn.Module):
+        def forward(self, x, state):
+            return x + state.payload["nested"]["bias"] * state.payload.scale
+
+    payload = UserDictSubclass({"nested": {"bias": torch.zeros(2)}})
+    payload.scale = 2
+    x = torch.ones(2)
+    adapter, _ = make_adapter(ReadNestedBias(), ((x, PayloadState(payload)), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias * 2,))
+    exported = torch.export.export(adapter, (x, replacement_bias), strict=strict).module()
+    torch.testing.assert_close(exported(x, replacement_bias), (x + replacement_bias * 2,))
+    assert payload.scale == 2
+    torch.testing.assert_close(payload["nested"]["bias"], torch.zeros(2))
+
+
 def test_adapter_replaces_recorded_class_level_tensor_attribute():
     class State:
         bias = torch.zeros(2)
@@ -373,12 +396,13 @@ def test_adapter_replaces_recorded_class_level_tensor_attribute():
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict):
+@pytest.mark.parametrize("payload_type", [UserDict, UserDictSubclass], ids=["user-dict", "subclass"])
+def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict, payload_type):
     class ReadBias(torch.nn.Module):
         def forward(self, x, state):
             return x + state.payload["bias"] * state.payload.bias
 
-    payload = UserDict(bias=torch.zeros(2))
+    payload = payload_type(bias=torch.zeros(2))
     payload.bias = 2
     x = torch.ones(2)
     adapter, _ = make_adapter(ReadBias(), ((x, PayloadState(payload)), {}))
@@ -391,13 +415,14 @@ def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_adapter_preserves_alias_to_user_dict_backing_dictionary(strict):
+@pytest.mark.parametrize("payload_type", [UserDict, UserDictSubclass], ids=["user-dict", "subclass"])
+def test_adapter_preserves_alias_to_user_dict_backing_dictionary(strict, payload_type):
     class UpdateBias(torch.nn.Module):
         def forward(self, x, state):
             state.payload["bias"] = state.payload["bias"] + x
             return state.payload.alias["bias"]
 
-    payload = UserDict(bias=torch.zeros(2))
+    payload = payload_type(bias=torch.zeros(2))
     payload.alias = payload.data
     x = torch.ones(2)
     adapter, _ = make_adapter(UpdateBias(), ((x, PayloadState(payload)), {}))
