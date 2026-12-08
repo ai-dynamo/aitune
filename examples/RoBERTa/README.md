@@ -63,3 +63,14 @@ python plot_benchmark.py "checkpoints/<UTC timestamp>/results.json" --tokens-per
 ```
 
 Plots are saved next to `results.json` by default. To write a PNG instead, pass `--output plot.png`.
+
+To plot throughput against latency for all four backends across batch sizes 2, 4, 8, 16, and 32:
+
+```sh
+python plot_throughput_latency.py --profiles 4 --seq-len 100
+```
+
+The script saves both an SVG and a PNG next to the checkpoints. Pass `--profiles 8` or `--profiles 16`
+for the other sweeps, and `--output-dir` to write into an existing alternative directory. The script
+never overwrites existing files, so use an empty output folder if plots with the same name already
+exist.
