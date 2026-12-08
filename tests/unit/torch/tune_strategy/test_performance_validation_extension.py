@@ -84,7 +84,7 @@ def mock_graph_spec():
     gs = MagicMock(spec=GraphSpec)
     gs.name = "test_graph"
     gs.input_spec = MagicMock()
-    gs.get_max_batch_size = MagicMock(return_value=4)
+    gs.batch_size_range.return_value = (1, 4)
     return gs
 
 
@@ -222,7 +222,7 @@ def test_pre_tune_resets_results_on_each_call(
         ext._pre_tune(mock_module, "mod", mock_graph_spec, mock_data, torch_device, tmp_path)
 
     assert ext.perf_validation_results == []
-    assert ext._resolved_batch_size == mock_graph_spec.get_max_batch_size.return_value
+    assert ext._resolved_batch_size == mock_graph_spec.batch_size_range.return_value[1]
 
 
 def test_pre_tune_baseline_build_failure_leaves_baseline_none(
@@ -266,7 +266,7 @@ def test_pre_tune_skips_baseline_when_performance_validation_disabled(
 
     mock_eager_cls.assert_not_called()
     mock_profile.assert_not_called()
-    mock_graph_spec.get_max_batch_size.assert_not_called()
+    mock_graph_spec.batch_size_range.assert_not_called()
     assert ext._baseline_throughput is None
     assert ext._baseline_backend is None
     assert ext._resolved_batch_size is None
@@ -322,11 +322,12 @@ def test_pre_tune_does_not_profile_baseline_when_performance_validation_disabled
     assert ext._resolved_batch_size is None
 
 
-def test_resolved_batch_size_uses_graph_spec_get_max_batch_size(
-    mock_module, mock_graph_spec, mock_data, mock_eager_backend, torch_device, tmp_path
+@pytest.mark.parametrize("shared_range, expected_batch", [(None, 1), ((1, 1), 1), ((3, 16), 16)])
+def test_resolved_batch_size_uses_shared_logical_maximum(
+    shared_range, expected_batch, mock_module, mock_graph_spec, mock_data, mock_eager_backend, torch_device, tmp_path
 ):
-    """_resolved_batch_size is taken from graph_spec.get_max_batch_size()."""
-    mock_graph_spec.get_max_batch_size.return_value = 16
+    """Validation uses the common maximum, or a single unbatched sample when no batch axis is known."""
+    mock_graph_spec.batch_size_range.return_value = shared_range
     ext = _ConcreteExtension()
     ext.enable_find_max_batch_size(False)
 
@@ -335,12 +336,12 @@ def test_resolved_batch_size_uses_graph_spec_get_max_batch_size(
             "aitune.torch.tune_strategy.mixin.performance_validation_mixin.get_default_backend_for_module",
             return_value=mock_eager_backend,
         ),
-        patch(_PATCH_FIND_MAX_THROUGHPUT, return_value=(16, 100.0, MagicMock())),
+        patch(_PATCH_FIND_MAX_THROUGHPUT, return_value=(expected_batch, 100.0, MagicMock())),
     ):
         ext._pre_tune(mock_module, "mod", mock_graph_spec, mock_data, torch_device, tmp_path)
 
-    assert ext._resolved_batch_size == 16
-    mock_graph_spec.get_max_batch_size.assert_called_once_with(normalized=True)
+    assert ext._resolved_batch_size == expected_batch
+    mock_graph_spec.batch_size_range.assert_called_once_with()
 
 
 def test_pre_tune_uses_strategy_profiling_config_for_baseline(
@@ -369,13 +370,15 @@ def test_pre_tune_uses_strategy_profiling_config_for_baseline(
     assert baseline_config.profiling_stop_strategy is profiling_config.profiling_stop_strategy
 
 
+@pytest.mark.parametrize(("minimum", "expected_batches"), [(1, [1, 2, 4, 8]), (3, [4, 8])])
 def test_find_max_batch_size_uses_strategy_profiling_config(
-    mock_module, mock_graph_spec, mock_data, torch_device, tmp_path
+    mock_module, mock_graph_spec, mock_data, torch_device, tmp_path, minimum, expected_batches
 ):
-    """Find-max-batch-size receives the same strategy-level profiling config."""
+    """Discovery filters batch candidates while preserving the strategy's measurement and stopping settings."""
     profiling_config = _profiling_config(num_steps=3)
     ext = _ConcreteExtension(profiling_config=profiling_config)
     ext.set_find_max_batch_size_default_backend_class(SleepBackend)
+    mock_graph_spec.batch_size_range.return_value = (minimum, 4)
 
     with patch(
         "aitune.torch.tune_strategy.mixin.find_max_batch_size_mixin.find_max_throughput_for_backend",
@@ -383,7 +386,13 @@ def test_find_max_batch_size_uses_strategy_profiling_config(
     ) as mock_profile:
         ext.find_max_batch_size(mock_module, "mod", mock_graph_spec, mock_data, torch_device, tmp_path)
 
-    assert mock_profile.call_args.args[4] is profiling_config
+    discovery_config = mock_profile.call_args.args[4]
+    assert discovery_config.batch_sizes == expected_batches
+    assert discovery_config.batching == profiling_config.batching
+    assert discovery_config.measuring_strategy is profiling_config.measuring_strategy
+    assert discovery_config.measurement_stop_strategy is profiling_config.measurement_stop_strategy
+    assert discovery_config.profiling_stop_strategy is profiling_config.profiling_stop_strategy
+    assert profiling_config.batch_sizes == [1, 2, 4, 8]
 
 
 def test_find_max_batch_size_explains_unsupported_format_and_fallback(mock_graph_spec, mock_data, tmp_path, caplog):
