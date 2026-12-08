@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Contains GraphSpec which represents a graph specification."""
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -163,7 +164,7 @@ class GraphSpec:
             min_shape, _, max_shape = self.get_effective_input_shapes(locator, tensor_spec)
             for axis, multiplier in tensor_spec.get_batch_axis_multipliers().items():
                 # A non-divisible physical minimum must round up so make_batch cannot undershoot it.
-                ranges.append(((min_shape[axis] + multiplier - 1) // multiplier, max_shape[axis] // multiplier))
+                ranges.append((math.ceil(min_shape[axis] / multiplier), max_shape[axis] // multiplier))
         if not ranges:
             return None
         minimum = max(lower for lower, _ in ranges)
