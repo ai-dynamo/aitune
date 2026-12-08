@@ -189,9 +189,13 @@ class GraphSpec:
         for locator, tensor_spec in self.input_spec.tensor_data:
             definition = self.get_shape_definition(locator)
             if definition is not None:
-                for dimension in definition:
+                # Explicit bounds are physical axis sizes; normalized ranges keep only the logical batches whose
+                # multiplied axis stays inside them.
+                multipliers = tensor_spec.get_batch_axis_multipliers() if normalized else {}
+                for axis, dimension in enumerate(definition):
                     if isinstance(dimension, BatchDim):
-                        yield dimension.min, dimension.max
+                        multiplier = multipliers.get(axis, 1)
+                        yield -(-dimension.min // multiplier), dimension.max // multiplier
                 continue
 
             for axis, multiplier in tensor_spec.get_batch_axis_multipliers().items():

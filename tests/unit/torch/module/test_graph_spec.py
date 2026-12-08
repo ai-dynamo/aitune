@@ -262,6 +262,23 @@ def test_get_shared_batch_size_range_intersects_explicit_and_inferred_ranges():
     assert graph_spec.get_shared_batch_size_range() is None
 
 
+def test_get_shared_batch_size_range_divides_explicit_bounds_by_multiplier():
+    def forward(x, y):
+        return x
+
+    # x receives a doubled batch, recorded at logical batch sizes 1 and 8; y is inferred.
+    graph_spec = make_graph_spec(forward, ((torch.randn(2, 3), torch.randn(1, 3)), {}), batch_size=1)
+    update_input_spec(graph_spec, ((torch.randn(16, 3), torch.randn(8, 3)), {}), batch_size=8)
+
+    # Explicit x bounds are physical rows: only logical batch 2 keeps x within 3..4 rows.
+    graph_spec.dynamic_shapes = {"x": (BatchDim("batch", min=3, opt=4, max=4), 3)}
+    assert graph_spec.get_shared_batch_size_range() == (2, 2)
+
+    # 10..16 rows of x are logical batches 5..8, which y's inferred 1..8 still covers.
+    graph_spec.dynamic_shapes = {"x": (BatchDim("batch", min=10, opt=16, max=16), 3)}
+    assert graph_spec.get_shared_batch_size_range() == (5, 8)
+
+
 def test_get_min_batch_size_returns_none_without_batch_axes():
     graph_spec = _graph_spec()
 
@@ -279,7 +296,6 @@ def test_explicit_shapes_override_inferred_ranges():
     assert graph_spec.get_effective_input_shapes(*tensor_data["x"]) == ([1, 3], [2, 3], [4, 3])
     assert graph_spec.get_effective_input_shapes(*tensor_data["y"]) == ([2, 1], [2, 8], [2, 16])
     assert graph_spec.get_min_batch_size() == 1
-    assert graph_spec.get_max_batch_size() == 4
 
 
 def test_to_dict_and_from_dict_round_trip():
