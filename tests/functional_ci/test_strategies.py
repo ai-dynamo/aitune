@@ -16,6 +16,7 @@ from aitune.torch.backend import (
     TorchInductorAotBackend,
 )
 from aitune.torch.backend.backend import BackendState
+from aitune.torch.dynamic_shapes import DynamicShapes
 from aitune.torch.module.wrapper_module import ModuleState
 from aitune.torch.task.profiling import AllSamplesProfilingStopStrategy, NumStepsMeasuringStopStrategy, ProfilingConfig
 from aitune.torch.tune_strategy.performance_validation import PerformanceValidationMode
@@ -110,7 +111,7 @@ def test_profiling_respects_minimum_batch_size(
     )
     strategy.enable_find_max_batch_size(False)
     strategy.enable_performance_validation(PerformanceValidationMode.DIAGNOSTIC)
-    shapes = (
+    shapes: DynamicShapes | None = (
         {"x": (ait.BatchDim("batch", min=2 * multiplier, max=5 * multiplier), IN_FEATURES)}
         if bounds == "explicit"
         else None
@@ -141,6 +142,7 @@ def test_profiling_respects_minimum_batch_size(
         # A failed eager baseline must not silently turn this into candidate-only profiling.
         assert strategy.perf_validation_results
         if strategy_id == "min-latency":
+            assert strategy.backend_results is not None
             assert strategy.backend_results[-1]["selected_batch_size"] == min_batch_size
         assert_matches_eager(
             pipeline,

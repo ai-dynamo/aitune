@@ -370,13 +370,15 @@ def test_pre_tune_uses_strategy_profiling_config_for_baseline(
     assert baseline_config.profiling_stop_strategy is profiling_config.profiling_stop_strategy
 
 
+@pytest.mark.parametrize(("minimum", "expected_batches"), [(1, [1, 2, 4, 8]), (3, [4, 8])])
 def test_find_max_batch_size_uses_strategy_profiling_config(
-    mock_module, mock_graph_spec, mock_data, torch_device, tmp_path
+    mock_module, mock_graph_spec, mock_data, torch_device, tmp_path, minimum, expected_batches
 ):
-    """Find-max-batch-size receives the same strategy-level profiling config."""
+    """Discovery filters batch candidates while preserving the strategy's measurement and stopping settings."""
     profiling_config = _profiling_config(num_steps=3)
     ext = _ConcreteExtension(profiling_config=profiling_config)
     ext.set_find_max_batch_size_default_backend_class(SleepBackend)
+    mock_graph_spec.batch_size_range.return_value = (minimum, 4)
 
     with patch(
         "aitune.torch.tune_strategy.mixin.find_max_batch_size_mixin.find_max_throughput_for_backend",
@@ -384,7 +386,13 @@ def test_find_max_batch_size_uses_strategy_profiling_config(
     ) as mock_profile:
         ext.find_max_batch_size(mock_module, "mod", mock_graph_spec, mock_data, torch_device, tmp_path)
 
-    assert mock_profile.call_args.args[4] is profiling_config
+    discovery_config = mock_profile.call_args.args[4]
+    assert discovery_config.batch_sizes == expected_batches
+    assert discovery_config.batching == profiling_config.batching
+    assert discovery_config.measuring_strategy is profiling_config.measuring_strategy
+    assert discovery_config.measurement_stop_strategy is profiling_config.measurement_stop_strategy
+    assert discovery_config.profiling_stop_strategy is profiling_config.profiling_stop_strategy
+    assert profiling_config.batch_sizes == [1, 2, 4, 8]
 
 
 def test_find_max_batch_size_explains_unsupported_format_and_fallback(mock_graph_spec, mock_data, tmp_path, caplog):

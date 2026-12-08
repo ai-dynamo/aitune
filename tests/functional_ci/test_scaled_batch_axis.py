@@ -12,6 +12,7 @@ from torch import nn
 
 import aitune.torch as ait
 from aitune.torch.artifact import bounded_tensor_specs
+from aitune.torch.backend import TorchEagerBackend
 from aitune.torch.dynamic_shapes import DynamicShapes
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
@@ -268,7 +269,8 @@ def test_performance_validation_uses_shared_scaled_batch_range(
         if strategy_id == "one-backend"
         else ait.FirstWinsStrategy([backend], profiling_config=profiling_config)
     )
-    strategy.enable_performance_validation(PerformanceValidationMode.DIAGNOSTIC).enable_find_max_batch_size(False)
+    strategy.enable_performance_validation(PerformanceValidationMode.DIAGNOSTIC)
+    strategy.enable_find_max_batch_size(False)
     child = ait.Module(
         MixedBatchProjection(device).eval(),
         "validated-mixed-projection",
@@ -300,8 +302,18 @@ def test_performance_validation_uses_shared_scaled_batch_range(
 @pytest.mark.matrix("jit_tuning.models.scaled-batch-axis")
 @with_backends("base")
 def test_jit_profiles_recorded_sample_without_logical_batch_metadata(
-    case: BackendCase, device: torch.device, measured_rows: set[tuple[int, int]]
+    case: BackendCase, device: torch.device, monkeypatch: pytest.MonkeyPatch
 ):
+    measurements: list[tuple[object, int, int]] = []
+    measure = ModelExecutionTimeMeasuringStrategy.do_measurement
+
+    def record_measurement(self, batch_size, model, sample, **kwargs):
+        events = measure(self, batch_size, model, sample, **kwargs)
+        args, _ = sample
+        measurements.append((model.__self__, batch_size, args[0].shape[0]))
+        return events
+
+    monkeypatch.setattr(ModelExecutionTimeMeasuringStrategy, "do_measurement", record_measurement)
     backend = case.factory()
     strategy = ait.MaxThroughputStrategy(
         [backend],
@@ -339,8 +351,13 @@ def test_jit_profiles_recorded_sample_without_logical_batch_metadata(
         # Live JIT calls have no AOT batch-size context. The varying axis is not a known logical batch axis.
         assert tensor_spec.get_batch_axis_multipliers() == {}
         assert (tensor_spec.min_shape[0], tensor_spec.max_shape[0]) == (4, 6)
-        assert measured_rows == {(1, 4)}
-        assert strategy.perf_validation_results
+        assert {(batch, rows) for _, batch, rows in measurements} == {(1, 4)}
+        # JIT clones the configured strategy, so check the backends that actually ran measurements.
+        assert any(measured_backend is selected for measured_backend, _, _ in measurements)
+        assert any(
+            isinstance(measured_backend, TorchEagerBackend) and measured_backend is not selected
+            for measured_backend, _, _ in measurements
+        )
         assert_matches_eager(pipeline, reference, device, case.tolerance, batch_sizes=(2, 3), seeds=(5, 7))
     finally:
         selected.deactivate()
