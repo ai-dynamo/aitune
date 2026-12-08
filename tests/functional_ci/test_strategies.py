@@ -20,6 +20,7 @@ from aitune.torch.backend.backend import BackendState
 from aitune.torch.dynamic_shapes import DynamicShapes
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
+from aitune.torch.jit.patched_module import ModuleState as JITModuleState
 from aitune.torch.jit.patched_module import PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
@@ -408,7 +409,7 @@ def test_jit_profiles_recorded_sample_without_logical_batch_metadata(
         pipeline(make_input(device, batch_size=3))
 
     (head,) = PatchedModule.heads
-    assert head._state == ModuleState.TUNED
+    assert head._state == JITModuleState.TUNED
     tuned = head._wrapper
     assert isinstance(tuned, TunedModule)
     (selected,) = tuned.backends.values()
