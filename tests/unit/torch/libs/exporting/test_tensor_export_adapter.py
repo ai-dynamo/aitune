@@ -58,7 +58,7 @@ class PayloadState:
 
 
 class UserDictSubclass(UserDict):
-    pass
+    scale: int
 
 
 class MappingStateModule(torch.nn.Module):
@@ -278,7 +278,7 @@ def test_adapter_preserves_slots_inherited_by_dataclass():
 
 def test_adapter_rejects_scalar_subclass_with_mutable_attributes_during_preparation():
     class Count(int):
-        pass
+        history: list[int]
 
     class ReadHistory(torch.nn.Module):
         def forward(self, x, state):
@@ -333,7 +333,7 @@ def test_adapter_replaces_tensor_through_public_alias_of_private_container():
 
 def test_adapter_preserves_additional_attributes_on_namedtuple_subclass():
     class Payload(namedtuple("Payload", "bias")):  # noqa: SLOT002 - Extra attributes require an instance dictionary.
-        pass
+        scale: int
 
     class ReadPayload(torch.nn.Module):
         def forward(self, x, state):
