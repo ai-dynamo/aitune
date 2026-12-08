@@ -4,7 +4,7 @@ slug: aitune/aitune/torch/module/forward_effects_spec
 title: aitune.torch.module.forward_effects_spec
 ---
 
-Record the Python behavior that must surround a flat compiled module call.
+Record input changes, input/output aliases, and output contents around a flat compiled call.
 
 For example, a module can update a cache without returning it:
 
@@ -33,7 +33,7 @@ It describes observed leaf changes, not arbitrary Python code.
 | Name | Description |
 |------|-------------|
 | [`ForwardEffectsCapture`](#aitune-torch-module-forward_effects_spec-ForwardEffectsCapture) | Compare normalized inputs before and after one module call. |
-| [`ForwardEffectsSpec`](#aitune-torch-module-forward_effects_spec-ForwardEffectsSpec) | Recorded output structure and input changes for one graph. |
+| [`ForwardEffectsSpec`](#aitune-torch-module-forward_effects_spec-ForwardEffectsSpec) | Recorded output contents, input changes, and aliases for one graph. |
 | [`InputMutation`](#aitune-torch-module-forward_effects_spec-InputMutation) | One observable input leaf change made by a module call. |
 | [`InputMutationKind`](#aitune-torch-module-forward_effects_spec-InputMutationKind) | How a recorded input leaf changed during forward. |
 | [`OutputInputAlias`](#aitune-torch-module-forward_effects_spec-OutputInputAlias) | An output path that returns the same object as an input path. |
@@ -207,7 +207,11 @@ class aitune.torch.module.forward_effects_spec.ForwardEffectsSpec(
 
 <Badge>Dataclass</Badge>
 
-Recorded output structure and input changes for one graph.
+Recorded output contents, input changes, and aliases for one graph.
+
+SampleMetadata owns tensor paths, flat tensor order, and ordered-container schema. This
+specification supplies template contents and observable effects; output reconstruction uses
+the metadata passed to restore_outputs rather than deriving schema from those contents.
 
 Recording creates this contract on the first call for an input graph. Later
 calls must agree on which inputs change, how they change, and which outputs
@@ -255,7 +259,8 @@ Outputs that must reuse current input objects after their state is restored.
 </ParamField>
 
 <ParamField path="output_template" type="Any">
-Python output structure with tensor and aliased-object placeholders.
+Copied output contents with tensor and aliased-object placeholders.
+SampleMetadata owns the recorded ordered-container schema used during reconstruction.
 </ParamField>
 <Anchor id="aitune-torch-module-forward_effects_spec-ForwardEffectsSpec-extra_tensor_mutations">
 

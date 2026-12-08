@@ -18,6 +18,8 @@ Contains SampleMetadata which represents metadata of a function inputs (args and
 
 | Name | Description |
 |------|-------------|
+| [`_capture_ordered_mapping_keys`](#aitune-torch-module-sample_metadata-_capture_ordered_mapping_keys) | Record ordered-container schema before copying or removing sample tensors. |
+| [`_copy_preserving_mapping_order`](#aitune-torch-module-sample_metadata-_copy_preserving_mapping_order) | Deep-copy a structure while retaining the order of its traversable ordered mappings. |
 | [`_hash_value`](#aitune-torch-module-sample_metadata-_hash_value) | Hash nested values, falling back safely for unsupported unhashable objects. |
 | [`batch_tensor`](#aitune-torch-module-sample_metadata-batch_tensor) | Batch tensor so that instead of its own batch size it uses specified batch size. |
 
@@ -32,7 +34,8 @@ class aitune.torch.module.sample_metadata.SampleMetadata(
     tensor_data: tuple[tuple[aitune.torch.module.locator.Locator, aitune.torch.module.tensor_spec.TensorSpec], ...],
     other_data: tuple[tuple[aitune.torch.module.locator.Locator, typing.Any], ...],
     strict: bool = False,
-    llm_phase: typing.Literal['prefill', 'decode'] | None = None
+    llm_phase: typing.Literal['prefill', 'decode'] | None = None,
+    ordered_mapping_keys: tuple[tuple[aitune.torch.module.locator.Locator, tuple[typing.Any, ...]], ...] = ()
 )
 ```
 
@@ -52,6 +55,9 @@ several important purposes:
   with different shapes via `update_shapes_seen()`.
 - Dynamic Batching: Supports scaling tensors to different batch sizes based on learned patterns
   using `make_batch()`.
+- Ordered Containers: Records ordered-mapping paths and key sequences from the original sample.
+  This schema survives checkpoints separately from the template's contents, whose copy or load
+  constructors may reorder fields. Reconstruction uses the recorded order for positional access.
 
 Operating Modes:
     The metadata can be created in two modes based on the `strict` flag:
@@ -529,7 +535,8 @@ aitune.torch.module.sample_metadata.SampleMetadata.unflatten_tensors(
 Rebuild the structure, preserving explicitly supplied values by identity.
 
 Flat backend results do not describe Python containers or input/output object identity.
-The template supplies the structure. Preserved values let later mutation handling return a
+The template supplies container types and contents; recorded mapping schema supplies key order,
+even if copying or checkpoint loading reordered the template. Preserved values let mutation handling return a
 caller-owned cache object instead of a copy; the caller must apply its state changes first.
 Preserved paths take precedence over tensor replacements beneath them.
 Containers and non-tensor data are deep-copied to isolate calls; tensor data is not copied.
@@ -600,9 +607,84 @@ Copy a structure while replacing tensors and explicitly preserved values with ``
 
 The template retains Python structure without keeping sample tensor storage alive or invoking
 tensor-subclass copy behavior. Preserved objects are supplied from the current call at restoration.
+Ordered-container key sequences come from this metadata rather than from copied template contents.
 
 
 </Indent>
+</Indent>
+
+<Anchor id="aitune-torch-module-sample_metadata-_capture_ordered_mapping_keys">
+
+<CodeBlock links={{"aitune.torch.module.locator.Locator":"./locator.mdx#aitune-torch-module-locator-Locator"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.module.sample_metadata._capture_ordered_mapping_keys(
+    value: typing.Any,
+    is_output: bool
+) -> tuple[tuple[aitune.torch.module.locator.Locator, tuple[typing.Any, ...]], ...]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Record ordered-container schema before copying or removing sample tensors.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-module-sample_metadata-_copy_preserving_mapping_order">
+
+<CodeBlock links={{"aitune.torch.module.locator.Locator":"./locator.mdx#aitune-torch-module-locator-Locator"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.module.sample_metadata._copy_preserving_mapping_order(
+    value: typing.Any,
+    memo: dict[int, typing.Any],
+    ordered_mapping_keys: tuple[tuple[aitune.torch.module.locator.Locator, tuple[typing.Any, ...]], ...]
+) -> typing.Any
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Deep-copy a structure while retaining the order of its traversable ordered mappings.
+
+Transformers ModelOutput is an OrderedDict whose copy protocol calls its constructor. When
+tensor fields become None, that constructor omits them but retains nested tuples such as
+hidden_states. Deepcopy subsequently reinserts the omitted keys after those tuples, changing
+positional access even though named access still works. Copying that template can reorder it again.
+
+Restore recorded key order after each copy, including mappings nested in Locator-supported
+containers and objects. Metadata captured before removing tensors remains authoritative even if
+checkpoint loading has reordered the template. The deepcopy memo identifies the copied mappings
+without reconstructing their classes or attributes again, retaining existing alias and tensor behavior.
+Objects replaced by None or returned unchanged by a custom copy hook need no repair.
+
+**Parameters:**
+
+<ParamField path="value" type="Any">
+Source structure to copy; the recorded schema controls ordered-mapping key order.
+</ParamField>
+
+<ParamField path="memo" type="dict[int, Any]">
+Deepcopy memo containing tensor or preserved-object replacements. Deepcopy adds
+copied objects to this dictionary; order repair uses those entries from the same call.
+</ParamField>
+
+<ParamField path="ordered_mapping_keys" type="tuple[tuple[Locator, tuple[Any, ...]], ...]">
+`tuple[tuple[` [`Locator`](./locator.mdx#aitune-torch-module-locator-Locator) `, tuple[Any, ...]], ...]` — Mapping paths and key sequences recorded from the original sample.
+Mappings absent from this schema retain their source order, including for older metadata.
+</ParamField>
+
+**Returns:** `Any`
+
+The copied structure with recorded key order restored in its traversable OrderedDict objects.
+
+
 </Indent>
 
 <Anchor id="aitune-torch-module-sample_metadata-_hash_value">
