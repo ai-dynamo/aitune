@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Plot RoBERTa throughput or speedup by sequence length."""
+"""Plot RoBERTa throughput, speedup, or latency by sequence length."""
 
 import argparse
 import json
@@ -16,33 +16,24 @@ from matplotlib.lines import Line2D
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path, help="Path to benchmark.py's results.json.")
-    parser.add_argument("--output", type=Path, help="Output image path (default: next to the results file).")
+    parser.add_argument("--output", type=Path, help="Output image path (default: SVG next to the results file).")
     plot_mode = parser.add_mutually_exclusive_group()
     plot_mode.add_argument("--log-y", action="store_true", help="Use a logarithmic throughput axis.")
     plot_mode.add_argument("--baseline", help="Plot speedup over this backend name on a linear axis.")
+    plot_mode.add_argument("--latency", action="store_true", help="Plot median batch latency in milliseconds.")
     parser.add_argument(
         "--tokens-per-second", action="store_true", help="Plot tokens per second instead of sequences per second."
     )
     parser.add_argument("--note", help="Text to display below the plot title.")
     args = parser.parse_args()
 
-    rate_key = "tokens_per_second" if args.tokens_per_second else "samples_per_second"
-    series: dict[tuple[str, int], dict[int, float]] = defaultdict(dict)
-    try:
-        report = json.loads(args.results.read_text(encoding="utf-8"))
-        is_sweep = "sequence_lengths" in report
-        lengths = sorted(set(report["sequence_lengths" if is_sweep else "bucket_edges"]))
-        for case in report["cases"]:
-            if (length := case["sequence_length"]) is None:
-                continue
-            rates = series[case["backend"], case["batch_size"]]
-            rate = case[rate_key]
-            label = f"{case['backend']}, batch {case['batch_size']}, length {length}"
-            if length in rates or length not in lengths or not isfinite(rate) or rate <= 0:
-                raise ValueError(f"Invalid or duplicate fixed-length measurement: {label}")
-            rates[length] = rate
-    except (OSError, KeyError, TypeError, ValueError) as exc:
-        parser.error(f"Could not read {args.results}: {exc}")
+    if args.latency and args.tokens_per_second:
+        parser.error("--latency cannot be combined with --tokens-per-second.")
+
+    metric_key = "tokens_per_second" if args.tokens_per_second else "samples_per_second"
+    if args.latency:
+        metric_key = "p50_ms"
+    series, report, is_sweep, lengths = _read_series(args, metric_key, parser)
     if not series:
         parser.error("No fixed-length results found; run benchmark.py first.")
     if args.baseline:
@@ -71,10 +62,10 @@ def main() -> None:
     figure = Figure(figsize=(13, 6), layout="constrained")
     ax = figure.subplots()
     positions = lengths if is_sweep else range(len(lengths))
-    for (backend, batch), rates in sorted(series.items()):
+    for (backend, batch), measurements in sorted(series.items()):
         ax.plot(
             positions,
-            [rates.get(length, float("nan")) for length in lengths],
+            [measurements.get(length, float("nan")) for length in lengths],
             color=colors[backend],
             linestyle=styles[batch],
             marker=None if is_sweep else "o",
@@ -108,6 +99,28 @@ def main() -> None:
     output = args.output or args.results.with_name(filename)
     figure.savefig(output, dpi=160, bbox_inches="tight", bbox_extra_artists=[backend_legend])
     print(f"Saved {output}")
+
+
+def _read_series(
+    args: argparse.Namespace, metric_key: str, parser: argparse.ArgumentParser
+) -> tuple[dict[tuple[str, int], dict[int, float]], dict, bool, list[int]]:
+    series: dict[tuple[str, int], dict[int, float]] = defaultdict(dict)
+    try:
+        report = json.loads(args.results.read_text(encoding="utf-8"))
+        is_sweep = "sequence_lengths" in report
+        lengths = sorted(set(report["sequence_lengths" if is_sweep else "bucket_edges"]))
+        for case in report["cases"]:
+            if (length := case["sequence_length"]) is None:
+                continue
+            measurements = series[case["backend"], case["batch_size"]]
+            value = case[metric_key]
+            label = f"{case['backend']}, batch {case['batch_size']}, length {length}"
+            if length in measurements or length not in lengths or not isfinite(value) or value <= 0:
+                raise ValueError(f"Invalid or duplicate fixed-length measurement: {label}")
+            measurements[length] = value
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        parser.error(f"Could not read {args.results}: {exc}")
+    return series, report, is_sweep, lengths
 
 
 def _plot_midpoints(ax: Axes, report: dict, colors: dict[str, str], lengths: list[int]) -> bool:
@@ -147,13 +160,15 @@ def _xlabel(is_sweep: bool, has_midpoints: bool) -> str:
 
 
 def _plot_labels(title: str, args: argparse.Namespace) -> tuple[str, str, str]:
+    if args.latency:
+        return title.replace("throughput", "latency"), "Median batch latency (ms)", "bucket-latency.svg"
     ylabel = "Throughput (tok/s)" if args.tokens_per_second else "Throughput (seq/s)"
     if args.baseline:
         title = title.replace("throughput", "speedup")
         ylabel = f"Speedup vs {args.baseline} (x)"
     suffix = "-log" if args.log_y else ""
     throughput = "bucket-token-throughput" if args.tokens_per_second else "bucket-throughput"
-    filename = "bucket-speedup.png" if args.baseline else f"{throughput}{suffix}.png"
+    filename = "bucket-speedup.svg" if args.baseline else f"{throughput}{suffix}.svg"
     return title, ylabel, filename
 
 

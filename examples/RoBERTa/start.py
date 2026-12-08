@@ -79,12 +79,12 @@ def main() -> None:
     run([*benchmark, "--output", results, "--merge", *reports, *benchmark_configs])
 
     plot = [python, example_dir / "plot_benchmark.py", results, "--note", note]
-    for options in ((), ("--log-y",), ("--baseline", "trt-default"), ("--tokens-per-second",)):
+    for options in ((), ("--log-y",), ("--baseline", "trt-default"), ("--tokens-per-second",), ("--latency",)):
         run([*plot, *options])
 
     with tarfile.open(run_dir / "log.tgz", "w:gz") as archive:
         archive.add(tune_log, arcname=tune_log.name)
-        for pattern in ("aitune-cache/*/*/TensorRTBackend_*/build.log", "*results.json", "*.png"):
+        for pattern in ("aitune-cache/*/*/TensorRTBackend_*/build.log", "*results.json", "*.svg"):
             for path in run_dir.glob(pattern):
                 archive.add(path, arcname=path.relative_to(run_dir))
 

@@ -39,11 +39,12 @@ time for the full call. Speedups against ONNX Runtime therefore compare differen
 To rebuild the dataset from the pinned FiQA corpus, install `pyarrow` and run `python prepare_dataset.py`.
 
 The launcher benchmarks each backend sequentially in a fresh process and saves the combined
-results in `results.json` next to the individual `<backend>-results.json` files. It also saves linear and log sequences-per-second plots, a tokens-per-second
-plot (`bucket-token-throughput.png`), a linear speedup plot
-(`bucket-speedup.png`, relative to `trt-default`), and the four AITune
-checkpoints under `checkpoints/<UTC timestamp>/`. The summary reports the median latency
-over the full sweep and the total sequences divided by the total measured time.
+results in `results.json` next to the individual `<backend>-results.json` files. It also saves
+SVG plots for linear and log sequences per second, tokens per second (`bucket-token-throughput.svg`),
+speedup relative to `trt-default` (`bucket-speedup.svg`), and median batch latency by sequence
+length (`bucket-latency.svg`). It saves the four AITune checkpoints under
+`checkpoints/<UTC timestamp>/`. The summary reports the median latency over the full sweep and
+the total sequences divided by the total measured time.
 
 To benchmark a single backend without rerunning the full sweep, run for example:
 
@@ -54,10 +55,11 @@ python benchmark.py --backend trt-default --checkpoints "checkpoints/<UTC timest
 
 A standalone TensorRT run does not need the ONNX Runtime checkpoint and does not report relative speedup.
 
-To plot tokens per second from saved results without rerunning the benchmark, run:
+To plot median batch latency or tokens per second from saved results without rerunning the benchmark:
 
 ```sh
+python plot_benchmark.py "checkpoints/<UTC timestamp>/results.json" --latency
 python plot_benchmark.py "checkpoints/<UTC timestamp>/results.json" --tokens-per-second
 ```
 
-This saves `bucket-token-throughput.png` next to `results.json`.
+Plots are saved next to `results.json` by default. To write a PNG instead, pass `--output plot.png`.
