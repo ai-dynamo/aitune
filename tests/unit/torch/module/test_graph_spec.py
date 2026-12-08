@@ -5,12 +5,13 @@
 import pytest
 import torch
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec
 from aitune.torch.module.forward_signature import ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_metadata import SampleMetadata
-from tests.utilities.helpers import make_input_metadata
+from tests.utilities.helpers import make_graph_spec, make_input_metadata, update_input_spec
 
 
 def _forward(x, y):
@@ -179,7 +180,7 @@ def test_effective_output_shapes_reject_disjoint_input_batch_ranges():
     graph_spec = _batching_graph_spec()
     graph_spec.dynamic_shapes = {"x": (BatchDim("batch", min=8, max=16), 3)}
 
-    with pytest.raises(ValueError, match="no shared logical batch range"):
+    with pytest.raises(AITuneUserInputError, match="no shared logical batch range"):
         graph_spec.get_effective_output_shapes(graph_spec.output_spec.tensor_specs[0])
 
 
@@ -193,51 +194,78 @@ def test_effective_output_shapes_preserve_observations_without_logical_input_bat
         "x": (DynamicDim("length", min=1, max=16), 3),
         "y": (DynamicDim("other_length", min=1, max=32), 5),
     }
+    graph_spec.input_spec = _input_metadata((4, 3), (8, 5))
 
     assert graph_spec.get_effective_output_shapes(graph_spec.output_spec.tensor_specs[0]) == ([1, 7], [4, 7])
 
 
-def test_get_max_batch_size_returns_largest_local_batch_axis():
+def test_shared_batch_range_normalizes_recorded_axis_multipliers():
     graph_spec = _graph_spec(batch_size=1)
     graph_spec.update_shapes_seen(
         _input_metadata((4, 3), (8, 5), batch_size=4),
         _output_metadata((4, 7), batch_size=4),
     )
 
-    assert graph_spec.get_max_batch_size() == 8
+    assert graph_spec.batch_size_range() == (1, 4)
 
 
-def test_get_max_batch_size_normalized_divides_batch_axes_by_multipliers():
-    graph_spec = _graph_spec(batch_size=1)
+def test_shared_batch_range_normalizes_explicit_physical_bounds():
+    sample = ((torch.randn(6, 3), torch.randn(3, 5)), {})
+    graph_spec = make_graph_spec(_forward, sample, batch_size=3)
+    update_input_spec(graph_spec, ((torch.randn(8, 3), torch.randn(4, 5)), {}), batch_size=4)
+    graph_spec.dynamic_shapes = {
+        "x": (BatchDim("x_batch", min=5, max=11), 3),
+        "y": (BatchDim("y_batch", min=2, max=8), 5),
+    }
+
+    assert graph_spec.batch_size_range() == (3, 5)
+
+
+def test_shared_batch_range_returns_none_without_detected_axes():
+    assert _graph_spec().batch_size_range() is None
+
+
+def test_shared_batch_range_rejects_disjoint_explicit_bounds():
+    sample = ((torch.randn(4, 3), torch.randn(2, 5)), {})
+    graph_spec = make_graph_spec(_forward, sample, batch_size=2)
+    update_input_spec(graph_spec, ((torch.randn(6, 3), torch.randn(3, 5)), {}), batch_size=3)
+    graph_spec.dynamic_shapes = {
+        "x": (BatchDim("x_batch", min=4, max=6), 3),
+        "y": (BatchDim("y_batch", min=4, max=8), 5),
+    }
+
+    with pytest.raises(AITuneUserInputError, match="no shared logical batch range"):
+        graph_spec.batch_size_range()
+
+
+@pytest.mark.parametrize(
+    ("physical_min", "physical_max", "expected_range", "expected_shapes"),
+    [(4, 6, (2, 3), ([4, 3], [6, 3])), (5, 9, (3, 4), ([6, 3], [8, 3]))],
+    ids=["divisible", "rounded"],
+)
+def test_output_batch_bounds_use_same_normalization_as_input_range(
+    physical_min, physical_max, expected_range, expected_shapes
+):
+    def forward(x, y):
+        return x + y.repeat_interleave(2, dim=0)
+
+    sample = ((torch.randn(4, 3), torch.randn(2, 3)), {})
+    graph_spec = make_graph_spec(forward, sample, forward(*sample[0]), batch_size=2)
+    second = ((torch.randn(6, 3), torch.randn(3, 3)), {})
     graph_spec.update_shapes_seen(
-        _input_metadata((4, 3), (8, 5), batch_size=4),
-        _output_metadata((4, 7), batch_size=4),
+        make_input_metadata(graph_spec.forward_signature, second, batch_size=3),
+        SampleMetadata.from_outputs(forward(*second[0]), batch_size=3),
     )
+    graph_spec.dynamic_shapes = {
+        "x": (BatchDim("x_batch", min=physical_min, max=physical_max), 3),
+        "y": (BatchDim("y_batch", min=2, max=8), 3),
+    }
 
-    assert graph_spec.get_max_batch_size(normalized=True) == 4
-
-
-def test_get_max_batch_size_returns_one_without_batch_axes():
-    graph_spec = _graph_spec()
-
-    assert graph_spec.get_max_batch_size() == 1
-    assert graph_spec.get_max_batch_size(normalized=True) == 1
-
-
-def test_get_min_batch_size_returns_smallest_local_batch_axis():
-    graph_spec = _graph_spec(batch_size=1)
-    graph_spec.update_shapes_seen(
-        _input_metadata((4, 3), (8, 5), batch_size=4),
-        _output_metadata((4, 7), batch_size=4),
-    )
-
-    assert graph_spec.get_min_batch_size() == 1
-
-
-def test_get_min_batch_size_returns_none_without_batch_axes():
-    graph_spec = _graph_spec()
-
-    assert graph_spec.get_min_batch_size() is None
+    assert graph_spec.batch_size_range() == expected_range
+    (output_spec,) = graph_spec.output_spec.tensor_specs
+    assert graph_spec.get_effective_output_shapes(output_spec) == expected_shapes
+    assert output_spec.min_shape == [4, 3]
+    assert output_spec.max_shape == [6, 3]
 
 
 def test_explicit_shapes_override_inferred_ranges():
@@ -250,8 +278,6 @@ def test_explicit_shapes_override_inferred_ranges():
 
     assert graph_spec.get_effective_input_shapes(*tensor_data["x"]) == ([1, 3], [2, 3], [4, 3])
     assert graph_spec.get_effective_input_shapes(*tensor_data["y"]) == ([2, 1], [2, 8], [2, 16])
-    assert graph_spec.get_min_batch_size() == 1
-    assert graph_spec.get_max_batch_size() == 4
 
 
 def test_to_dict_and_from_dict_round_trip():

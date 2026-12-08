@@ -107,7 +107,7 @@ def test_max_throughput_uses_strategy_profiling_config():
 
     backend = MagicMock(spec=Backend)
     strategy = MaxThroughputStrategy(backends=[backend], profiling_config=profiling_config)
-    result = strategy._get_profiling_config(batching=True, max_batch_size=8)
+    result = strategy._get_profiling_config(batching=True, min_batch_size=1, max_batch_size=8)
 
     assert result.batch_sizes == [1, 2, 4, 8]
     assert result.batching is True
