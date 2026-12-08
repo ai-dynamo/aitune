@@ -13,10 +13,10 @@ from aitune.torch.backend.torch_inductor_aot_backend import TorchInductorAotBack
 from aitune.torch.backend.torch_inductor_jit_backend import TorchInductorJitBackend
 from aitune.torch.config import AITuneConfig
 from aitune.torch.module.forward_signature import ForwardSignature
-from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.module.tuned_module import TunedModule
+from tests.utilities.helpers import make_graph_spec
 
 
 def get_tuned_module(check_graph=True, strict_mode=False):
@@ -95,12 +95,15 @@ def test_equivalent_call_layouts_use_same_backend(check_graph):
     )
 
     module(1, 2)
+    backend.infer.assert_called_with(1, 2)
     module(1, y=2)
+    backend.infer.assert_called_with(1, y=2)
     module(x=1, y=2)
+    backend.infer.assert_called_with(x=1, y=2)
     module(y=2, x=1)
+    backend.infer.assert_called_with(y=2, x=1)
 
     assert backend.infer.call_count == 4
-    backend.infer.assert_called_with(1, 2)
 
 
 def test_deactivate():
@@ -145,7 +148,7 @@ def test_serialization(tmp_path):
     backend2._orig_module = Mock(spec=torch.nn.Module)
     backend1._samples = SampleStore.from_samples([((1,), {})], tmp_path, "graph1")
     backend2._samples = SampleStore.from_samples([((torch.randn(2),), {})], tmp_path, "graph2")
-    backends = OrderedDict({graph1: backend1, graph2: backend2})
+    backends: OrderedDict[SampleMetadata, Backend] = OrderedDict({graph1: backend1, graph2: backend2})
 
     module = TunedModule(
         backends=backends,
@@ -170,13 +173,9 @@ def test_deserialize_aot_preserves_distributed_module_placement(mocker):
     metadata = SampleMetadata.from_inputs(signature.normalize((torch.randn(2),), {}).arguments, strict=True)
     backend = TorchInductorAotBackend()
     backend._compiled_model_artifact = Mock()
-    backend._graph_spec = GraphSpec(
-        name="test",
-        input_spec=metadata,
-        output_spec=SampleMetadata.from_outputs(torch.randn(2), strict=True),
-        forward_signature=signature,
-    )
     backend._device = torch.device("cuda:0")
+    sample = ((torch.randn(2),), {})
+    backend._graph_spec = make_graph_spec(lambda x: x, sample, sample[0][0], strict=True)
     tuned_module = TunedModule(
         backends=OrderedDict({metadata: backend}),
         check_graph=True,
@@ -184,9 +183,9 @@ def test_deserialize_aot_preserves_distributed_module_placement(mocker):
         forward_signature=signature,
     )
     module = torch.nn.Linear(2, 2)
-    # The module starts on CPU; treating it as distributed makes that placement application-managed, so AOT
+    # The module starts on CPU; distributed placement makes that placement application-managed, so AOT
     # deserialization must preserve it instead of applying the ordinary-module meta offload.
-    mocker.patch("aitune.torch.utils.module.is_distributed_module", return_value=True)
+    mocker.patch("aitune.torch.utils.module.has_distributed_placement", return_value=True)
 
     TunedModule.from_dict(module, tuned_module.to_dict())
 

@@ -4,7 +4,7 @@
 from pathlib import Path
 
 import datasets
-from transformers import AutoTokenizer
+from transformers import AutoTokenizer, PreTrainedTokenizerBase
 from transformers.data.data_collator import DataCollatorWithPadding
 
 from aitune.torch.dataloader import DataLoaderFactory
@@ -15,6 +15,7 @@ MAX_SEQUENCE_LENGTH = 64
 
 def get_dataloader():
     tokenizer = AutoTokenizer.from_pretrained("distilbert-base-uncased")
+    assert isinstance(tokenizer, PreTrainedTokenizerBase)
 
     def tokenize_function(examples):
         return tokenizer(examples["prompt"], truncation=True, max_length=MAX_SEQUENCE_LENGTH)

@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Helper functions and classes for testing."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 import pytest
+import torch
+import wrapt
+from packaging.version import Version
 
+from aitune.torch.module.forward_effects_spec import ForwardEffectsCapture, ForwardEffectsSpec
 from aitune.torch.module.forward_signature import ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_metadata import SampleMetadata
@@ -15,6 +20,39 @@ from aitune.torch.module.sample_store import Sample, SampleStore
 from aitune.torch.utils.cuda_utils import is_available as is_cuda_available
 
 requires_cuda = pytest.mark.skipif(not is_cuda_available(), reason="CUDA is not available")
+
+xfail_fullgraph_under_force_eager = pytest.mark.xfail(
+    Version("2.13.0a0") <= Version(torch.__version__) < Version("2.13.0"),
+    reason="torch 2.13.0a0 raises on fullgraph=True under force_eager (fixed by pytorch/pytorch#183623)",
+    raises=RuntimeError,
+)
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def require_keyword_forward(forward: Callable[P, R]) -> Callable[P, R]:
+    """Wrap a `forward` method so that it accepts keyword arguments only.
+
+    The wrapper models the keyword-only call contract of NeMo typed methods. Tests use it to check
+    that AITune calls a wrapped `forward` with keyword arguments only. The wrapper uses `wrapt`, so
+    the method keeps its signature and binding.
+
+    Raises:
+        TypeError: If the wrapped method is called with positional arguments.
+    """
+
+    def require_keywords(
+        wrapped: Callable[..., R],
+        instance: object,
+        args: tuple[object, ...],
+        kwargs: dict[str, Any],
+    ) -> R:
+        if args:
+            raise TypeError("All arguments must be passed by kwargs only for typed methods")
+        return wrapped(**kwargs)
+
+    return wrapt.FunctionWrapper(forward, require_keywords)
 
 
 def make_sample_store(
@@ -50,11 +88,41 @@ def make_graph_spec(
 ) -> GraphSpec:
     """Create a graph specification for a forward call."""
     forward_signature = ForwardSignature.from_callable(forward)
+    output_spec = SampleMetadata.from_outputs(output, strict=strict, batch_size=batch_size)
     return GraphSpec(
         name=name,
         input_spec=make_input_metadata(forward_signature, sample, strict=strict, batch_size=batch_size),
-        output_spec=SampleMetadata.from_outputs(output, strict=strict, batch_size=batch_size),
+        output_spec=output_spec,
         forward_signature=forward_signature,
+        forward_effects_spec=ForwardEffectsSpec(output_spec.without_tensors(output)),
+    )
+
+
+def make_recorded_graph_spec(
+    module: torch.nn.Module,
+    sample: Sample,
+    *,
+    name: str = "test_graph",
+    strict: bool = False,
+    batch_size: int | None = None,
+) -> GraphSpec:
+    """Create graph metadata and a forward effects specification from one observed call."""
+    args, kwargs = deepcopy(sample)
+    forward_signature = ForwardSignature.from_callable(module.forward)
+    forward_inputs = forward_signature.normalize(args, kwargs)
+    input_spec = SampleMetadata.from_inputs(forward_inputs.arguments, strict=strict, batch_size=batch_size)
+    effects_capture = ForwardEffectsCapture.before_call(forward_inputs.arguments)
+    with torch.no_grad():
+        output = module(*args, **kwargs)
+    output_spec = SampleMetadata.from_outputs(output, strict=strict, batch_size=batch_size)
+    post_input_spec = SampleMetadata.from_inputs(forward_inputs.arguments, strict=strict, batch_size=batch_size)
+    return GraphSpec(
+        name=name,
+        input_spec=input_spec,
+        output_spec=output_spec,
+        forward_signature=forward_signature,
+        post_input_spec=post_input_spec,
+        forward_effects_spec=effects_capture.after_call(forward_inputs.arguments, output, output_spec),
     )
 
 

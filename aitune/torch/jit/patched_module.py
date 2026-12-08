@@ -77,8 +77,6 @@ _emoji_state = {
 class GraphBreakException(Exception):
     """Exception raised when graph break is detected."""
 
-    pass
-
 
 class PatchedModule:
     """Patched module.
@@ -174,7 +172,6 @@ class PatchedModule:
             current = todo.pop()
             coordinator.verify_equal(current.fq_name, "JIT module order")
             recording = cast(RecordingModule, current._wrapper)
-            backends: OrderedDict[SampleMetadata, Backend] = OrderedDict()
             try:
                 with coordinator.raise_if_any_rank_fails(f"JIT tuning for {current.fq_name}"):
                     strategy = _build_strategy(current.__wrapped__)
@@ -183,19 +180,7 @@ class PatchedModule:
                         num_parameters=count_parameters(current.__wrapped__),
                         module_id=current._id,
                     ):
-                        for graph_spec in recording.graph_specs:
-                            cache_dir = current._create_graph_cache_dir(graph_spec.name)
-                            samples = recording.samples_for_graph_spec(graph_spec)
-                            try:
-                                if config.dry_run:
-                                    self._simulate_dry_run(strategy, current, graph_spec, samples, device, cache_dir)
-                                else:
-                                    with global_context:
-                                        global_context.set(MODULE_CONTEXT_KEY, current.fq_name)
-                                        backend = self._tune(strategy, current, graph_spec, samples, device, cache_dir)
-                                    backends[graph_spec.input_spec] = backend
-                            finally:
-                                samples.evict_page_cache()
+                        backends = self._tune_recorded_graphs(strategy, current, recording, device)
                         if backends:
                             current._wrapper = TunedModule(
                                 backends,
@@ -265,6 +250,30 @@ class PatchedModule:
             reports.append(current.inspection_report())
             todo.extend(reversed(current._children))
         return reports
+
+    def _tune_recorded_graphs(
+        self,
+        strategy: TuneStrategy,
+        module: "PatchedModule",
+        recording: RecordingModule,
+        device: torch.device,
+    ) -> OrderedDict[SampleMetadata, Backend]:
+        """Tune each recorded graph and release its samples from the page cache."""
+        backends: OrderedDict[SampleMetadata, Backend] = OrderedDict()
+        for graph_spec in recording.graph_specs:
+            cache_dir = module._create_graph_cache_dir(graph_spec.name)
+            samples = recording.samples_for_graph_spec(graph_spec)
+            try:
+                if config.dry_run:
+                    self._simulate_dry_run(strategy, module, graph_spec, samples, device, cache_dir)
+                    continue
+                with global_context:
+                    global_context.set(MODULE_CONTEXT_KEY, module.fq_name)
+                    backend = self._tune(strategy, module, graph_spec, samples, device, cache_dir)
+                backends[graph_spec.input_spec] = backend
+            finally:
+                samples.evict_page_cache()
+        return backends
 
     def _module_dtypes(self) -> list[str]:
         """Return unique parameter and buffer dtypes for this module tree."""
@@ -362,7 +371,7 @@ class PatchedModule:
         It initializes the module and sets the state to RECORDING.
         """
         params = count_parameters(self.__wrapped__)
-        if int(params) <= config.min_parameters:
+        if int(params) < config.min_parameters:
             self._unpatch()
             return self._original_forward(*args, **kwargs)
 
@@ -609,10 +618,9 @@ class PatchedModule:
         """Check if the module should be tuned, dispatching based on the active JIT mode."""
         if config.mode == JITMode.TUNE_DEFERRED:
             return self._should_be_tuned_deferred()
-        elif config.mode == JITMode.TUNE_EAGER:
+        if config.mode == JITMode.TUNE_EAGER:
             return self._should_be_tuned_eager()
-        else:
-            raise ValueError(f"Unsupported mode: {config.mode}")
+        raise ValueError(f"Unsupported mode: {config.mode}")
 
     def _should_be_tuned_eager(self) -> bool:
         """Check if the module should be tuned in eager mode.
@@ -667,8 +675,7 @@ class PatchedModule:
             message = f"Graph break detected in {module._name} in {duration:.2f}s"
             _to_hist(message)
             raise GraphBreakException(message)
-        else:
-            _to_hist(f"No graph breaks in {module._name}. Checking took {duration:.2f}s")
+        _to_hist(f"No graph breaks in {module._name}. Checking took {duration:.2f}s")
 
     def _unpatch(self):
         """Unpatch the module.

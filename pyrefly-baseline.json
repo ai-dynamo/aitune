@@ -120,13 +120,6 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "aitune/torch/backend/onnx_runtime_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `forward_signature`",
-      "severity": "error"
-    },
-    {
       "column": 37,
       "path": "aitune/torch/backend/onnx_runtime_backend.py",
       "name": "missing-attribute",
@@ -138,13 +131,6 @@
       "path": "aitune/torch/backend/onnx_runtime_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `output_spec`",
-      "severity": "error"
-    },
-    {
-      "column": 47,
-      "path": "aitune/torch/backend/onnx_runtime_backend.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `InferenceSession | None` is not assignable to parameter `session` with type `InferenceSession` in function `aitune.torch.libs.onnx.runtime.run_onnx`",
       "severity": "error"
     },
     {
@@ -225,13 +211,6 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `forward_signature`",
-      "severity": "error"
-    },
-    {
       "column": 37,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
@@ -281,21 +260,21 @@
       "severity": "error"
     },
     {
-      "column": 48,
+      "column": 17,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `active_optimization_profile`",
       "severity": "error"
     },
     {
-      "column": 20,
+      "column": 21,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `set_optimization_profile_async`",
       "severity": "error"
     },
     {
-      "column": 72,
+      "column": 73,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `cuda_stream`",
@@ -355,20 +334,6 @@
       "path": "aitune/torch/backend/tensorrt/tensorrt_profile.py",
       "name": "bad-override",
       "concise_description": "Class member `TensorRTProfile.__eq__` overrides parent class `object` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
-      "column": 64,
-      "path": "aitune/torch/backend/tensorrt/tensorrt_runtime.py",
-      "name": "no-matching-overload",
-      "concise_description": "No matching overload found for function `dict.get` called with arguments: (Literal[50] | Unknown | None, Any)",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "aitune/torch/backend/tensorrt/tensorrt_runtime.py",
-      "name": "unsupported-operation",
-      "concise_description": "`<=` is not supported between `None` and `Literal[50]`",
       "severity": "error"
     },
     {
@@ -491,13 +456,6 @@
       "severity": "error"
     },
     {
-      "column": 20,
-      "path": "aitune/torch/backend/torch_inductor_aot_backend.py",
-      "name": "not-callable",
-      "concise_description": "Expected a callable, got `None`",
-      "severity": "error"
-    },
-    {
       "column": 31,
       "path": "aitune/torch/backend/torch_inductor_jit_backend.py",
       "name": "bad-argument-type",
@@ -565,13 +523,6 @@
       "path": "aitune/torch/backend/torch_tensorrt_aot_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `TorchTensorRTConfig` has no attribute `device`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "aitune/torch/backend/torch_tensorrt_jit_backend.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `module` with type `Module` in function `aitune.torch.utils.module.move_module_to_device`",
       "severity": "error"
     },
     {
@@ -659,13 +610,6 @@
       "severity": "error"
     },
     {
-      "column": 53,
-      "path": "aitune/torch/checkpoint/storage_tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `sha_type` with type `Literal['256', '512']` in function `get_sha_sums_path`",
-      "severity": "error"
-    },
-    {
       "column": 43,
       "path": "aitune/torch/checkpoint/storage_tasks.py",
       "name": "bad-argument-type",
@@ -684,20 +628,6 @@
       "path": "aitune/torch/checkpoint/torch_checkpoint.py",
       "name": "bad-override-param-name",
       "concise_description": "Class member `TorchCheckpoint.load` overrides parent class `Checkpoint` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
-      "column": 109,
-      "path": "aitune/torch/checkpoint/torch_checkpoint.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, device | str]` is not assignable to parameter `device_map` with type `dict[str, device]` in function `TorchCheckpoint.load_state_dict_for_module`",
-      "severity": "error"
-    },
-    {
-      "column": 49,
-      "path": "aitune/torch/checkpoint/torch_checkpoint.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, device | str]` is not assignable to parameter `device_map` with type `dict[str, device]` in function `TorchCheckpoint.load_state_dict_for_pipeline`",
       "severity": "error"
     },
     {
@@ -722,20 +652,6 @@
       "severity": "error"
     },
     {
-      "column": 42,
-      "path": "aitune/torch/dataloader.py",
-      "name": "bad-assignment",
-      "concise_description": "`float` is not assignable to variable `max_num_batches_per_batch_size` with type `int | None`",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "aitune/torch/dataloader.py",
-      "name": "unsupported-operation",
-      "concise_description": "`>=` is not supported between `int` and `None`",
-      "severity": "error"
-    },
-    {
       "column": 19,
       "path": "aitune/torch/dataloader.py",
       "name": "invalid-yield",
@@ -754,27 +670,6 @@
       "path": "aitune/torch/dataloader.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Dataset[Unknown] | Sequence[Unknown]` is not assignable to parameter `obj` with type `Sized` in function `len`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "aitune/torch/dataloader.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[Unknown]` is not assignable to parameter `object` with type `Tensor` in function `list.append`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "aitune/torch/dataloader.py",
-      "name": "unsupported-operation",
-      "concise_description": "Cannot set item in `dict[str, Tensor]`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "aitune/torch/dataloader.py",
-      "name": "unsupported-operation",
-      "concise_description": "Cannot set item in `dict[str, Tensor]`",
       "severity": "error"
     },
     {
@@ -845,20 +740,6 @@
       "path": "aitune/torch/inspecting/module_inspector.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Module | dict[Unknown, Unknown] | list[Unknown] | Any` is not assignable to parameter `module` with type `OnnxModule` in function `aitune.torch.inspecting.module_info.OnnxModuleInfo.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 47,
-      "path": "aitune/torch/inspecting/module_inspector.py",
-      "name": "unsupported-operation",
-      "concise_description": "`+` is not supported between `LiteralString` and `None`",
-      "severity": "error"
-    },
-    {
-      "column": 70,
-      "path": "aitune/torch/inspecting/module_inspector.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `None` is not assignable to parameter `module` with type `Module` in function `aitune.torch.inspecting.module_info.ModuleInfo.__init__`",
       "severity": "error"
     },
     {
@@ -967,52 +848,10 @@
       "severity": "error"
     },
     {
-      "column": 91,
-      "path": "aitune/torch/libs/onnx/onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "Cannot set item in `defaultdict[str, list[Unknown]]`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "aitune/torch/module/exact_sample_metadata.py",
       "name": "bad-override",
       "concise_description": "Class member `ExactSampleMetadata.from_inputs` overrides parent class `SampleMetadata` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
-      "column": 40,
-      "path": "aitune/torch/module/graph_spec.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | str | tuple[int | str, ...]` is not assignable to parameter `key` with type `str | tuple[int | str, ...]` in function `dict.get`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "aitune/torch/module/locator.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | str` is not assignable to parameter `name` with type `str` in function `getattr`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "aitune/torch/module/locator.py",
-      "name": "bad-index",
-      "concise_description": "Cannot index into `object`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "aitune/torch/module/locator.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | str` is not assignable to parameter `name` with type `str` in function `getattr`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "aitune/torch/module/locator.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | str` is not assignable to parameter `name` with type `str` in function `setattr`",
       "severity": "error"
     },
     {
@@ -1027,41 +866,6 @@
       "path": "aitune/torch/module/onnx_module.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Unknown | None` is not assignable to parameter `session` with type `InferenceSession` in function `aitune.torch.libs.onnx.runtime.run_onnx`",
-      "severity": "error"
-    },
-    {
-      "column": 76,
-      "path": "aitune/torch/module/sample_metadata.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | Unknown | None` is not assignable to parameter `batch_size` with type `float | int` in function `aitune.torch.module.tensor_spec.TensorSpec.from_tensor`",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "aitune/torch/module/sample_metadata.py",
-      "name": "bad-index",
-      "concise_description": "Cannot index into `object`",
-      "severity": "error"
-    },
-    {
-      "column": 76,
-      "path": "aitune/torch/module/sample_metadata.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | Unknown | None` is not assignable to parameter `batch_size` with type `float | int` in function `aitune.torch.module.tensor_spec.TensorSpec.from_tensor`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "aitune/torch/module/sample_metadata.py",
-      "name": "bad-assignment",
-      "concise_description": "`object` is not assignable to variable `inputs` with type `dict[str, Any]`",
-      "severity": "error"
-    },
-    {
-      "column": 61,
-      "path": "aitune/torch/module/sample_metadata.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `object` is not assignable to parameter `tensor` with type `Tensor` in function `batch_tensor`",
       "severity": "error"
     },
     {
@@ -1111,20 +915,6 @@
       "path": "aitune/torch/performance/attribution_hooks.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `aitune.torch.module.wrapper_module.Module` is not assignable to parameter `module` with type `torch.nn.modules.module.Module` in function `_RegionTarget.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "aitune/torch/task/correctness.py",
-      "name": "bad-assignment",
-      "concise_description": "`object` is not assignable to attribute `arguments` with type `dict[str, Any]`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "aitune/torch/task/correctness.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `object` is not assignable to parameter `tensor` with type `Tensor` in function `_resize_tensor`",
       "severity": "error"
     },
     {
@@ -1345,48 +1135,6 @@
       "severity": "error"
     },
     {
-      "column": 42,
-      "path": "aitune/torch/utils/module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `object` has no attribute `to`",
-      "severity": "error"
-    },
-    {
-      "column": 40,
-      "path": "aitune/torch/utils/shapes.py",
-      "name": "bad-assignment",
-      "concise_description": "`object` is not assignable to attribute `arguments` with type `dict[str, Any]`",
-      "severity": "error"
-    },
-    {
-      "column": 41,
-      "path": "aitune/torch/utils/shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`<=` is not supported between `int` and `str`",
-      "severity": "error"
-    },
-    {
-      "column": 37,
-      "path": "aitune/torch/utils/shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`-` is not supported between `str` and `int`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "aitune/torch/utils/shapes.py",
-      "name": "bad-index",
-      "concise_description": "Cannot index into `list[Unknown]`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "aitune/torch/utils/shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "Cannot set item in `list[Unknown]`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "aitune/triton/config/onnx_runtime.py",
       "name": "bad-override-mutable-attribute",
@@ -1583,24 +1331,10 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "examples/FLUX/flux/tune.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `use_distributed_mode_trace` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 78,
+      "column": 75,
       "path": "examples/FLUX/flux/tune.py",
       "name": "unexpected-keyword",
       "concise_description": "Unexpected keyword argument `truncate_double` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 51,
-      "path": "examples/FLUX/flux/tune.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[TorchAOBackend | TorchInductorJitBackend | TorchTensorRTJitBackend] | list[Unknown]` is not assignable to parameter `backends` with type `list[Backend[Unknown]]` in function `aitune.torch.tune_strategy.profiling_tune_strategy.ProfilingTuneStrategy.__init__`",
       "severity": "error"
     },
     {
@@ -1863,13 +1597,6 @@
       "severity": "error"
     },
     {
-      "column": 12,
-      "path": "examples/YOLO/yolo/model.py",
-      "name": "pytorch-efficiency-lint-cuda-call",
-      "concise_description": "`Tensor.cuda()` hard-codes the target device",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "examples/common/aitune_examples_common/batching.py",
       "name": "missing-attribute",
@@ -1912,24 +1639,10 @@
       "severity": "error"
     },
     {
-      "column": 16,
-      "path": "tests/functional/dataloader/003_transformers_t5_tokenizer_test.py",
-      "name": "not-callable",
-      "concise_description": "Expected a callable, got `Literal[False]`",
-      "severity": "error"
-    },
-    {
       "column": 36,
       "path": "tests/functional/dataloader/003_transformers_t5_tokenizer_test.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `datasets.arrow_dataset.Dataset | DatasetDict` is not assignable to parameter `dataset` with type `torch.utils.data.dataset.Dataset[Unknown] | Sequence[Unknown]` in function `aitune.torch.dataloader.DataLoaderFactory.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/functional/dataloader/004_resnet_test.py",
-      "name": "not-callable",
-      "concise_description": "Expected a callable, got `tuple[BaseImageProcessorFast, dict[str, Unknown]]`",
       "severity": "error"
     },
     {
@@ -2174,13 +1887,6 @@
       "column": 21,
       "path": "tests/functional/pytorch/005_aitune_torch_tune_resnet_torch_tensorrt_aot_backend_test.py",
       "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `enabled_precisions` in function `torch_tensorrt.dynamo._settings.CompilationSettings.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/functional/pytorch/005_aitune_torch_tune_resnet_torch_tensorrt_aot_backend_test.py",
-      "name": "unexpected-keyword",
       "concise_description": "Unexpected keyword argument `use_python_runtime` in function `torch_tensorrt.dynamo._settings.CompilationSettings.__init__`",
       "severity": "error"
     },
@@ -2196,13 +1902,6 @@
       "path": "tests/functional/pytorch/005_aitune_torch_tune_resnet_torch_tensorrt_aot_backend_test.py",
       "name": "unexpected-keyword",
       "concise_description": "Unexpected keyword argument `assume_dynamic_shape_support` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/functional/pytorch/006_aitune_torch_tune_resnet_torch_tensorrt_jit_backend_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `enabled_precisions` in function `torch_tensorrt.dynamo._settings.CompilationSettings.__init__`",
       "severity": "error"
     },
     {
@@ -2332,20 +2031,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/functional/pytorch/049_aitune_kernel_selector_backend_for_attention_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `enabled_precisions` in function `torch_tensorrt.dynamo._settings.CompilationSettings.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/functional/pytorch/049_aitune_kernel_selector_backend_for_attention_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `min_block_size` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 31,
       "path": "tests/functional/pytorch/049_aitune_kernel_selector_backend_for_attention_test.py",
       "name": "missing-attribute",
@@ -2357,20 +2042,6 @@
       "path": "tests/functional/pytorch/049_aitune_kernel_selector_backend_for_attention_test.py",
       "name": "missing-attribute",
       "concise_description": "Object of type `Module | Tensor | Unknown | None` has no attribute `backends`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/functional/pytorch/049_aitune_kernel_selector_backend_for_attention_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `enabled_precisions` in function `torch_tensorrt.dynamo._settings.CompilationSettings.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/functional/pytorch/049_aitune_kernel_selector_backend_for_attention_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `min_block_size` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
       "severity": "error"
     },
     {
@@ -2504,20 +2175,6 @@
       "path": "tests/functional_ci/artifacts.py",
       "name": "missing-attribute",
       "concise_description": "No attribute `float16` in module `tensorrt`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/functional_ci/backends.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `enabled_precisions` in function `torch_tensorrt.dynamo._settings.CompilationSettings.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 81,
-      "path": "tests/functional_ci/backends.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `CompilationSettings | aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig` is not assignable to parameter `compile_config` with type `CompilationSettings | aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTConfig` in function `aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTAotBackendConfig.__init__`",
       "severity": "error"
     },
     {
@@ -3375,426 +3032,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `save`",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `save`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `save`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/unit/torch/libs/onnx/test_onnx_exporter.py",
-      "name": "pytorch-efficiency-lint-redundant-to-call",
-      "concise_description": "`torch.randn(...).to(device)` creates the tensor on CPU first, then copies it",
-      "severity": "error"
-    },
-    {
-      "column": 14,
-      "path": "tests/unit/torch/libs/torch/test_torch_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/unit/torch/libs/torch/test_torch_exporter.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_forward_signature.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `FunctionType` has no attribute `__signature__`",
-      "severity": "error"
-    },
-    {
       "column": 42,
       "path": "tests/unit/torch/module/test_graph_bindings.py",
       "name": "missing-attribute",
@@ -3827,48 +3064,6 @@
       "path": "tests/unit/torch/module/test_graph_bindings.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `int | str | tuple[int | str, ...]` is not assignable to parameter `path` with type `str | tuple[int | str, ...]` in function `aitune.torch.backend.tensorrt.tensorrt_profile.TensorRTProfile.add_input_shape`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/unit/torch/module/test_locator.py",
-      "name": "no-matching-overload",
-      "concise_description": "No matching overload found for function `sorted` called with arguments: (Generator[tuple[Locator, object]], key=(x: Unknown) -> Unknown)",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/unit/torch/module/test_locator.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `object` is not assignable to parameter `input` with type `Tensor` in function `torch._C._VariableFunctions.equal`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/unit/torch/module/test_locator.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `object` is not assignable to parameter `input` with type `Tensor` in function `torch._C._VariableFunctions.equal`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/unit/torch/module/test_locator.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `object` is not assignable to parameter `input` with type `Tensor` in function `torch._C._VariableFunctions.equal`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/unit/torch/module/test_locator.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `object` is not assignable to parameter `input` with type `Tensor` in function `torch._C._VariableFunctions.equal`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/unit/torch/module/test_locator.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `object` is not assignable to parameter `input` with type `Tensor` in function `torch._C._VariableFunctions.equal`",
       "severity": "error"
     },
     {
@@ -3942,34 +3137,6 @@
       "severity": "error"
     },
     {
-      "column": 61,
-      "path": "tests/unit/torch/module/test_recording_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `other_data`",
-      "severity": "error"
-    },
-    {
-      "column": 61,
-      "path": "tests/unit/torch/module/test_recording_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `tensor_data`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/unit/torch/module/test_recording_module.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str | tuple[str, str], tuple[BatchDim, DynamicDim]]` is not assignable to parameter `dynamic_shapes` with type `dict[ForwardInputPath, tuple[DynamicDim | int, ...]] | None` in function `aitune.torch.module.recording_module.RecordingModule.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "tests/unit/torch/module/test_sample_metadata.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of type `Tensor | dict[str, Tensor] | list[Tensor]` has no attribute `shape`",
-      "severity": "error"
-    },
-    {
       "column": 12,
       "path": "tests/unit/torch/module/test_sample_store.py",
       "name": "not-callable",
@@ -3981,83 +3148,6 @@
       "path": "tests/unit/torch/module/test_sample_store.py",
       "name": "not-callable",
       "concise_description": "Expected a callable, got `None`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "tests/unit/torch/module/test_tuned_module.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `OrderedDict[SampleMetadata, TorchInductorJitBackend]` is not assignable to parameter `backends` with type `OrderedDict[SampleMetadata, Backend[Unknown]]` in function `aitune.torch.module.tuned_module.TunedModule.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 66,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, tuple[BatchDim, int]]` is not assignable to parameter `dynamic_shapes` with type `dict[ForwardInputPath, tuple[DynamicDim | int, ...]] | None` in function `aitune.torch.module.wrapper_module.Module.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `DynamicTuneStrategy` has no attribute `tune`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `DynamicTuneStrategy` has no attribute `tune`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `DynamicTuneStrategy` has no attribute `tune`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `DynamicTuneStrategy` has no attribute `tune`",
-      "severity": "error"
-    },
-    {
-      "column": 61,
-      "path": "tests/unit/torch/module/test_wrapper_module.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, tuple[BatchDim, int]]` is not assignable to parameter `dynamic_shapes` with type `dict[ForwardInputPath, tuple[DynamicDim | int, ...]] | None` in function `aitune.torch.module.wrapper_module.Module.__init__`",
       "severity": "error"
     },
     {
@@ -4530,13 +3620,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "tests/unit/torch/test_tuning.py",
-      "name": "bad-override-param-name",
-      "concise_description": "Class member `DummyDataset.__getitem__` overrides parent class `Dataset` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
       "column": 25,
       "path": "tests/unit/torch/tune_data/test_reporting.py",
       "name": "bad-argument-type",
@@ -4618,83 +3701,6 @@
       "path": "tests/unit/torch/utils/test_device.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `list[str]` is not assignable to parameter `device` with type `device | str` in function `aitune.torch.utils.device.get_device`",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/utils/test_shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/unit/torch/utils/test_shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "tests/unit/torch/utils/test_shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/utils/test_shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "tests/unit/torch/utils/test_shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "tests/unit/torch/utils/test_shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/utils/test_shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/unit/torch/utils/test_shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "tests/unit/torch/utils/test_shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/utils/test_shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "tests/unit/torch/utils/test_shapes.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
       "severity": "error"
     },
     {
@@ -5227,20 +4233,6 @@
       "path": "tests/utilities/generate_onnx.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Tensor` is not assignable to parameter `args` with type `tuple[Any, ...]` in function `torch.onnx.export`",
-      "severity": "error"
-    },
-    {
-      "column": 68,
-      "path": "tests/utilities/transformers_native_tp.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `backends`",
-      "severity": "error"
-    },
-    {
-      "column": 46,
-      "path": "tests/utilities/transformers_native_tp.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `tp_size` in function `transformers.distributed.configuration_utils.DistributedConfig.__init__`",
       "severity": "error"
     }
   ]

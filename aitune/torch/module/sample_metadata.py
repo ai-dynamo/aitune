@@ -4,15 +4,18 @@
 
 import copy
 import pickle
+from collections import OrderedDict
 from collections.abc import Mapping
-from typing import Any, Literal
+from functools import cached_property
+from operator import itemgetter
+from typing import Any, Literal, cast
 
 import torch
 from tabulate import tabulate
 
 from aitune.global_context import BATCH_SIZE_KEY, global_context
 from aitune.torch.config import config
-from aitune.torch.module.locator import Locator
+from aitune.torch.module.locator import Locator, ObjectType
 from aitune.torch.module.tensor_spec import InfoLevel, TensorSpec
 from aitune.utils.serialization import json_serialize
 
@@ -46,6 +49,9 @@ class SampleMetadata:
       with different shapes via `update_shapes_seen()`.
     - Dynamic Batching: Supports scaling tensors to different batch sizes based on learned patterns
       using `make_batch()`.
+    - Ordered Containers: Records ordered-mapping paths and key sequences from the original sample.
+      This schema survives checkpoints separately from the template's contents, whose copy or load
+      constructors may reorder fields. Reconstruction uses the recorded order for positional access.
 
     Operating Modes:
         The metadata can be created in two modes based on the `strict` flag:
@@ -134,10 +140,12 @@ class SampleMetadata:
         - for outputs - use SampleMetadata.from_outputs(output)
 
     2. In order to support Hugging Face integrations with kv cache the following behavior is changed:
-        - the equality and hash operator ignore all tensors and return value corresponding to the llm_graph_type,
-        which is either "prefill" or "decode". This is deduced based on the cache_position tensor. It cannot be
+        - equality and hashing ignore tensor metadata and use the LLM phase, either "prefill" or "decode",
+        together with non-tensor values captured in strict mode. The phase is deduced from cache_position. It cannot be
         done otherwise because even though kv cache is lazily initialized, it can be cached on subsequent generate
         calls i.e. it can always have tensors irrespective of the phase.
+        - strict mode still distinguishes values such as encoder-decoder cache readiness flags, which select
+        different Python branches within a phase. Non-strict mode continues to match only the phase.
 
 
     See Also:
@@ -152,15 +160,25 @@ class SampleMetadata:
         other_data: tuple[tuple[Locator, Any], ...],
         strict: bool = False,
         llm_phase: Literal["prefill", "decode"] | None = None,
+        ordered_mapping_keys: tuple[tuple[Locator, tuple[Any, ...]], ...] = (),
     ) -> None:
         """Create SampleMetadata from provided tensor data and other data.
 
         If strict is False, other data is empty i.e. everything except tensors is ignored.
+
+        Args:
+            tensor_data: Recorded tensor paths and specifications, in flat backend order.
+            other_data: Recorded non-tensor leaves used for strict matching.
+            strict: Whether non-tensor leaves participate in matching.
+            llm_phase: Optional prefill or decode identity for Transformers cache matching.
+            ordered_mapping_keys: Ordered-container paths and key sequences from the original sample.
+                Used for reconstruction without changing existing graph equality or hashing rules.
         """
         self._tensor_data = tensor_data
         self._other_data = other_data
         self._strict = strict
         self._llm_phase = llm_phase
+        self._ordered_mapping_keys = ordered_mapping_keys
 
     def __str__(self) -> str:
         """Convert sample metadata to string."""
@@ -175,21 +193,23 @@ class SampleMetadata:
         if not isinstance(__value, type(self)):
             return False
 
+        # Prefill, decode, and ordinary metadata (None) use distinct graph identities.
+        # Check both phases before choosing a comparison mode so equality is symmetric.
+        if self._llm_phase != __value._llm_phase:
+            return False
+
         if self._llm_phase is None:
             return dict(self._tensor_data) == dict(__value._tensor_data) and dict(self._other_data) == dict(
                 __value._other_data
             )
-        else:
-            # LLM integration: check only LLM phase
-            return self._llm_phase == __value._llm_phase
+        # Tensor structure may change as caches initialize. Strict Python values still select distinct graphs.
+        return dict(self._other_data) == dict(__value._other_data)
 
     def __hash__(self) -> int:
         """Compute hash of sample metadata."""
         if self._llm_phase is None:
             return hash(frozenset(self._tensor_data)) ^ self._hash_other_data()
-        else:
-            # LLM integration: hash only LLM phase
-            return hash(self._llm_phase)
+        return hash(self._llm_phase) ^ self._hash_other_data()
 
     def _hash_other_data(self) -> int:
         """Compute an order-independent hash for non-tensor data."""
@@ -226,17 +246,105 @@ class SampleMetadata:
         """Get list of tensor specs."""
         return [ts for _, ts in self._tensor_data]
 
+    def flatten_tensors(self, value: Any) -> tuple[torch.Tensor, ...]:
+        """Read tensor references in the stable order recorded by this metadata.
+
+        Export and inference must use the same recorded paths, rather than rediscovering leaves from
+        each runtime value. Otherwise a tensor can be passed to the wrong compiled input or shape rule.
+
+        Top-level indexed paths use a prepared itemgetter; nested and attribute paths retain locator
+        traversal. Neither path copies tensor data, so cost depends on path count and depth, not tensor size.
+        """
+        getter = self._top_level_tensor_itemgetter
+        if getter is None:
+            tensors = tuple(locator.get_value(value) for locator, _ in self._tensor_data)
+        elif len(self._tensor_data) == 1:
+            tensors = (getter(value),)
+        else:
+            tensors = getter(value)
+        for (locator, _), tensor in zip(self._tensor_data, tensors, strict=True):
+            if not isinstance(tensor, torch.Tensor):
+                raise TypeError(f"Recorded tensor path {locator} resolved to {type(tensor).__name__}, not a tensor.")
+        return cast(tuple[torch.Tensor, ...], tensors)
+
+    def unflatten_tensors(
+        self,
+        tensors: Any,
+        template: Any,
+        preserved_values: tuple[tuple[Locator, Any], ...] = (),
+    ) -> Any:
+        """Rebuild the structure, preserving explicitly supplied values by identity.
+
+        Flat backend results do not describe Python containers or input/output object identity.
+        The template supplies container types and contents; recorded mapping schema supplies key order,
+        even if copying or checkpoint loading reordered the template. Preserved values let mutation handling return a
+        caller-owned cache object instead of a copy; the caller must apply its state changes first.
+        Preserved paths take precedence over tensor replacements beneath them.
+        Containers and non-tensor data are deep-copied to isolate calls; tensor data is not copied.
+        This adds Python work on each output restoration, including ordinary tensor outputs.
+        The cost depends on the template structure and the number of replacements and preserved paths.
+        """
+        if len(self._tensor_data) == 1 and isinstance(tensors, torch.Tensor):
+            tensors = (tensors,)
+        else:
+            tensors = tuple(tensors)
+        if len(tensors) != len(self._tensor_data):
+            raise ValueError(f"Expected {len(self._tensor_data)} tensors, got {len(tensors)}.")
+
+        for (locator, _), tensor in zip(self._tensor_data, tensors, strict=True):
+            if not isinstance(tensor, torch.Tensor):
+                raise TypeError(f"Recorded tensor path {locator} received {type(tensor).__name__}, not a tensor.")
+
+        # Every slot is replaced, so a plain tensor tuple needs neither a copied template nor
+        # grouped locator replacements. Check the recorded order once; matching counts alone
+        # would lose constants or put tensors in the wrong slots. Tuple subclasses keep their
+        # existing reconstruction, including named-tuple fields and custom instance state.
+        if (
+            type(template) is tuple
+            and not preserved_values
+            and len(template) == len(tensors)
+            and self._is_flat_tensor_sequence
+        ):
+            return tensors
+
+        tensor_memo = {}
+        for locator, _ in self._tensor_data:
+            if any(alias_locator.is_prefix_of(locator) for alias_locator, _ in preserved_values):
+                continue
+            current_value = locator.get_value(template)
+            if isinstance(current_value, torch.Tensor):
+                tensor_memo[id(current_value)] = current_value
+        result = _copy_preserving_mapping_order(template, tensor_memo, self._ordered_mapping_keys)
+
+        tensor_replacements = (
+            (locator, tensor)
+            for (locator, _), tensor in zip(self._tensor_data, tensors, strict=True)
+            if not any(alias_locator.is_prefix_of(locator) for alias_locator, _ in preserved_values)
+        )
+        return Locator.set_values(result, (*preserved_values, *tensor_replacements))
+
+    def without_tensors(self, value: Any, preserved_values: tuple[Any, ...] = ()) -> Any:
+        """Copy a structure while replacing tensors and explicitly preserved values with ``None``.
+
+        The template retains Python structure without keeping sample tensor storage alive or invoking
+        tensor-subclass copy behavior. Preserved objects are supplied from the current call at restoration.
+        Ordered-container key sequences come from this metadata rather than from copied template contents.
+        """
+        memo = {id(tensor): None for tensor in self.flatten_tensors(value)}
+        memo.update({id(preserved): None for preserved in preserved_values})
+        return _copy_preserving_mapping_order(value, memo, self._ordered_mapping_keys)
+
     @staticmethod
     def from_inputs(inputs: dict[str, Any], strict: bool = False, batch_size: int | None = None) -> "SampleMetadata":
         """Create SampleMetadata from inputs keyed by forward parameter name.
 
         If strict is True, then other data is also included.
         """
-        batch_size = batch_size or global_context.get(BATCH_SIZE_KEY, float("nan"))
+        effective_batch_size = cast(int | float, batch_size or global_context.get(BATCH_SIZE_KEY, float("nan")))
         tensor_data, other_data, cache_position = [], [], None
         for locator, value in Locator.find_leaves(inputs):
             if torch.is_tensor(value):
-                tensor_data.append((locator, TensorSpec.from_tensor(value, batch_size)))
+                tensor_data.append((locator, TensorSpec.from_tensor(value, effective_batch_size)))
             elif strict:
                 other_data.append((locator, value))
             if config.enable_transformers_integration and locator.root_name == "cache_position":
@@ -245,9 +353,15 @@ class SampleMetadata:
         if cache_position is None:
             llm_phase = None
         else:
-            llm_phase = "prefill" if cache_position[0].item() == 0 else "decode"
+            llm_phase = "prefill" if cast(Any, cache_position)[0].item() == 0 else "decode"
 
-        return SampleMetadata(tuple(tensor_data), tuple(other_data), strict, llm_phase)
+        return SampleMetadata(
+            tuple(tensor_data),
+            tuple(other_data),
+            strict,
+            llm_phase,
+            ordered_mapping_keys=_capture_ordered_mapping_keys(inputs, is_output=False),
+        )
 
     @staticmethod
     def from_outputs(output: Any, strict: bool = False, batch_size: int | None = None) -> "SampleMetadata":
@@ -255,14 +369,20 @@ class SampleMetadata:
 
         If strict is True, then other data is also included.
         """
-        batch_size = batch_size or global_context.get(BATCH_SIZE_KEY, float("nan"))
+        effective_batch_size = cast(int | float, batch_size or global_context.get(BATCH_SIZE_KEY, float("nan")))
         tensor_data, other_data = [], []
         for locator, value in Locator.find_leaves(output, is_output=True):
             if torch.is_tensor(value):
-                tensor_data.append((locator, TensorSpec.from_tensor(value, batch_size)))
+                tensor_data.append((locator, TensorSpec.from_tensor(value, effective_batch_size)))
             elif strict:
                 other_data.append((locator, value))
-        return SampleMetadata(tuple(tensor_data), tuple(other_data), strict, llm_phase=None)
+        return SampleMetadata(
+            tuple(tensor_data),
+            tuple(other_data),
+            strict,
+            llm_phase=None,
+            ordered_mapping_keys=_capture_ordered_mapping_keys(output, is_output=True),
+        )
 
     @staticmethod
     def from_dict(data: dict) -> "SampleMetadata":
@@ -279,6 +399,7 @@ class SampleMetadata:
             pickle.loads(data["other_data"]),
             data["strict"],
             data["llm_phase"],
+            ordered_mapping_keys=pickle.loads(data["ordered_mapping_keys"]) if "ordered_mapping_keys" in data else (),
         )
 
     def to_dict(self) -> dict:
@@ -292,6 +413,7 @@ class SampleMetadata:
             "other_data": pickle.dumps(self._other_data),
             "strict": self._strict,
             "llm_phase": self._llm_phase,
+            "ordered_mapping_keys": pickle.dumps(self._ordered_mapping_keys),
         }
 
     def to_json_dict(self) -> dict:
@@ -323,6 +445,10 @@ class SampleMetadata:
             "other_data": other_data,
             "strict": self._strict,
             "llm_phase": self._llm_phase,
+            "ordered_mapping_keys": [
+                {"access_path": locator.display_path, "semantic_path": locator.path, "keys": keys}
+                for locator, keys in self._ordered_mapping_keys
+            ],
         })
 
     def describe(self, info_level: InfoLevel = InfoLevel.FULL) -> str:
@@ -372,7 +498,8 @@ class SampleMetadata:
         """
         inputs = copy.deepcopy(inputs)
         for locator, tensor_spec in self._tensor_data:
-            inputs = locator.set_value(inputs, batch_tensor(locator.get_value(inputs), tensor_spec, batch_size))
+            tensor = cast(torch.Tensor, locator.get_value(inputs))
+            inputs = cast(dict[str, Any], locator.set_value(inputs, batch_tensor(tensor, tensor_spec, batch_size)))
 
         return inputs
 
@@ -401,6 +528,36 @@ class SampleMetadata:
     def has_batch_axis(self) -> bool:
         """Check if metadata has batch axis."""
         return all(tensor_spec.has_batch_axis() for tensor_spec in self.tensor_specs)
+
+    @cached_property
+    def _top_level_tensor_itemgetter(self) -> itemgetter | None:
+        """Cache an itemgetter when all recorded tensors are at top-level indices or keys.
+
+        The getter reads tensors in recorded order and holds no sample values. Checkpoints store
+        the locators, which are used to rebuild the getter on first use after loading.
+        """
+        # itemgetter requires at least one index or key and reads directly from the root object
+        # using value[index_or_key]. A root tensor has an empty path. Nested paths and attribute
+        # access also require the general locator path, so one such tensor rules out the shortcut.
+        if not self._tensor_data or any(
+            locator.depth != 1 or next(locator.path_iter())[1] not in (ObjectType.SEQUENCE, ObjectType.DICT)
+            for locator, _ in self._tensor_data
+        ):
+            return None
+        # Each locator has exactly one step, so accessor_at(0) is the index or key on the root.
+        return itemgetter(*(locator.accessor_at(0) for locator, _ in self._tensor_data))
+
+    @cached_property
+    def _is_flat_tensor_sequence(self) -> bool:
+        """Whether tensor paths cover consecutive top-level sequence slots in recorded order.
+
+        Paths remain fixed when shape observations change. Lazy preparation also supports metadata
+        restored from older checkpoints without adding a required serialized field or retaining tensors.
+        """
+        return bool(self._tensor_data) and all(
+            tuple(locator.path_iter()) == ((index, ObjectType.SEQUENCE),)
+            for index, (locator, _) in enumerate(self._tensor_data)
+        )
 
 
 def batch_tensor(tensor: torch.Tensor, tensor_spec: TensorSpec, batch_size: int) -> torch.Tensor:
@@ -434,3 +591,55 @@ def batch_tensor(tensor: torch.Tensor, tensor_spec: TensorSpec, batch_size: int)
             repeat_indices[axis] = effective_batch_size
             tensor = tensor.repeat(repeat_indices)
     return tensor
+
+
+def _copy_preserving_mapping_order(
+    value: Any,
+    memo: dict[int, Any],
+    ordered_mapping_keys: tuple[tuple[Locator, tuple[Any, ...]], ...],
+) -> Any:
+    """Deep-copy a structure while retaining the order of its traversable ordered mappings.
+
+    Transformers ModelOutput is an OrderedDict whose copy protocol calls its constructor. When
+    tensor fields become None, that constructor omits them but retains nested tuples such as
+    hidden_states. Deepcopy subsequently reinserts the omitted keys after those tuples, changing
+    positional access even though named access still works. Copying that template can reorder it again.
+
+    Restore recorded key order after each copy, including mappings nested in Locator-supported
+    containers and objects. Metadata captured before removing tensors remains authoritative even if
+    checkpoint loading has reordered the template. The deepcopy memo identifies the copied mappings
+    without reconstructing their classes or attributes again, retaining existing alias and tensor behavior.
+    Objects replaced by None or returned unchanged by a custom copy hook need no repair.
+
+    Args:
+        value: Source structure to copy; the recorded schema controls ordered-mapping key order.
+        memo: Deepcopy memo containing tensor or preserved-object replacements. Deepcopy adds
+            copied objects to this dictionary; order repair uses those entries from the same call.
+        ordered_mapping_keys: Mapping paths and key sequences recorded from the original sample.
+            Mappings absent from this schema retain their source order, including for older metadata.
+
+    Returns:
+        The copied structure with recorded key order restored in its traversable OrderedDict objects.
+        Memo replacements and objects returned unchanged by copy hooks retain their supplied identity.
+    """
+    result = copy.deepcopy(value, memo)
+    recorded_orders = dict(ordered_mapping_keys)
+    repaired = set()
+    for locator, original in Locator.find_nodes(value):
+        if not isinstance(original, OrderedDict) or id(original) in repaired:
+            continue
+        repaired.add(id(original))
+        copied = memo.get(id(original))
+        if isinstance(copied, OrderedDict) and copied is not original:
+            for key in recorded_orders.get(locator, tuple(original.keys())):
+                OrderedDict.move_to_end(copied, key)
+    return result
+
+
+def _capture_ordered_mapping_keys(value: Any, *, is_output: bool) -> tuple[tuple[Locator, tuple[Any, ...]], ...]:
+    """Record ordered-container schema before copying or removing sample tensors."""
+    return tuple(
+        (locator, tuple(node.keys()))
+        for locator, node in Locator.find_nodes(value, is_output=is_output)
+        if isinstance(node, OrderedDict)
+    )

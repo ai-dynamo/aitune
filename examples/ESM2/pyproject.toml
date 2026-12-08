@@ -13,7 +13,7 @@ dependencies = [
     "aitune",
     "aitune-examples-common",
     "transformers<5",
-    "sentencepiece",
+    "sentencepiece<0.2.3",
     "protobuf",
     "colored",
 ]
@@ -21,7 +21,7 @@ dependencies = [
 [project.optional-dependencies]
 dynamo = [
     "aitune-examples-common",
-    "ai-dynamo>=1.3,<2.0.0",
+    "ai-dynamo>=1.3,<1.7.0",
     "fastapi",
     "uvicorn",
     "aiohttp",

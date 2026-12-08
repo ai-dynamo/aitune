@@ -1,68 +1,92 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Dynamic shape and structured input/output cases."""
+"""Dynamic batch and spatial shape constraints across backends."""
 
-from collections.abc import Callable
-from dataclasses import replace
+from functools import partial
 from unittest.mock import patch
 
 import pytest
 import torch
 from packaging.version import Version
 from torch import nn
+from torch._dynamo.exc import BackendCompilerFailed
 
 import aitune.torch as ait
 from aitune.torch.dynamic_shapes import DynamicShapes
-from aitune.torch.libs.torch import torch_exporter
+from aitune.torch.jit.config import JITMode
+from aitune.torch.jit.config import config as jit_config
+from aitune.torch.jit.patched_module import ModuleState, PatchedModule
+from aitune.torch.jit.patcher import prepare_for_jit_tuning
+from aitune.torch.libs.exporting import torch_exporter
+from aitune.torch.module.recording_module import RecordingModule
+from aitune.torch.module.tuned_module import TunedModule
 from tests.functional_ci.backends import BACKENDS, BackendCase, with_backends
 from tests.functional_ci.lifecycle import TENSORRT_FP32, assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import IN_FEATURES, make_image_model, make_input, make_mlp, seeded
+from tests.functional_ci.test_jit import JitMLP
 
 TORCH_2_8_TO_2_10 = Version(torch.__version__).release[:2] in ((2, 8), (2, 9), (2, 10))
 
 
-class StructuredModel(nn.Module):
-    """Model with nested dict and list inputs, non-tensor and optional arguments, and a nested dict/tuple output."""
+class IndexedSequenceCache(nn.Module):
+    """Update one position of a caller-owned sequence cache and return a non-aliasing output."""
 
-    def __init__(self, mlp: nn.Module):
-        """Wrap the toy MLP."""
+    def __init__(self, device: torch.device, seed: int = 0):
         super().__init__()
-        self.mlp = mlp
+        self.register_buffer("scale", torch.tensor(float(seed + 1), device=device))
 
-    def forward(
-        self,
-        x,
-        extras: dict[str, torch.Tensor],
-        residuals: list[torch.Tensor],
-        scale: float = 1.0,
-        mask: torch.Tensor | None = None,
-    ):
-        """Return the scaled MLP output and two row statistics."""
-        hidden = self.mlp(x + extras["bias"] + residuals[0] - residuals[1]) * scale
-        if mask is not None:
-            hidden = hidden * mask
-        return {"out": hidden, "stats": (hidden.sum(-1), hidden.amax(-1))}
+    def forward(self, x, state):
+        projected = x * self.scale
+        index = torch.tensor([0], device=x.device)
+        state["cache"].index_copy_(1, index, projected[:, :1])
+        return {"value": projected + state["cache"]}
 
 
-class NestedInputModel(nn.Module):
-    """Model with only tensor inputs, shaped like the Flux transformer inputs in legacy test 044."""
+class QueryMemoryModel(nn.Module):
+    """Attend over memory whose length varies independently of the query length."""
 
-    def __init__(self, mlp: nn.Module):
-        """Wrap the toy MLP."""
+    def __init__(self, device: torch.device, seed: int = 0):
         super().__init__()
-        self.mlp = mlp
+        self.register_buffer("scale", torch.tensor(float(seed + 1), device=device))
 
-    def forward(
-        self,
-        x,
-        extras: dict[str, torch.Tensor],
-        residuals: list[torch.Tensor],
-        positions: torch.Tensor,
-        timestep: torch.Tensor,
-    ):
-        """Return the MLP output for the shifted input, scaled per row by `timestep`."""
-        hidden = x + extras["bias"] + residuals[0] - residuals[1] + positions
-        return self.mlp(hidden * timestep[:, None])
+    def forward(self, query, memory):
+        scores = query @ memory.transpose(-1, -2) / 2
+        return scores.softmax(dim=-1) @ memory * self.scale
+
+
+def sequence_cache_pipeline(model, value):
+    return model(value, {"cache": torch.full_like(value, 0.25)})
+
+
+def check_sequence_mutations(model, case, device, backend_type):
+    selected_backend(model, backend_type)
+    reference = IndexedSequenceCache(device)
+    with torch.no_grad():
+        for batch_size, length in ((1, 2), (2, 4), (2, 5), (1, 6)):
+            value = torch.arange(batch_size * length * 4, device=device).reshape(batch_size, length, 4).float() / 8
+            state = {"cache": torch.full_like(value, 0.25)}
+            expected_state = {"cache": state["cache"].clone()}
+            for offset in (1.0, 3.0):
+                expected = reference(value + offset, expected_state)
+                actual = model(value + offset, state)
+                assert actual["value"].shape == value.shape
+                case.tolerance.assert_close(actual, expected)
+                case.tolerance.assert_close(state["cache"], expected_state["cache"])
+                case.tolerance.assert_close(state["cache"][:, 1:], torch.full_like(value[:, 1:], 0.25))
+
+
+def query_memory_pipeline(model, value):
+    return model(value, value.flip(1))
+
+
+def check_query_memory_shapes(model, case, device, backend_type, inputs):
+    selected_backend(model, backend_type)
+    reference = QueryMemoryModel(device)
+    with torch.no_grad():
+        for query, memory in inputs:
+            actual = model(query, memory)
+            assert actual.shape == query.shape
+            case.tolerance.assert_close(actual, reference(query, memory))
 
 
 @pytest.mark.matrix("aot_tuning.models.dynamic-batch-recorded")
@@ -77,6 +101,36 @@ def test_recorded_batch_range(case: BackendCase, device: torch.device):
     assert (graph_spec.get_min_batch_size(), graph_spec.get_max_batch_size()) == (1, 4)
     selected_backend(tuned, type(backend))
     assert_matches_eager(tuned, make_mlp(device), device, case.tolerance, batch_sizes=(1, 2, 3, 4))
+
+
+@pytest.mark.matrix("jit_tuning.models.dynamic-batch-recorded")
+@with_backends("base")
+def test_recorded_batch_range_jit(case: BackendCase, device: torch.device):
+    """Infer batch bounds from live traffic and serve unseen in-range batch sizes."""
+    backend = case.factory()
+    jit_config.mode = JITMode.TUNE_EAGER
+    jit_config.device = device
+    jit_config.min_samples = 3
+    jit_config.strategy = pinned_strategy(backend)
+    reference = make_mlp(device)
+    with prepare_for_jit_tuning():
+        model = JitMLP(make_mlp(device))
+
+    with torch.no_grad():
+        model(make_input(device, batch_size=1))
+        model(make_input(device, batch_size=4))
+        (head,) = PatchedModule.heads
+        assert isinstance(head._wrapper, RecordingModule)
+        (graph_spec,) = head._wrapper.graph_specs
+        (tensor_spec,) = graph_spec.input_spec.tensor_specs
+        assert tensor_spec.min_shape == [1, IN_FEATURES]
+        assert tensor_spec.max_shape == [4, IN_FEATURES]
+        model(make_input(device, batch_size=1))
+    assert head._state == ModuleState.TUNED
+    assert isinstance(head._wrapper, TunedModule)
+    (selected,) = head._wrapper.backends.values()
+    assert type(selected) is type(backend)
+    assert_matches_eager(model, reference, device, case.tolerance, batch_sizes=(1, 2, 3, 4))
 
 
 @pytest.mark.matrix("aot_tuning.models.dynamic-batch-user")
@@ -145,6 +199,55 @@ def test_explicit_spatial_dims(case: BackendCase, device: torch.device, tmp_path
             case.tolerance.assert_close(restored(value), reference(value))
 
 
+@pytest.mark.matrix("jit_tuning.models.dynamic-non-batch")
+@with_backends(
+    "base",
+    marks={
+        "torch-tensorrt-aot": pytest.mark.xfail(
+            TORCH_2_8_TO_2_10,
+            reason="PyTorch 2.8–2.10's exported-program loader rejects symbolic 4D image strides (aitune#118)",
+            raises=AssertionError,
+            strict=True,
+        )
+    },
+)
+def test_explicit_spatial_dims_jit(case: BackendCase, device: torch.device):
+    """Infer spatial and batch bounds from traffic and serve an unrecorded image size."""
+    backend = case.factory()
+    jit_config.mode = JITMode.TUNE_EAGER
+    jit_config.device = device
+    jit_config.min_samples = 3
+    jit_config.strategy = pinned_strategy(backend)
+    reference = make_image_model(device)
+    with prepare_for_jit_tuning():
+        model = JitMLP(make_image_model(device))
+
+    generator = torch.Generator(device=device).manual_seed(1)
+    with torch.no_grad():
+        model(torch.randn(1, 3, 16, 16, device=device, generator=generator))
+        model(torch.randn(4, 3, 32, 32, device=device, generator=generator))
+        (head,) = PatchedModule.heads
+        assert isinstance(head._wrapper, RecordingModule)
+        (graph_spec,) = head._wrapper.graph_specs
+        (tensor_spec,) = graph_spec.input_spec.tensor_specs
+        assert tensor_spec.has_dynamic_axis()
+        assert tensor_spec.min_shape == [1, 3, 16, 16]
+        assert tensor_spec.max_shape == [4, 3, 32, 32]
+        model(torch.randn(1, 3, 16, 16, device=device, generator=generator))
+    assert head._state == ModuleState.TUNED
+    assert isinstance(head._wrapper, TunedModule)
+    (selected,) = head._wrapper.backends.values()
+    assert type(selected) is type(backend)
+    value = torch.randn(4, 3, 23, 23, device=device, generator=generator)
+    assert_matches_eager(
+        lambda x: model(value[: x.shape[0]]),
+        lambda x: reference(value[: x.shape[0]]),
+        device,
+        case.tolerance,
+        batch_sizes=(2, 3),
+    )
+
+
 @pytest.mark.matrix("aot_tuning.models.dynamic-non-batch/torch-tensorrt-aot")
 def test_spatial_dims_export_retry(device: torch.device):
     """Torch-TensorRT AOT exports again with bounded dynamic hints if strict export rejects the user's spatial dims.
@@ -181,65 +284,87 @@ def test_spatial_dims_export_retry(device: torch.device):
             TENSORRT_FP32.assert_close(tuned(value), output)
 
 
-@pytest.mark.matrix(
-    "aot_tuning.models.non-tensor-inputs",
-    "aot_tuning.models.nested-inputs",
-    "aot_tuning.models.structured-outputs",
+@pytest.mark.matrix("aot_tuning.models.dynamic-non-batch", "aot_tuning.models.mutable-inputs")
+@with_backends(
+    "base",
+    marks={
+        "torch-tensorrt-jit": pytest.mark.xfail(
+            reason=(
+                "Torch-TensorRT JIT index_put conversion fails broadcasting after index_copy_ (aitune#190); "
+                "input writes can also be dropped (pytorch/TensorRT#4894)"
+            ),
+            raises=(AssertionError, BackendCompilerFailed),
+            strict=True,
+        ),
+    },
 )
+def test_dynamic_sequence_mutation_lifecycle(case: BackendCase, device: torch.device, tmp_path):
+    """Indexed cache writes preserve dynamic output shapes and untouched positions through save/load."""
+    backend = case.factory()
+    batch = ait.BatchDim("batch", min=1, opt=2, max=2)
+    sequence = ait.DynamicDim("sequence", min=2, opt=4, max=6)
+    shape = (batch, sequence, 4)
+    tuned = ait.Module(
+        IndexedSequenceCache(device),
+        "sequence-cache",
+        strategy=pinned_strategy(backend),
+        dynamic_shapes={"x": shape, ("state", "cache"): shape},
+    )
+
+    ait.tune(
+        partial(sequence_cache_pipeline, tuned),
+        list(torch.ones(4, 4, 4, device=device).unbind(0)),
+        batch_sizes=[2],
+        device=device,
+        ignore_failing_modules=False,
+    )
+
+    check_sequence_mutations(tuned, case, device, type(backend))
+    checkpoint = tmp_path / "sequence-cache.ait"
+    ait.save(tuned, checkpoint)
+    tuned.deactivate()
+    restored = ait.load(IndexedSequenceCache(device, seed=1), checkpoint)
+    assert isinstance(restored, ait.Module)
+    check_sequence_mutations(restored, case, device, type(backend))
+
+
+@pytest.mark.matrix("aot_tuning.models.dynamic-non-batch")
 @with_backends("base")
-def test_structured_io(case: BackendCase, device: torch.device):
-    """Nested dict and list inputs, a float and a `None` argument, and a nested dict/tuple output survive tuning."""
+def test_independent_sequence_lengths_lifecycle(case: BackendCase, device: torch.device, tmp_path):
+    """Equal sequence bounds do not force query and memory lengths to match after compilation or reload."""
     backend = case.factory()
-    # Row sums in `stats` accumulate the per-element error over `OUT_FEATURES` values, so widen `atol`.
-    tolerance = replace(case.tolerance, atol=5 * case.tolerance.atol)
-    bias = torch.linspace(-1, 1, IN_FEATURES, device=device)
-    residuals = [bias.flip(0), 0.5 * bias]
-    reference = StructuredModel(make_mlp(device))
-    tuned = ait.Module(StructuredModel(make_mlp(device)), "structured", strategy=pinned_strategy(backend))
+    batch = ait.BatchDim("batch", min=1, opt=2, max=2)
+    tuned = ait.Module(
+        QueryMemoryModel(device),
+        "query-memory",
+        strategy=pinned_strategy(backend),
+        dynamic_shapes={
+            "query": (batch, ait.DynamicDim("query_length", min=2, opt=4, max=6), 4),
+            "memory": (batch, ait.DynamicDim("memory_length", min=2, opt=4, max=6), 4),
+        },
+    )
 
-    def pipeline(model: Callable) -> Callable:
-        # Every tensor in the sample is batched, so the bias and residuals are repeated per row.
-        return lambda x: model(
-            x,
-            {"bias": bias.repeat(x.shape[0], 1)},
-            [residual.repeat(x.shape[0], 1) for residual in residuals],
-            scale=2.0,
-            mask=None,
+    generator = torch.Generator(device=device).manual_seed(7)
+    samples = torch.randn(4, 4, 4, device=device, generator=generator)
+    ait.tune(
+        partial(query_memory_pipeline, tuned),
+        list(samples.unbind(0)),
+        batch_sizes=[2],
+        device=device,
+        ignore_failing_modules=False,
+    )
+    inputs = [
+        (
+            torch.randn(batch_size, query_length, 4, device=device, generator=generator),
+            torch.randn(batch_size, memory_length, 4, device=device, generator=generator),
         )
+        for batch_size, query_length, memory_length in ((1, 2, 6), (2, 6, 2), (2, 3, 5), (1, 4, 4))
+    ]
 
-    ait.tune(pipeline(tuned), list(make_input(device, batch_size=8).unbind(0)), batch_sizes=[1, 4], device=device)
-
-    selected_backend(tuned, type(backend))
-    assert_matches_eager(pipeline(tuned), pipeline(reference), device, tolerance, batch_sizes=(1, 3, 4))
-
-
-@pytest.mark.matrix("aot_tuning.models.nested-inputs/torch-tensorrt-aot")
-@pytest.mark.parametrize("batch_sizes", [[2], [2, 4]], ids=["static", "dynamic"])
-def test_nested_tensor_inputs(batch_sizes: list[int], device: torch.device):
-    """Torch-TensorRT AOT tunes nested tensor inputs passed as kwargs at static and dynamic batch, as in legacy 044.
-
-    The inputs are a dict, a list, an unbatched tensor, and a 1-D batched scalar. `test_structured_io` covers only a
-    nested dict and list, together with non-tensor arguments.
-    """
-    case = BACKENDS["torch-tensorrt-aot"]
-    backend = case.factory()
-    bias = torch.linspace(-1, 1, IN_FEATURES, device=device)
-    residuals = [bias.flip(0), 0.5 * bias]
-    reference = NestedInputModel(make_mlp(device))
-    tuned = ait.Module(NestedInputModel(make_mlp(device)), "nested", strategy=pinned_strategy(backend))
-
-    def pipeline(model: Callable) -> Callable:
-        # `positions` keeps one shape at every batch size, like `img_ids` in 044; the other tensors are batched.
-        return lambda x: model(
-            x,
-            extras={"bias": bias.repeat(x.shape[0], 1)},
-            residuals=[residual.repeat(x.shape[0], 1) for residual in residuals],
-            positions=bias.flip(0),
-            timestep=torch.linspace(0.5, 1.5, x.shape[0], device=device),
-        )
-
-    ait.tune(pipeline(tuned), list(make_input(device, batch_size=8).unbind(0)), batch_sizes=batch_sizes, device=device)
-
-    selected_backend(tuned, type(backend))
-    check_sizes = range(batch_sizes[0], batch_sizes[-1] + 1)
-    assert_matches_eager(pipeline(tuned), pipeline(reference), device, case.tolerance, batch_sizes=check_sizes)
+    check_query_memory_shapes(tuned, case, device, type(backend), inputs)
+    checkpoint = tmp_path / "query-memory.ait"
+    ait.save(tuned, checkpoint)
+    tuned.deactivate()
+    restored = ait.load(QueryMemoryModel(device, seed=1), checkpoint)
+    assert isinstance(restored, ait.Module)
+    check_query_memory_shapes(restored, case, device, type(backend), inputs)

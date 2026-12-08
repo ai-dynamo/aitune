@@ -10,7 +10,7 @@ from pathlib import Path
 import torch
 
 from aitune.torch.integrations import is_integration_distributed_module
-from aitune.torch.utils.module import is_distributed_module
+from aitune.torch.utils.module import has_distributed_placement, is_distributed_module, offload
 from tests.toy_backends import SleepBackend
 
 _DIFFUSERS_INTEGRATION_PATH = Path(__file__).parents[4] / "aitune" / "torch" / "integrations" / "diffusers.py"
@@ -80,3 +80,21 @@ def test_diffusers_context_parallel_detector_keeps_unparallelized_modules_single
     assert is_distributed_module(parallelized_module)
     assert not is_distributed_module(unparallelized_module)
     SleepBackend()._assert_execution_mode(unparallelized_module)
+
+
+def test_diffusers_context_parallel_module_is_offloaded_like_an_ordinary_module(monkeypatch):
+    """Context parallelism replicates weights, so AOT backends can release them before loading an artifact."""
+
+    class ContextParallelConfig:
+        pass
+
+    _install_fake_diffusers(monkeypatch, ContextParallelConfig)
+    module = torch.nn.Linear(2, 2)
+    module._parallel_config = ContextParallelConfig()
+
+    _load_diffusers_integration()
+
+    assert is_distributed_module(module)
+    assert not has_distributed_placement(module)
+    offload(module, device="meta")
+    assert next(module.parameters()).device.type == "meta"

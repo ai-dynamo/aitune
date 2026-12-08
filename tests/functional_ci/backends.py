@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import pytest
-import torch
 
 from aitune.torch.backend import (
     Backend,
@@ -22,10 +21,7 @@ from aitune.torch.backend import (
     TorchInductorAotBackend,
     TorchInductorJitBackend,
     TorchTensorRTAotBackend,
-    TorchTensorRTAotBackendConfig,
-    TorchTensorRTConfig,
     TorchTensorRTJitBackend,
-    TorchTensorRTJitBackendConfig,
 )
 from tests.functional_ci.lifecycle import TENSORRT_FP32, Tolerance
 
@@ -49,26 +45,6 @@ class BackendCase:
     def __post_init__(self):
         """Keep the `export` tags and `artifact_format` in step."""
         assert ("export" in self.tags) == (self.artifact_format is not None), "set both or neither"
-
-
-def _torch_tensorrt_config() -> TorchTensorRTConfig:
-    """Convert the whole graph in fp32 without TF32."""
-    return TorchTensorRTConfig(
-        enabled_precisions={torch.float32}, min_block_size=1, disable_tf32=True, require_full_compilation=True
-    )
-
-
-def _torch_tensorrt_aot() -> Backend:
-    """Build a Torch-TensorRT AOT backend."""
-    return TorchTensorRTAotBackend(TorchTensorRTAotBackendConfig(compile_config=_torch_tensorrt_config()))
-
-
-def _torch_tensorrt_jit() -> Backend:
-    """Build a Torch-TensorRT JIT backend."""
-    # Dynamic batch compilation fails the max-shape correctness check (sympy `Infinity` bound), so compile per shape.
-    return TorchTensorRTJitBackend(
-        TorchTensorRTJitBackendConfig(compile_config=_torch_tensorrt_config(), dynamic=False)
-    )
 
 
 def tensorrt_backend(**overrides) -> Backend:
@@ -110,7 +86,7 @@ BACKENDS: dict[str, BackendCase] = {
         artifact_format="pt2",
     ),
     "torch-tensorrt-aot": BackendCase(
-        _torch_tensorrt_aot,
+        TorchTensorRTAotBackend,
         TENSORRT_FP32,
         _tags(
             "base",
@@ -136,13 +112,6 @@ BACKENDS: dict[str, BackendCase] = {
         ),
         artifact_format="onnx",
     ),
-    "onnxruntime-tensorrt": BackendCase(
-        _onnx_runtime(ONNXExecutionProvider.TENSORRT),
-        TENSORRT_FP32,
-        _tags(
-            "base",
-        ),
-    ),
     "torchao-int8wo": BackendCase(
         _torchao_int8_weight_only,
         Tolerance(rtol=5e-2, atol=5e-2),
@@ -158,7 +127,7 @@ BACKENDS: dict[str, BackendCase] = {
         ),
     ),
     "torch-tensorrt-jit": BackendCase(
-        _torch_tensorrt_jit,
+        TorchTensorRTJitBackend,
         TENSORRT_FP32,
         _tags(
             "base",

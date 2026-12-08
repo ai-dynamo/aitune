@@ -43,6 +43,76 @@ AITune creates a new execution graph when it encounters inputs that differ in th
 
 **Important**: Tensors with the same rank but different shapes belong to the **same graph**. AITune handles shape variations through dynamic shape tracking (batch axes and dynamic dimensions).
 
+## Why export uses flat tensors
+
+AITune's shared Torch Export and ONNX preparation uses an explicit ordered tensor interface.
+The original module can still accept and return nested Python structures:
+
+```python
+def forward(x, state):
+    return {"result": x + state["bias"]}
+```
+
+For this call, recorded paths identify `x`, `state["bias"]`, and the output `result`.
+The export adapter accepts `(x, bias)`, reconstructs the original call, and returns `(result,)`.
+Input tensors and shape constraints follow the same recorded order. Non-tensor arguments
+come from the sample used to prepare the adapter.
+
+Graph matching and replay have different requirements. Matching uses parameter names so
+equivalent positional and keyword calls share metadata. Replay preserves the supplied call
+layout because a decorator can reject positional arguments even when the signature accepts them.
+
+### Why reconstruction also needs object identity
+
+The flat interface is a foundation for mutable-input support. Consider a module that changes
+a cache without returning it:
+
+```python
+def forward(x, cache):
+    cache[0] = x + 1
+    return x * 2
+```
+
+Returning only `x * 2` would lose the cache update. Backend integration therefore needs to
+carry the updated tensor as an additional result and write it into the caller's cache.
+If the module also returns that cache, the returned object must be the caller's original
+container. Equal tensor values in a new container would not preserve that behavior.
+
+`SampleMetadata` provides ordered tensor extraction and reconstruction from a template.
+Reconstruction copies ordinary containers to isolate calls and can preserve selected objects
+by identity. It does not itself detect or apply input mutations. Backend integration and
+mutation restoration build on these operations separately from export preparation.
+
+The corresponding checks live in `tests/unit/torch/module/test_sample_metadata.py`
+(tensor order, identity, container isolation, and conversion timings) and
+`tests/unit/torch/libs/exporting/test_onnx_exporter.py`
+(nested export, tensor names, and numerical comparison with ONNX Runtime).
+Conversion timings measure Python overhead only; they do not establish end-to-end backend performance.
+
+## Mutable inputs and caches
+
+Some models retain intermediate results between inference calls so they can process new data without recomputing
+earlier work. For example, a streaming audio model can cache features from previous audio chunks, while a video
+model can retain features from earlier frames to provide temporal context for the next frame.
+
+When the application passes this cache into a module, the forward call may update its tensors or replace entries
+in the cache container. These are changes to mutable inputs: part of the result is stored in an object supplied by
+the caller, rather than only in the return value. Later calls depend on those updates, so an optimized backend must
+preserve them along with the module's outputs.
+
+For backends that support restoring changes to mutable inputs, AITune records what the original forward call
+changes and applies supported changes to the caller's objects after inference. This can include tensor updates,
+replacing a tensor in a container, or returning the same container that the caller passed in. Support depends on
+the backend and the kind of state the model changes. Keep input-dependent updates to ordinary Python counters
+or similar non-tensor values outside the compiled module.
+
+An autoregressive language model uses a similar pattern: its KV cache stores attention keys and values from earlier
+tokens and is updated as generation proceeds. For Transformers, AITune tracks tensors and selected initialization
+fields in `StaticCache`. The compiled path
+must preserve updates across consecutive decode calls. `DynamicCache` is excluded from this traversal, and
+the LLM recipe uses Torch eager for that configuration. See the [LLM recipe](../../../examples/LLM/README.md)
+for cache configurations and [Known Issues](../../known_issues.md) for backend-specific limitations.
+
 ## Graph Detection in the Tuning Workflow
 
 Execution graphs are detected during the **Sample Gathering Phase** of tuning:
@@ -54,6 +124,62 @@ Execution graphs are detected during the **Sample Gathering Phase** of tuning:
 5. During **Module Tuning**, each graph is optimized independently
 
 For a complete overview of the tuning process, see [Tuning Workflow](tuning_workflow.md).
+
+## Mutable Inputs and the Forward Contract
+
+Modules may update inputs during inference, such as writing tensors into a cache and returning that same cache.
+Each `GraphSpec` stores a `ForwardEffectsSpec` that describes the recorded output structure, input leaf changes,
+and outputs that are the same objects as inputs. Exporters use a flat tensor interface; backends use the contract
+to restore the structured output and apply recorded input changes.
+
+The supported restoration operations are:
+
+| Operation | Runtime behavior |
+| --- | --- |
+| Copy a changed tensor | Copy the backend result into the existing input tensor. A backend policy may instead replace the tensor inside a caller-owned mutable container. |
+| Replace a tensor leaf | Assign the backend result at the recorded input path. |
+| Replace a non-tensor leaf | Assign a copy of the value recorded during contract capture. This value is constant, not a runtime computation. |
+| Restore an output-to-input alias | Return the corresponding input tensor or container so the output shares its object identity. |
+
+Only values reached by `Locator` are checked for changes. A leaf is a value inside the input structure that
+`Locator` does not inspect further, such as a tensor or a Python primitive (for example, a number).
+Integrations can register non-tensor fields to check in otherwise tensor-only objects, such as the initialization
+fields of Transformers static cache layers. The contract does not describe deleted leaves, arbitrary Python side effects, or hidden module
+attributes and buffers. Exporters and backends handle module state separately. Restoring an alias means returning
+the same object. It does not support rebuilding every possible tensor view that shares memory with an input.
+
+### One Contract per Input Graph
+
+The first recorded call for an input graph establishes its mutation and alias rules. Later samples update
+observed input shapes, output shapes, and input shapes after the call, without recording or checking those rules
+again. Calls grouped into the same graph must therefore agree on which input values change, how they change,
+the output structure, and which outputs are the same objects as inputs. Recorded non-tensor replacement values
+must also remain valid for later calls.
+
+Collecting more samples improves shape coverage, but does not create a separate contract for behavior controlled
+only by tensor contents or hidden state. To separate such behavior into different graphs, use inputs that graph
+detection can distinguish. Otherwise, execute that behavior through a different model path.
+
+### Whisper Static Encoder-Decoder Caches
+
+Whisper callers can select `cache_implementation="static"` in `model.generate()`.
+Transformers then wraps static self-attention and cross-attention caches in an `EncoderDecoderCache`.
+AITune's Transformers integration inspects both nested caches and preserves the wrapper's per-layer
+`is_updated` flags, which control initialization and reuse of cross-attention state. AITune does not
+change the model's cache selection.
+
+Keep `ait.config.strict_mode=True` (the default) so metadata distinguishes readiness flags.
+When a special `cache_position` input activates LLM phase matching, graph identity includes the
+prefill/decode phase and strict non-tensor values, including readiness flags. Tensor metadata remains
+excluded so cache initialization and changing decode positions do not by themselves create new graphs.
+Non-strict mode matches only the phase and does not distinguish readiness states within that phase.
+Record both cross-attention initialization and subsequent decode calls; registering the cache type
+does not provide a compiled graph for a phase that was never recorded. Static cache capacity and
+encoder sequence length must cover the workload used during tuning and inference.
+
+This integration targets wrappers containing static caches. Nested `DynamicCache` objects remain
+unsupported. Cache-contract tests do not establish complete Whisper generation or backend support;
+those require model-level functional validation.
 
 ## What This Guide Covers
 
@@ -130,6 +256,11 @@ metadata = SampleMetadata.from_inputs(forward_inputs.arguments)
 ```
 
 Equivalent positional and keyword calls therefore produce the same parameter-keyed input representation.
+
+Binding inputs for metadata does not change how AITune calls the module. Recorded samples and backend dispatch
+preserve the original positional and keyword arguments, including for decorators that require keyword calls despite
+exposing a positional-or-keyword signature. Batching, export preparation, and dynamic-shape correctness checks
+restore the captured call layout after transforming the parameter-keyed inputs.
 
 Let's explore different input patterns:
 

@@ -30,7 +30,8 @@ Environment variables that could be used:
 """
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache, wraps
 from logging import getLogger
@@ -38,6 +39,9 @@ from typing import Any
 
 import torch
 
+from aitune.torch.call_tree.methods import is_compiled_module, optimized_module_type, user_defined_methods
+from aitune.torch.call_tree.nodes import ROOT_LABEL
+from aitune.torch.call_tree.recording import CallRecorder, StructureRecorder
 from aitune.torch.inspecting.module_info import (
     DictOfModulesInfo,
     ListOfModulesInfo,
@@ -46,6 +50,7 @@ from aitune.torch.inspecting.module_info import (
     OnnxModuleInfo,
 )
 from aitune.torch.module.onnx_module import OnnxModule
+from aitune.torch.module.wrapper_module import Module
 from aitune.torch.utils.cuda_utils import synchronize
 from aitune.utils.env_vars import get_bool_env_variable
 
@@ -111,14 +116,28 @@ class InspectContext:
 class ModuleInspector:
     """Class for inspecting PyTorch modules and tracking their execution."""
 
-    def __init__(self, min_depth: int = 0, max_depth: int = 5):
-        """Initialize the module inspector."""
+    def __init__(self, min_depth: int = 0, max_depth: int = 5, recorder: StructureRecorder | None = None):
+        """Initialize the module inspector.
+
+        Args:
+            min_depth: Minimum depth of the modules returned by ``get_modules``.
+            max_depth: Maximum depth of the object walk.
+            recorder: Structure recorder for the call tree. If set, the inspector also wraps user-defined
+                methods of modules and of plain objects outside modules, and reports every wrapped call to the
+                recorder while it is recording.
+        """
         self._module_info: dict[Any, ModuleInfo] = {}
         self._original_forward: dict[Any, Any] = {}
+        self._original_compiled_call: dict[Any, Any] = {}
+        # ids of modules whose next forward entry an outer wrapper reports or times (see _reported_by_outer)
+        self._reported_by_outer_call: set[int] = set()
+        self._original_methods: list[tuple[Any, str, bool, Any]] = []
         self._inspected_objects: set = set()  # Track objects that have been inspected
         self._min_recursion_depth = min_depth
         self._max_recursion_depth = max_depth
         self._execution_parent_module: list[ModuleInfo] = []
+        self._recorder = recorder
+        self._forward_labels: dict[torch.nn.Module, str] = {}
         if _get_inspect_debug():
             self._debug_inspecting_functions()
 
@@ -135,12 +154,46 @@ class ModuleInspector:
         """Reset the inspector state."""
         # Restore original forward methods
         for module, original_forward in self._original_forward.items():
-            module.forward = original_forward
+            if isinstance(module, Module):
+                module.set_proxy_forward(original_forward)
+            else:
+                module.forward = original_forward
+        for module, original_compiled_call in self._original_compiled_call.items():
+            module._compiled_call_impl = original_compiled_call
+        self._restore_methods()
 
         self._inspected_objects.clear()  # Clear the set when starting a new inspection
 
         self._module_info.clear()
+        self._forward_labels.clear()
         self._original_forward.clear()
+        self._original_compiled_call.clear()
+
+    def warn_about_compiled_modules(self) -> None:
+        """Warn about compiled modules whose submodules were not inspected.
+
+        A compiled module is reported if it ran but none of the submodules it calls directly were counted. This
+        happens when Dynamo traces the compiled code, because the submodule wrappers then call through without
+        counting. Deeper submodules are not checked: those below a ``torch.compiler.disable`` call run eagerly and
+        are counted even when Dynamo traced the compiled code.
+        """
+        for module_info in self._module_info.values():
+            if not module_info.execution_count or not self._is_compiled(module_info.module):
+                continue
+            direct_submodules = [
+                self._module_info[c] for c in _direct_submodules(module_info.module) if c in self._module_info
+            ]
+            if not direct_submodules or any(child.execution_count for child in direct_submodules):
+                continue  # a direct submodule ran, so compiled code ran eagerly (``force_eager``)
+            logger.warning(
+                "%s is compiled with torch.compile; the modules inside it were not inspected. To inspect them, run "
+                'ait.inspect under torch.compiler.set_stance("force_eager").',
+                module_info.object_path or "The model",
+            )
+
+    def _is_compiled(self, module: Any) -> bool:
+        """Whether ``module`` is compiled with ``torch.compile``, ``nn.Module.compile()`` or a compiled forward."""
+        return is_compiled_module(module, self._original_forward.get(module, module.forward))
 
     def get_modules(self) -> list[ModuleInfo]:
         """Get list of top-level executed modules or their first executed children.
@@ -187,9 +240,8 @@ class ModuleInspector:
             return
 
         # Skip Python built-in objects
-        if obj.__class__.__module__ == "builtins":
-            if not isinstance(obj, dict | list):
-                return
+        if obj.__class__.__module__ == "builtins" and not isinstance(obj, dict | list):
+            return
 
         # Skip if object has already been inspected
         obj_id = id(obj)
@@ -218,8 +270,19 @@ class ModuleInspector:
 
         # Handle objects
         if hasattr(obj, "__dict__"):
-            self._inspect_members(obj, members={}, context=context.clone(module_parent=context.create_module_info(obj)))
+            self._inspect_plain_object(obj, context=context)
             return
+
+    def _inspect_plain_object(self, obj: Any, *, context: InspectContext) -> None:
+        """Inspect the members of a plain object; for the call tree, also wrap its user-defined methods.
+
+        Args:
+            obj: The object to inspect
+            context: The context of the inspection
+        """
+        if self._recorder is not None and _outside_modules(context.module_parent, obj):
+            self._wrap_user_methods(obj, context.object_path)
+        self._inspect_members(obj, members={}, context=context.clone(module_parent=context.create_module_info(obj)))
 
     def _inspect_dict(self, obj: dict, *, context: InspectContext) -> None:
         """Inspect the values of a dictionary.
@@ -277,9 +340,8 @@ class ModuleInspector:
             return True
 
         # check if name is nn.Module default name, if so, skip
-        if isinstance(obj, torch.nn.Module):
-            if member_name in ModuleInspector.nn_module_base_members():
-                return True
+        if isinstance(obj, torch.nn.Module) and member_name in ModuleInspector.nn_module_base_members():
+            return True
 
         return False
 
@@ -314,8 +376,45 @@ class ModuleInspector:
         self._module_info[module] = module_info
 
         self._wrap_forward_methods(module)
+        if self._recorder is not None:
+            self._recorder.register_module(_label_prefix(context.object_path), module)
+            self._wrap_user_methods(module, context.object_path)
 
         return module_info
+
+    def _wrap_user_methods(self, obj: Any, object_path: str) -> None:
+        """Wrap the user-defined methods of ``obj`` so that they report to the recorder while it records."""
+        if self._recorder is None:
+            return
+        prefix = _label_prefix(object_path)
+        for name in user_defined_methods(obj):
+            try:
+                original = getattr(obj, name)
+                was_instance = name in vars(obj)
+            except Exception as e:
+                self._debug_error("Failed to read method %s of %s", name, object_path, error=e)
+                continue
+            if not callable(original):
+                continue
+            wrapper = _recording_wrapper(obj, name, f"{prefix}.{name}", original)
+            try:
+                setattr(obj, name, wrapper)
+            except Exception as e:
+                self._debug_error("Failed to wrap method %s of %s", name, object_path, error=e)
+                continue
+            self._original_methods.append((obj, name, was_instance, original))
+
+    def _restore_methods(self) -> None:
+        """Restore the methods wrapped by ``_wrap_user_methods``."""
+        for obj, name, was_instance, original in reversed(self._original_methods):
+            try:
+                if was_instance:
+                    setattr(obj, name, original)
+                else:
+                    delattr(obj, name)
+            except Exception as e:
+                self._debug_error("Failed to restore method %s", name, error=e)
+        self._original_methods.clear()
 
     def _wrap_forward_methods(self, module) -> None:
         """Wrap forward methods of a module and its submodules.
@@ -328,60 +427,156 @@ class ModuleInspector:
 
         original_forward = module.forward
         self._original_forward[module] = original_forward
-
-        def _debug_run(module_info: ModuleInfo, exec_parent: ModuleInfo, depth: int = 0):
-            if _get_inspect_debug():
-                logger.debug("%-75s from %s", " " * depth * 2 + module_info.object_path + "()", exec_parent.object_path)
+        orig_mod = module._orig_mod if isinstance(module, optimized_module_type()) else None
 
         @wraps(original_forward)
         def wrapped_forward(*args, **kwargs):
-            module_info = self._module_info[module]
+            """Report the call to the call-tree recorder while it records; otherwise count and time it."""
+            # Dynamo must not trace the bookkeeping, so a part that is being compiled runs its forward unchanged.
+            if torch.compiler.is_compiling():
+                return original_forward(*args, **kwargs)
+            # An outer wrapper already reports or times this call (see ``_reported_by_outer``).
+            if id(module) in self._reported_by_outer_call:
+                self._reported_by_outer_call.discard(id(module))
+                return original_forward(*args, **kwargs)
+            recorder = self._active_recorder()
+            if recorder is None:
+                return self._time_call(module, original_forward, args, kwargs)
+            if orig_mod is None:
+                return self._report(recorder, module, original_forward, args, kwargs)
+            # ``torch.compile(module)``: this ``OptimizedModule``'s call is the compiled call's node; the
+            # ``_orig_mod`` it enters next is the same call.
+            with self._reported_by_outer(orig_mod):
+                return self._report(recorder, module, original_forward, args, kwargs)
 
-            execution_parent_module = ModuleInfo(name="root", module=None, object_path="root")
-            if self._execution_parent_module:
-                execution_parent_module = self._execution_parent_module[-1]
+        if isinstance(module, Module):
+            module.set_proxy_forward(wrapped_forward)
+        else:
+            module.forward = wrapped_forward
+        self._wrap_compiled_call(module)
 
-            self._execution_parent_module.append(module_info)
+    def _time_call(self, module: torch.nn.Module, call: Callable, args: tuple, kwargs: dict) -> Any:
+        """Count one call of ``module``, run ``call`` with the arguments, and add its time to the module's info.
 
-            _debug_run(module_info, execution_parent_module, len(self._execution_parent_module))
-            module_info.forward_called = True
-            module_info.execution_count += 1
+        Args:
+            module: The inspected module the call belongs to
+            call: What to run: the module's original ``forward``, or its original compiled call for a module
+                compiled with ``nn.Module.compile()``
+            args: The positional arguments to call with
+            kwargs: The keyword arguments to call with
 
-            # Record input types
-            input_info = {
-                "args": [type(arg).__name__ for arg in args],
-                "kwargs": {k: type(v).__name__ for k, v in kwargs.items()},
-            }
-            module_info.input_types.append(input_info)
+        Returns:
+            The output of ``call``
+        """
+        module_info = self._module_info[module]
 
-            # Synchronize CUDA before starting timing
-            synchronize()
+        execution_parent_module = ModuleInfo(name="root", module=None, object_path="root")  # type: ignore[bad-argument-type]
+        if self._execution_parent_module:
+            execution_parent_module = self._execution_parent_module[-1]
 
-            # Measure execution time
-            start_time = time.perf_counter()
-            output = original_forward(*args, **kwargs)
+        self._execution_parent_module.append(module_info)
 
-            # Synchronize CUDA after execution
-            synchronize()
+        _debug_run(module_info, execution_parent_module, len(self._execution_parent_module))
+        module_info.forward_called = True
+        module_info.execution_count += 1
 
-            # Collect end time
-            end_time = time.perf_counter()
+        # Record input types
+        input_info = {
+            "args": [type(arg).__name__ for arg in args],
+            "kwargs": {k: type(v).__name__ for k, v in kwargs.items()},
+        }
+        module_info.input_types.append(input_info)
 
-            # Update execution time
-            module_info.total_execution_time += end_time - start_time
+        # Synchronize CUDA before starting timing
+        synchronize()
 
-            # Record output type
-            if isinstance(output, (tuple, list)):
-                output_info = {"type": type(output).__name__, "elements": [type(x).__name__ for x in output]}
-            else:
-                output_info = {"type": type(output).__name__}
-            module_info.output_types.append(output_info)
+        # Measure execution time
+        start_time = time.perf_counter()
+        output = call(*args, **kwargs)
 
-            self._execution_parent_module.pop()
+        # Synchronize CUDA after execution
+        synchronize()
 
-            return output
+        # Collect end time
+        end_time = time.perf_counter()
 
-        module.forward = wrapped_forward
+        # Update execution time
+        module_info.total_execution_time += end_time - start_time
+
+        # Record output type
+        if isinstance(output, (tuple, list)):
+            output_info = {"type": type(output).__name__, "elements": [type(x).__name__ for x in output]}
+        else:
+            output_info = {"type": type(output).__name__}
+        module_info.output_types.append(output_info)
+
+        self._execution_parent_module.pop()
+
+        return output
+
+    def _wrap_compiled_call(self, module) -> None:
+        """Time a module compiled with ``nn.Module.compile()`` from outside its compiled call.
+
+        ``nn.Module.compile()`` compiles the whole call, the ``forward`` wrapper included, so that wrapper only calls
+        through. Wrapping the compiled call instead counts and times the module as one call.
+
+        Args:
+            module: The module, wrapped by ``_wrap_forward_methods``
+        """
+        original_compiled_call = getattr(module, "_compiled_call_impl", None)
+        if original_compiled_call is None:
+            return
+        self._original_compiled_call[module] = original_compiled_call
+
+        def wrapped_compiled_call(*args, **kwargs):
+            # Dynamo must not trace the bookkeeping, so a call that is being compiled runs unchanged.
+            if torch.compiler.is_compiling():
+                return original_compiled_call(*args, **kwargs)
+            # The compiled call is the module's one call: report or time it here. In the timing pass its forward
+            # runs inside Dynamo and is never reached; under ``force_eager`` it is, and passes through.
+            with self._reported_by_outer(module):
+                recorder = self._active_recorder()
+                if recorder is None:
+                    return self._time_call(module, original_compiled_call, args, kwargs)
+                return self._report(recorder, module, original_compiled_call, args, kwargs)
+
+        module._compiled_call_impl = wrapped_compiled_call
+
+    def _active_recorder(self) -> CallRecorder | None:
+        """The call-tree recorder to report calls to, or None when the per-module pass times them instead.
+
+        While a recorder records, calls are only reported to it: no per-call synchronization, which would distort
+        its timing, and no ``ModuleInfo`` updates, so the per-module pass keeps its numbers.
+        """
+        return CallRecorder.active() if self._recorder is not None else None
+
+    def _report(
+        self, recorder: CallRecorder, module: torch.nn.Module, call: Callable, args: tuple, kwargs: dict
+    ) -> Any:
+        """Report one call of ``module``'s ``forward`` to ``recorder``, running ``call`` for it."""
+        return recorder.call(call, args, kwargs, label=self._forward_label(module), obj=module, method="forward")
+
+    @contextmanager
+    def _reported_by_outer(self, module: torch.nn.Module) -> Generator[None]:
+        """Let the next entry of ``module``'s ``forward`` wrapper pass through: the caller reports or times that call.
+
+        Only that one entry passes through, so a ``forward`` that recurses into the same module is still reported.
+        """
+        self._reported_by_outer_call.add(id(module))
+        try:
+            yield
+        finally:
+            self._reported_by_outer_call.discard(id(module))
+
+    def _forward_label(self, module: torch.nn.Module) -> str:
+        """The call label of ``module``'s ``forward``: its object-path prefix plus ``.forward``.
+
+        Built once per module: the wrappers ask for it on every call the timing pass measures.
+        """
+        label = self._forward_labels.get(module)
+        if label is None:
+            label = self._forward_labels[module] = f"{_label_prefix(self._module_info[module].object_path)}.forward"
+        return label
 
     @cache
     @staticmethod
@@ -428,9 +623,52 @@ class ModuleInspector:
         self._register_module = self._wrap_debug_inspect(self._register_module)
 
 
+def _label_prefix(object_path: str | None) -> str:
+    """Recorder label of an object: ``root`` followed by its object path (``root.vlm.lm_head``)."""
+    return f"{ROOT_LABEL}{object_path or ''}"
+
+
+def _outside_modules(parent: ModuleInfo | None, obj: Any) -> bool:
+    """Whether a plain object is reached without passing through an ``nn.Module`` (pipeline level, not configs)."""
+    if isinstance(obj, torch.Tensor):
+        return False
+    while parent is not None:
+        if isinstance(parent.module, torch.nn.Module):
+            return False
+        parent = parent.parent
+    return True
+
+
+def _recording_wrapper(obj: Any, name: str, label: str, original: Callable) -> Callable:
+    """Wrap a method so that its calls report to the active recorder; otherwise call it unchanged."""
+
+    @wraps(original)
+    def wrapper(*args, **kwargs):
+        recorder = CallRecorder.active()
+        if recorder is None or torch.compiler.is_compiling():
+            return original(*args, **kwargs)
+        return recorder.call(original, args, kwargs, label=label, obj=obj, method=name)
+
+    return wrapper
+
+
 def _get_inspect_debug() -> bool:
     return get_bool_env_variable("AITUNE_INSPECT_DEBUG", DEFAULT_INSPECT_DEBUG)
 
 
 def _get_inspect_debug_raise() -> bool:
     return get_bool_env_variable("AITUNE_INSPECT_DEBUG_RAISE", DEFAULT_INSPECT_DEBUG_RAISE)
+
+
+def _debug_run(module_info: ModuleInfo, exec_parent: ModuleInfo, depth: int = 0):
+    if _get_inspect_debug():
+        logger.debug("%-75s from %s", " " * depth * 2 + (module_info.object_path or "") + "()", exec_parent.object_path)
+
+
+def _direct_submodules(module: torch.nn.Module) -> Iterator[torch.nn.Module]:
+    """The submodules ``module`` can call directly: its children, and the children of containers such as ModuleList."""
+    for child in module.children():
+        if type(child).forward is torch.nn.Module.forward:
+            yield from _direct_submodules(child)
+        else:
+            yield child

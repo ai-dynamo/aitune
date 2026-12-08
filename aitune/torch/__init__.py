@@ -8,8 +8,10 @@ from aitune.torch.config import aitune_cache_dir, config  # noqa: I001
 from aitune.torch.checkpoint.local_torch_storage import LocalTorchStorage
 from aitune.torch.kernel_forge.module_function_kernel_profiler import ModuleFunctionKernelProfiler
 from aitune.torch.dataloader import DataLoaderFactory
+from aitune.torch.call_tree import CallNode, CallTree, SharedWeight, WeightAccess
 from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
 from aitune.torch.inspecting import inspect, wrap
+from aitune.torch.libs.exporting.patches.onnx import ONNXExportPatch, register_onnx_export_patch
 from aitune.torch.module import Module
 from aitune.torch.performance import PerformanceProfile, profile
 from aitune.torch.tune_strategy import (
@@ -39,9 +41,15 @@ __all__ = [
     "load",
     "save",
     "snapshot_tuning_data",
+    "ONNXExportPatch",
+    "register_onnx_export_patch",
     "ModuleFunctionKernelProfiler",
     "PerformanceProfile",
     "profile",
+    "CallNode",
+    "CallTree",
+    "SharedWeight",
+    "WeightAccess",
     "Module",
     "DynamicDim",
     "BatchDim",
