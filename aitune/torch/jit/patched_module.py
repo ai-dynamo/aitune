@@ -449,12 +449,21 @@ class PatchedModule:
             self._unpatch_hierarchy(include_self=True)
             return self._original_forward(*args, **kwargs)
 
-        self._restore_original_forward()
+        # No successful call yet means the first call raised, possibly before reaching some children. Keep this
+        # module on the stack for the retry so those children still join its hierarchy and depth limit.
+        retrying_first_call = self._call_count == 0
+        if retrying_first_call:
+            PatchedModule.stack.append(self)
         try:
-            result = self._wrapper(*args, **kwargs)
+            self._restore_original_forward()
+            try:
+                result = self._wrapper(*args, **kwargs)
+            finally:
+                # Reinstall the proxy and hooks even if forward raises, so later calls keep running them.
+                self._proxy_forward()
         finally:
-            # Reinstall the proxy and hooks even if forward raises, so later calls keep running them.
-            self._proxy_forward()
+            if retrying_first_call:
+                PatchedModule.stack.pop()
         self._call_count += 1
 
         if config.mode == JITMode.TUNE_EAGER or (
