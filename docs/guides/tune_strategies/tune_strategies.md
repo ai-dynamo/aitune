@@ -92,7 +92,7 @@ Use the table below as a quick decision guide. If you already know a backend is 
 | OneBackendStrategy        | Known backend works, production               | Fast        | High (if backend works) | Depends on backend              |
 | FirstWinsStrategy         | Want reliability, quick tuning                | Fast-Medium | Very High               | Good                            |
 | MaxThroughputStrategy     | Maximum throughput, batch workloads           | Slow        | High                    | Best throughput                 |
-| MinLatencyStrategy        | Minimum latency at the smallest allowed batch | Slow        | High                    | Best latency at that batch      |
+| MinLatencyStrategy        | Minimum latency at the smallest allowed batch N | Slow        | High                    | Best latency at N     |
 | LatencyBudgetStrategy     | Maximum throughput with a latency SLO         | Slow        | High                    | Best throughput under budget    |
 
 ## OneBackendStrategy
