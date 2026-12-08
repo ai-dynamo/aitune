@@ -217,6 +217,30 @@ def test_prepare_export_sample_preserves_keyword_call_layout():
     assert kwargs["x"].shape == (2, 4)
 
 
+def test_prepare_export_sample_normalizes_doubled_batch_axis():
+    sample = ((torch.randn(4, 3),), {})
+    graph_spec = make_graph_spec(single_input, sample, batch_size=2)
+    update_input_spec(graph_spec, ((torch.randn(6, 3),), {}), batch_size=3)
+
+    (x,), _ = prepare_export_sample(sample, graph_spec)
+
+    assert x.shape == (4, 3)
+
+
+def test_prepare_export_sample_intersects_explicit_physical_batch_bounds():
+    sample = ((torch.randn(4, 3), torch.randn(2, 5)), {})
+    graph_spec = make_graph_spec(two_inputs, sample, batch_size=2)
+    update_input_spec(graph_spec, ((torch.randn(6, 3), torch.randn(3, 5)), {}), batch_size=3)
+    graph_spec.dynamic_shapes = {
+        "x": (BatchDim("x_batch", min=4, max=6), 3),
+        "y": (BatchDim("y_batch", min=2, max=8), 5),
+    }
+
+    (x, y), _ = prepare_export_sample(sample, graph_spec)
+
+    assert (x.shape, y.shape) == ((4, 3), (2, 5))
+
+
 def test_prepare_export_sample_expands_keyword_sequence_axis():
     """Keep keyword inputs when expanding a size-one non-batch dynamic axis."""
     first = torch.zeros(2, 1)

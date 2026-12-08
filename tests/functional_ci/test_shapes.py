@@ -98,7 +98,7 @@ def test_recorded_batch_range(case: BackendCase, device: torch.device):
     ait.tune(tuned, list(make_input(device, batch_size=8).unbind(0)), batch_sizes=[1, 4], device=device)
 
     (graph_spec,) = tuned.graph_specs
-    assert (graph_spec.get_min_batch_size(), graph_spec.get_max_batch_size()) == (1, 4)
+    assert graph_spec.batch_size_range() == (1, 4)
     selected_backend(tuned, type(backend))
     assert_matches_eager(tuned, make_mlp(device), device, case.tolerance, batch_sizes=(1, 2, 3, 4))
 
