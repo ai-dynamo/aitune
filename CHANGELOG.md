@@ -45,7 +45,6 @@ title: "Changelog"
 - fix: keep profiling batches and Torch Export examples within shared logical input bounds, including recorded or explicit minimums and scaled axes; minimum-latency profiling now uses and reports the smallest allowed batch instead of always generating batch 1
 - fix: derive artifact output bounds from the same normalized logical input range, preventing explicit scaled batch axes from multiplying output bounds twice
 - fix: skip maximum-batch discovery candidates below the shared logical input minimum while preserving the configured order and ability to search beyond the observed maximum
-- fix: count each parameter once in the JIT inspection HTML report, so the header total no longer adds nested modules' weights again for every level shown or counts shared weights twice
 - breaking change: remove `GraphSpec.get_min_batch_size()`, `GraphSpec.get_max_batch_size()`, and the unused `TensorSpec` batch-size getters; use `GraphSpec.batch_size_range()` for logical bounds and `TensorSpec.min_shape` and `max_shape` for physical dimensions
 - breaking change: checkpoints for the updated compiled backends require flat tensor and forward-effects metadata that older checkpoints do not contain; retune and save new checkpoints with 0.8.0 before deploying them with this release
 - breaking change: `inspect()` no longer reports individual modules inside a compiled region in its per-module results; it warns for each compiled region, and `torch.compiler.set_stance("force_eager")` restores inspection of its children
