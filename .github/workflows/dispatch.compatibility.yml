@@ -14,7 +14,7 @@ on:
         type: boolean
         default: true
       run_functional_ci_matrix:
-        description: Run functional_ci on the CUDA Python matrix
+        description: Also run functional_ci in the CUDA Python matrix
         type: boolean
         default: true
   merge_group:
@@ -89,8 +89,7 @@ jobs:
     if: inputs.run_cuda_matrix == true
     env:
       SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE: 0.0.0a0
-      PYTEST_ARGS: -q -rf -n 4
-    strategy: &cuda_python_matrix
+    strategy:
       fail-fast: false
       matrix:
         python_version: ["3.12"]
@@ -132,9 +131,9 @@ jobs:
               cuda_major: 13
               uv_extra_args: ""
 
-    container: &cuda_container
+    container:
       image: ghcr.io/ai-dynamo/aitune/cuda-${{ matrix.cuda.cuda_image }}:latest
-    steps: &cuda_python_steps
+    steps:
       - name: Install Node for local act
         if: ${{ env.ACT == 'true' }}
         run: |
@@ -162,17 +161,7 @@ jobs:
           uv pip list
           .venv/bin/python .github/scripts/sanity/check_gpu_stack.py
           .venv/bin/python .github/scripts/sanity/check_onnxruntime_cuda.py --cuda-major-version=${{ matrix.cuda.cuda_major }}
-          # shellcheck disable=SC2086 # split PYTEST_ARGS into separate arguments
-          .venv/bin/python -m pytest $PYTEST_ARGS
-
-  functional-ci-cuda-python-matrix:
-    name: functional_ci ${{ matrix.cuda.uv_torch_backend }} py${{ matrix.python_version }} ${{ matrix.torch }}
-    runs-on: prod-aitune-tester-rtx-pro-4500-v1
-    timeout-minutes: 45
-    if: inputs.run_functional_ci_matrix == true
-    env:
-      SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE: 0.0.0a0
-      PYTEST_ARGS: -q -rfEs -n 4 --durations=0 tests/functional_ci
-    strategy: *cuda_python_matrix
-    container: *cuda_container
-    steps: *cuda_python_steps
+          .venv/bin/python -m pytest -q -rf -n 4
+      - name: Functional CI tests
+        if: ${{ !cancelled() && inputs.run_functional_ci_matrix }}
+        run: .venv/bin/python -m pytest -q -rfEs -n 4 --durations=0 tests/functional_ci
