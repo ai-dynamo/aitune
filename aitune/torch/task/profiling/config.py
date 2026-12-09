@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Profiling configuration."""
 
-from collections.abc import Generator
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from aitune.torch.task.profiling.measuring_stop_strategy import MeasuringStopStrategy, NumStepsMeasuringStopStrategy
@@ -37,7 +37,7 @@ class ProfilingConfig:
 
     def __init__(
         self,
-        batch_sizes: list[int] | Generator[int, None, None],
+        batch_sizes: Iterable[int],
         batching: bool = True,
         measuring_strategy: MeasuringStrategy | None = None,
         measurement_stop_strategy: MeasuringStopStrategy | None = None,
@@ -48,7 +48,7 @@ class ProfilingConfig:
         Keep explicit None arguments compatible with the generated initializer
         previously used by this dataclass, including dataclasses.replace().
         """
-        self.batch_sizes = list(batch_sizes) if isinstance(batch_sizes, Generator) else batch_sizes
+        self.batch_sizes = list(batch_sizes)
         if not self.batch_sizes:
             raise ValueError("batch_sizes must be provided")
         self.batching = batching
