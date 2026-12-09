@@ -114,7 +114,11 @@ aitune.torch.tune_strategy.mixin.FindMaxBatchSizeMixin.find_max_batch_size(
 
 <Indent>
 
-Finds max batch size for the module.
+Find the tested batch size with the highest throughput.
+
+Try the configured profiling batch sizes, skipping sizes below the minimum supported by
+the inputs. The search can extend the batch range recorded during tuning. Explicit input
+bounds still take precedence during subsequent backend compilation.
 
 
 </Indent>
@@ -161,7 +165,7 @@ class aitune.torch.tune_strategy.mixin.PerformanceValidationMixin(
 TuneStrategy mixin that validates each backend against a TorchEager throughput baseline.
 
 Unless performance validation is disabled, profiles TorchEager during _pre_tune with the strategy profiling
-config narrowed to the resolved batch size (from graph_spec.get_max_batch_size()) to establish a baseline.
+config narrowed to the largest shared logical input batch size to establish a baseline.
 For every candidate backend, profiles with the same task-local profiling config and appends a
 PerformanceValidationMixinResult. In enabled mode, backends with speedup below the configured threshold
 are rejected. Diagnostic mode records the same results without affecting backend selection.

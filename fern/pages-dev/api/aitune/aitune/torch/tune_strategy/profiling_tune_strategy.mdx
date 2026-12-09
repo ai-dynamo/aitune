@@ -248,6 +248,25 @@ Include mean latency when a throughput result also records it.
 
 
 </Indent>
+<Anchor id="aitune-torch-tune_strategy-profiling_tune_strategy-ProfilingTuneStrategy-_get_graph_profiling_config">
+
+<CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"../module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.task.profiling.ProfilingConfig":"../task/profiling/config.mdx#aitune-torch-task-profiling-config-ProfilingConfig"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.tune_strategy.profiling_tune_strategy.ProfilingTuneStrategy._get_graph_profiling_config(
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec
+) -> aitune.torch.task.profiling.ProfilingConfig
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Use the same logical input bounds as export-sample preparation.
+
+
+</Indent>
 <Anchor id="aitune-torch-tune_strategy-profiling_tune_strategy-ProfilingTuneStrategy-_get_profiling_config">
 
 <CodeBlock links={{"aitune.torch.task.profiling.ProfilingConfig":"../task/profiling/config.mdx#aitune-torch-task-profiling-config-ProfilingConfig"}} showLineNumbers={false} wordWrap={true}>
@@ -255,6 +274,7 @@ Include mean latency when a throughput result also records it.
 ```python
 aitune.torch.tune_strategy.profiling_tune_strategy.ProfilingTuneStrategy._get_profiling_config(
     batching: bool,
+    min_batch_size: int,
     max_batch_size: int
 ) -> aitune.torch.task.profiling.ProfilingConfig
 ```
@@ -264,7 +284,7 @@ aitune.torch.tune_strategy.profiling_tune_strategy.ProfilingTuneStrategy._get_pr
 
 <Indent>
 
-Gets profiling configuration.
+Keep sweep candidates inside the shared logical range, falling back to its maximum.
 
 
 </Indent>
@@ -473,9 +493,7 @@ aitune.torch.tune_strategy.profiling_tune_strategy.ProfilingTuneStrategy._run_ba
     graph_spec: aitune.torch.module.graph_spec.GraphSpec,
     samples: aitune.torch.module.sample_store.SampleStore,
     device: torch.device,
-    cache_dir: pathlib.Path,
-    batching: bool,
-    max_batch_size: int
+    cache_dir: pathlib.Path
 ) -> aitune.torch.tune_strategy.profiling_tune_strategy._TuneCandidate | None
 ```
 

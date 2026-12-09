@@ -112,14 +112,12 @@ Return string representation of GraphSpec.
 
 
 </Indent>
-<Anchor id="aitune-torch-module-graph_spec-GraphSpec-_iter_batch_size_ranges">
+<Anchor id="aitune-torch-module-graph_spec-GraphSpec-batch_size_range">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
 
 ```python
-aitune.torch.module.graph_spec.GraphSpec._iter_batch_size_ranges(
-    normalized: bool = False
-) -> collections.abc.Iterator[tuple[int, int]]
+aitune.torch.module.graph_spec.GraphSpec.batch_size_range() -> tuple[int, int] | None
 ```
 
 </CodeBlock>
@@ -127,7 +125,11 @@ aitune.torch.module.graph_spec.GraphSpec._iter_batch_size_ranges(
 
 <Indent>
 
-Yield batch ranges from explicit definitions or inferred metadata.
+Return the logical batch range accepted by all detected input batch axes.
+
+Explicit physical shapes override recorded bounds. Divide each axis by its recorded multiplier,
+rounding minimums up and maximums down, then intersect the ranges. Return None without detected
+batch axes and reject incompatible ranges before profiling or exporting an invalid example.
 
 
 </Indent>
@@ -212,48 +214,6 @@ Return output bounds using the effective logical input batch range.
 Explicit input definitions take precedence over recorded input bounds.
 Known output batch axes follow the range shared by all batched inputs;
 other dimensions retain their observed bounds. Recorded metadata is unchanged.
-
-
-</Indent>
-<Anchor id="aitune-torch-module-graph_spec-GraphSpec-get_max_batch_size">
-
-<CodeBlock showLineNumbers={false} wordWrap={true}>
-
-```python
-aitune.torch.module.graph_spec.GraphSpec.get_max_batch_size(
-    normalized: bool = False
-) -> int
-```
-
-</CodeBlock>
-</Anchor>
-
-<Indent>
-
-Get max batch size from input spec.
-
-**Parameters:**
-
-<ParamField path="normalized" type="bool" default="False">
-Flag to normalize the batch size against the global batch size.
-</ParamField>
-
-
-</Indent>
-<Anchor id="aitune-torch-module-graph_spec-GraphSpec-get_min_batch_size">
-
-<CodeBlock showLineNumbers={false} wordWrap={true}>
-
-```python
-aitune.torch.module.graph_spec.GraphSpec.get_min_batch_size() -> int | None
-```
-
-</CodeBlock>
-</Anchor>
-
-<Indent>
-
-Get min batch size from input spec.
 
 
 </Indent>

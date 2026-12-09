@@ -34,7 +34,7 @@ Torch tune strategy module.
 | [`FirstWinsStrategy`](#aitune-torch-tune_strategy-first_wins_strategy-FirstWinsStrategy) | Try backends in order and stop at the first that passes the configured checks. |
 | [`LatencyBudgetStrategy`](#aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy) | Searches for max throughput while satisfying a latency budget. |
 | [`MaxThroughputStrategy`](#aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy) | Searches and selects the backend with max throughput. |
-| [`MinLatencyStrategy`](#aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy) | Searches and selects the backend with minimum latency at batch size 1. |
+| [`MinLatencyStrategy`](#aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy) | Searches and selects the backend with minimum latency at the smallest allowed batch size. |
 | [`OneBackendStrategy`](#aitune-torch-tune_strategy-one_backend_strategy-OneBackendStrategy) | Strategy which uses just one provided backend. |
 | [`PerformanceValidationMode`](#aitune-torch-tune_strategy-performance_validation-PerformanceValidationMode) | Controls eager-baseline profiling and its effect on backend selection. |
 | [`TuneStrategy`](#aitune-torch-tune_strategy-tune_strategy-TuneStrategy) | Base class for tune strategy. |
@@ -270,6 +270,7 @@ aitune.torch.LatencyBudgetStrategy._describe_parts() -> list[str]
 ```python
 aitune.torch.LatencyBudgetStrategy._get_profiling_config(
     batching: bool,
+    min_batch_size: int,
     max_batch_size: int
 ) -> aitune.torch.task.profiling.ProfilingConfig
 ```
@@ -495,7 +496,7 @@ class aitune.torch.MinLatencyStrategy(
 
 **Bases:** [ProfilingTuneStrategy](./profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-ProfilingTuneStrategy)
 
-Searches and selects the backend with minimum latency at batch size 1.
+Searches and selects the backend with minimum latency at the smallest allowed batch size.
 
 TorchEager is profiled in _pre_tune as a latency baseline unless performance validation is disabled
 (not injected into the backends list). In enabled mode, the strategy falls back to TorchEager when no
@@ -524,6 +525,7 @@ and the strategy raises if all user backends fail.
 ```python
 aitune.torch.MinLatencyStrategy._get_profiling_config(
     batching: bool,
+    min_batch_size: int,
     max_batch_size: int
 ) -> aitune.torch.task.profiling.ProfilingConfig
 ```
@@ -572,7 +574,7 @@ aitune.torch.MinLatencyStrategy._measure(
 
 <Indent>
 
-Profiles the backend at batch size 1 and returns latency.
+Profile the backend at the smallest allowed batch size and return latency.
 
 
 </Indent>

@@ -107,7 +107,11 @@ aitune.torch.tune_strategy.mixin.FindMaxBatchSizeMixin.find_max_batch_size(
 
 <Indent>
 
-Finds max batch size for the module.
+Find the tested batch size with the highest throughput.
+
+Try the configured profiling batch sizes, skipping sizes below the minimum supported by
+the inputs. The search can extend the batch range recorded during tuning. Explicit input
+bounds still take precedence during subsequent backend compilation.
 
 
 </Indent>

@@ -179,11 +179,12 @@ The quantized PyTorch model with quantizers to configure
 </Indent>
 <Anchor id="aitune-torch-backend-tensorrt-torch_quantization-TorchQuantizer-_create_forward_loop">
 
-<CodeBlock showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.module.sample_store.Sample":"../../module/sample_store.mdx#aitune-torch-module-sample_store-Sample"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 aitune.torch.backend.tensorrt.torch_quantization.TorchQuantizer._create_forward_loop(
-    calibration_samples: list[typing.Any]
+    samples: collections.abc.Sequence[aitune.torch.module.sample_store.Sample],
+    device: str
 )
 ```
 
@@ -196,8 +197,12 @@ Create forward loop function for model calibration.
 
 **Parameters:**
 
-<ParamField path="calibration_samples" type="list[Any]">
-List of calibration samples
+<ParamField path="samples" type="Sequence[Sample]">
+`Sequence[` [`Sample`](../../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — Calibration samples for the model
+</ParamField>
+
+<ParamField path="device" type="str">
+Target device for calibration
 </ParamField>
 
 **Returns:**
@@ -281,7 +286,7 @@ List containing the sample converted to target device
 ```python
 aitune.torch.backend.tensorrt.torch_quantization.TorchQuantizer.quantize(
     module: torch.nn.Module,
-    sample: aitune.torch.module.sample_store.Sample,
+    samples: collections.abc.Sequence[aitune.torch.module.sample_store.Sample],
     config: aitune.torch.backend.tensorrt.torch_quantization.TorchQuantizationConfig
 ) -> torch.nn.Module
 ```
@@ -302,8 +307,8 @@ It supports various quantization algorithms including FP8, INT8, and INT4.
 PyTorch module to export
 </ParamField>
 
-<ParamField path="sample" type="Sample">
-[`Sample`](../../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) — Example input for the model
+<ParamField path="samples" type="Sequence[Sample]">
+`Sequence[` [`Sample`](../../call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `]` — Calibration inputs for the model. ModelOpt sets the static quantization scales from all of them.
 </ParamField>
 
 <ParamField path="config" type="TorchQuantizationConfig">
