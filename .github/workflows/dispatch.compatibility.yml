@@ -13,6 +13,10 @@ on:
         description: Run CUDA Python matrix
         type: boolean
         default: true
+      run_functional_ci_matrix:
+        description: Also run functional_ci in the CUDA Python matrix
+        type: boolean
+        default: true
   merge_group:
     branches: [main]
   workflow_call:
@@ -158,3 +162,6 @@ jobs:
           .venv/bin/python .github/scripts/sanity/check_gpu_stack.py
           .venv/bin/python .github/scripts/sanity/check_onnxruntime_cuda.py --cuda-major-version=${{ matrix.cuda.cuda_major }}
           .venv/bin/python -m pytest -q -rf -n 4
+      - name: Functional CI tests
+        if: ${{ !cancelled() && inputs.run_functional_ci_matrix }}
+        run: .venv/bin/python -m pytest -q -rfEs -n 4 --durations=0 tests/functional_ci
