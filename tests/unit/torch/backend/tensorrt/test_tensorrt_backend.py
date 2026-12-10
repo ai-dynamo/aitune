@@ -4,8 +4,10 @@
 
 from pathlib import Path
 
+import onnx
 import pytest
 import torch
+from onnx import TensorProto, helper
 from polygraphy.backend.trt import Profile
 
 from aitune.exceptions import AITuneUserInputError
@@ -53,6 +55,21 @@ def _profile_inputs(x, input_tensor):
     return x, input_tensor
 
 
+def _optional_input(x, mask=None):
+    return x
+
+
+def _write_onnx(path, input_names):
+    graph = helper.make_graph(
+        [helper.make_node("Identity", [input_names[0]], ["output"])],
+        "graph_inputs",
+        [helper.make_tensor_value_info(name, TensorProto.FLOAT, None) for name in input_names],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
+    )
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=8), path)
+    return path
+
+
 @pytest.fixture
 def mock_tensorrt_components(mocker, tmp_path):
     """Fixture that mocks TensorRT components for testing without actual TensorRT."""
@@ -63,7 +80,7 @@ def mock_tensorrt_components(mocker, tmp_path):
 
     # Create dummy build artifacts so .stat().st_size works after mocked builds
     (tmp_path / "onnx").mkdir()
-    (tmp_path / "onnx" / "model.onnx").write_bytes(b"fake")
+    _write_onnx(tmp_path / "onnx" / "model.onnx", [format_tensor_name("x", "input")])
     (tmp_path / "tensorrt").mkdir()
     (tmp_path / "tensorrt" / "model.plan").write_bytes(b"fake")
 
@@ -1303,6 +1320,57 @@ def test_get_profiles_rejects_missing_user_profile_input():
     missing_name = format_tensor_name("arg", "input")
     with pytest.raises(AITuneUserInputError, match=missing_name):
         backend.get_profiles(graph_spec=graph_spec, samples=[])
+
+
+@pytest.mark.parametrize(
+    ("forward", "args", "onnx_inputs", "expected_inputs"),
+    [
+        pytest.param(
+            _two_inputs, (torch.randn(1, 1), torch.randn(2, IN_FEATURES)), ["arg", "x"], ["arg", "x"], id="retained"
+        ),
+        pytest.param(_two_inputs, (torch.randn(1, 1), torch.randn(2, IN_FEATURES)), ["x"], ["x"], id="removed"),
+        pytest.param(_optional_input, (torch.randn(2, IN_FEATURES),), ["x"], ["x"], id="optional"),
+    ],
+)
+def test_engine_profiles_follow_onnx_graph_inputs(tmp_path, forward, args, onnx_inputs, expected_inputs):
+    graph_spec = make_graph_spec(forward, (args, {}))
+    onnx_path = _write_onnx(tmp_path / "model.onnx", [format_tensor_name(name, "input") for name in onnx_inputs])
+
+    (profile,) = TensorRTBackend()._get_engine_profiles(graph_spec, [], onnx_path)
+
+    assert list(profile) == [format_tensor_name(name, "input") for name in expected_inputs]
+    assert tuple(profile[format_tensor_name("x", "input")]) == ((2, IN_FEATURES),) * 3
+
+
+def test_engine_profiles_drop_removed_inputs_from_user_profiles(tmp_path):
+    user_profile = (
+        TensorRTProfile()
+        .add_input_shape("arg", (1, 1), (1, 1), (1, 1))
+        .add_input_shape("x", (1, IN_FEATURES), (2, IN_FEATURES), (4, IN_FEATURES))
+    )
+    backend = TensorRTBackend(TensorRTBackendConfig(profiles=[user_profile]))
+    graph_spec = make_graph_spec(_two_inputs, ((torch.randn(1, 1), torch.randn(2, IN_FEATURES)), {}))
+    x_name = format_tensor_name("x", "input")
+
+    (profile,) = backend._get_engine_profiles(graph_spec, [], _write_onnx(tmp_path / "model.onnx", [x_name]))
+
+    assert list(profile) == [x_name]
+    assert tuple(profile[x_name]) == ((1, IN_FEATURES), (2, IN_FEATURES), (4, IN_FEATURES))
+
+
+def test_engine_profiles_merge_sample_profiles_that_differ_only_in_removed_inputs(
+    tmp_path, global_config_max_num_samples_all
+):
+    samples = [((torch.randn(1, length), torch.randn(2, IN_FEATURES)), {}) for length in (1, 3)]
+    backend = TensorRTBackend(TensorRTBackendConfig(profiles=TensorRTProfileMode.SAMPLES_USED))
+    graph_spec = make_graph_spec(_two_inputs, samples[0])
+    update_input_spec(graph_spec, samples[1])
+    x_name = format_tensor_name("x", "input")
+
+    profiles = backend._get_engine_profiles(graph_spec, samples, _write_onnx(tmp_path / "model.onnx", [x_name]))
+
+    assert len(backend.get_profiles(graph_spec=graph_spec, samples=samples)) > 1
+    assert [tuple(profile[x_name]) for profile in profiles] == [((2, IN_FEATURES),) * 3]
 
 
 def test_save_and_load_trt_optimization_profiles(tmp_path, global_config_max_num_samples_all):
