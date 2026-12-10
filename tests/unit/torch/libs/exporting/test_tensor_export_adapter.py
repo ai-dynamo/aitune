@@ -61,6 +61,14 @@ class UserDictSubclass(UserDict):
     scale: int
 
 
+class ListSubclass(list):
+    scale: int
+
+
+class DictSubclass(dict):
+    scale: int
+
+
 class MappingStateModule(torch.nn.Module):
     def forward(self, x, state):
         return x + state.payload["bias"]
@@ -355,6 +363,26 @@ def test_adapter_replaces_tensor_in_user_dict_nested_in_dataclass():
     replacement_bias = torch.full((2,), 5.0)
 
     torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
+
+
+@pytest.mark.parametrize("payload_type", [list, dict, UserDict, ListSubclass, DictSubclass])
+def test_adapter_exports_builtin_containers_and_subclasses(payload_type):
+    class ReadPayload(torch.nn.Module):
+        def forward(self, state):
+            assert type(state.payload) is payload_type
+            return state.payload[0] * getattr(state.payload, "scale", 1)
+
+    original = torch.ones(2)
+    entries = [original] if issubclass(payload_type, list) else {0: original}
+    payload = payload_type(entries)
+    scale = 1
+    if isinstance(payload, (ListSubclass, DictSubclass)):
+        scale = payload.scale = 2
+    adapter, _ = make_adapter(ReadPayload(), ((PayloadState(payload),), {}))
+
+    exported = torch.export.export(adapter, (original,), strict=False).module()
+    replacement = torch.full((2,), 3.0)
+    torch.testing.assert_close(exported(replacement), (replacement * scale,))
 
 
 @pytest.mark.parametrize("strict", [False, True])

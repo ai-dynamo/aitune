@@ -160,11 +160,11 @@ class _ArgumentCopy:
 
     def _allocate(self) -> Any:
         if self.kind == "dict":
-            return {}
+            return {} if self.value is dict else dict.__new__(self.value)
         if self.kind == "ordered_dict":
             return OrderedDict.__new__(self.value)
         if self.kind == "list":
-            return []
+            return [] if self.value is list else list.__new__(self.value)
         return object.__new__(self.value)
 
     def _populate(self, result: Any, tensors: tuple[torch.Tensor, ...], memo: dict[int, Any]) -> None:
@@ -176,9 +176,14 @@ class _ArgumentCopy:
         for key, child in self.children:
             value = child.rebuild(tensors, memo)
             if self.kind == "list":
-                result.append(value)
+                if self.value is list:
+                    result.append(value)
+                else:
+                    list.append(result, value)
             elif self.kind == "ordered_dict":
                 OrderedDict.__setitem__(result, key, value)
+            elif self.value is not dict:
+                dict.__setitem__(result, key, value)
             else:
                 result[key] = value
 
@@ -261,12 +266,12 @@ def _argument_copy_items(value: Any, path: tuple[tuple[int | str, ObjectType], .
     """Return the state needed to rebuild ordinary containers and Python input objects."""
     if isinstance(value, OrderedDict):
         return _ArgumentCopy("ordered_dict", type(value)), OrderedDict.items(value)
-    if type(value) is dict:
+    if isinstance(value, dict):
         return _ArgumentCopy("dict", type(value)), dict.items(value)
     if isinstance(value, UserDict):
         return _ArgumentCopy("user_dict", type(value)), ()
-    if type(value) is list:
-        return _ArgumentCopy("list", None), enumerate(value)
+    if isinstance(value, list):
+        return _ArgumentCopy("list", type(value)), enumerate(list.__iter__(value))
     if type(value) is tuple or isinstance(value, tuple) and hasattr(value, "_fields"):
         return _ArgumentCopy("tuple", type(value)), enumerate(value)
     # ABC declares empty slots, which its dictionary-backed subclasses inherit.
