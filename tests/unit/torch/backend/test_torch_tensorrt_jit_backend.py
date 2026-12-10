@@ -7,6 +7,7 @@ import torch
 
 from aitune.exceptions import AITuneError
 from aitune.torch import FirstWinsStrategy
+from aitune.torch.backend import TorchTensorRTAotBackendConfig
 from aitune.torch.backend.torch_tensorrt_jit_backend import (
     TorchTensorRTConfig,
     TorchTensorRTJitBackend,
@@ -364,6 +365,22 @@ def test_torch_tensorrt_jit_backend_config_key():
     key2 = config.key()
 
     assert key1 == key2
+
+
+@pytest.mark.parametrize("config_class", [TorchTensorRTAotBackendConfig, TorchTensorRTJitBackendConfig])
+def test_torch_tensorrt_config_truncates_double_by_default(config_class):
+    assert config_class().compile_config.truncate_double is True
+    settings = TorchTensorRTConfig(workspace_size=1)
+    assert config_class(compile_config=settings).compile_config is settings
+    assert settings.truncate_double is False
+
+    data = {"compile_config": {"workspace_size": 1}}
+    assert config_class.from_dict(data).compile_config.truncate_double is True
+    assert "truncate_double" not in data["compile_config"]
+
+    config = config_class(compile_config=TorchTensorRTConfig(truncate_double=False))
+    restored = config_class.from_dict(config.to_dict())
+    assert restored.compile_config.truncate_double is False
 
 
 @requires_cuda

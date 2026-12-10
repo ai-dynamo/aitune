@@ -1331,13 +1331,6 @@
       "severity": "error"
     },
     {
-      "column": 75,
-      "path": "examples/FLUX/flux/tune.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `truncate_double` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "examples/FLUX/flux/tune.py",
       "name": "missing-attribute",
@@ -2014,20 +2007,6 @@
       "path": "tests/functional/pytorch/039_aitune_torch_profile_cuda_test.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `read_text`",
-      "severity": "error"
-    },
-    {
-      "column": 54,
-      "path": "tests/functional/pytorch/044_aitune_torch_nested_shapes_torch_tensorrt_aot_backend_test.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `CompilationSettings | aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig` is not assignable to parameter `compile_config` with type `CompilationSettings | aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTConfig` in function `aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTAotBackendConfig.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 74,
-      "path": "tests/functional/pytorch/044_aitune_torch_nested_shapes_torch_tensorrt_aot_backend_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `truncate_double` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
       "severity": "error"
     },
     {
