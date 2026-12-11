@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 import aitune.torch as ait
-from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.backends import TORCH_TENSORRT_SYMINT_XFAIL, BackendCase, with_backends
 from tests.functional_ci.lifecycle import pinned_strategy
 from tests.functional_ci.models import OUT_FEATURES, make_input, make_mlp, seeded
 
@@ -29,7 +29,7 @@ class TwoTower(nn.Module):
 
 
 @pytest.mark.matrix("aot_tuning.models.multiple-graphs", "modes.aot-inspect-wrap", "topology.inspect/single-gpu")
-@with_backends("base")
+@with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_SYMINT_XFAIL})
 def test_partial_wrap_multigraph(case: BackendCase, device: torch.device, tmp_path):
     """Wrap only the shared encoder; it tunes one graph per layout, hooks still fire, and the checkpoint reloads."""
     backend, tolerance = case.factory(), case.tolerance

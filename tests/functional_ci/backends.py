@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 import pytest
 from packaging.version import Version
+from torch._dynamo.exc import BackendCompilerFailed
 
 from aitune.torch.backend import (
     Backend,
@@ -55,6 +56,19 @@ def package_version(distribution: str) -> Version | None:
         return Version(importlib.metadata.version(distribution))
     except importlib.metadata.PackageNotFoundError:
         return None
+
+
+TORCH_TENSORRT_VERSION = package_version("torch-tensorrt")
+TORCH_TENSORRT_2_11 = TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION.release[:2] == (2, 11)
+TORCH_TENSORRT_SYMINT_REASON = "Torch-TensorRT 2.11 assumes SymInt sources have local_name (pytorch/TensorRT#4183)"
+TORCH_TENSORRT_SYMINT_ERROR = r"AttributeError: '(?:Dict)?GetItemSource' object has no attribute 'local_name'"
+TORCH_TENSORRT_SYMINT_COMPILER_ERROR = pytest.RaisesExc(BackendCompilerFailed, match=TORCH_TENSORRT_SYMINT_ERROR)
+TORCH_TENSORRT_SYMINT_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_2_11,
+    reason=TORCH_TENSORRT_SYMINT_REASON,
+    raises=TORCH_TENSORRT_SYMINT_COMPILER_ERROR,
+    strict=True,
+)
 
 
 def tensorrt_backend(**overrides) -> Backend:
