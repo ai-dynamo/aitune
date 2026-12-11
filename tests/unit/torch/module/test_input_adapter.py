@@ -1,0 +1,157 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Check that an application-defined input can grow across exported calls."""
+
+import pickle
+from pathlib import Path
+
+import pytest
+import torch
+from torch import nn
+
+from aitune.torch.libs.exporting import TorchExporter
+from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
+from aitune.torch.module.graph_spec import GraphSpec
+from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
+from aitune.torch.module.recording_module import RecordingModule
+from aitune.torch.module.sample_metadata import SampleMetadata
+
+
+class FeatureHistory:
+    """Keep the per-stream tensors between forward calls."""
+
+    def __init__(self) -> None:
+        """Start without any streams."""
+        self.streams: list[torch.Tensor] = []
+
+
+class AccumulateFeatures(nn.Module):
+    """Initialize or extend two feature streams on each call."""
+
+    def forward(self, chunk: torch.Tensor, history: FeatureHistory) -> tuple[torch.Tensor, FeatureHistory]:
+        """Append features to the history and return their sum.
+
+        Args:
+            chunk: The features to append.
+            history: Mutable input holding the streams.
+
+        Returns:
+            The sum of both streams and the original history object.
+        """
+        if not history.streams:
+            history.streams.extend([chunk + 1, chunk * 2])
+        else:
+            history.streams[0] = torch.cat((history.streams[0], chunk + 1), dim=1)
+            history.streams[1] = torch.cat((history.streams[1], chunk * 2), dim=1)
+        return history.streams[0] + history.streams[1], history
+
+
+def _describe(port: Locator, history: FeatureHistory) -> tuple[int, tuple[TensorInputRule, ...]]:
+    """Tie the sequence axes of the two streams.
+
+    Args:
+        port: Absolute path to the history input.
+        history: History whose streams are being recorded.
+
+    Returns:
+        The number of streams and a rule for each recorded stream.
+    """
+    rules = tuple(
+        TensorInputRule(
+            Locator((*port.path_iter(), ("streams", ObjectType.USER_TYPE), (index, ObjectType.SEQUENCE))),
+            axis=1,
+        )
+        for index in range(len(history.streams))
+    )
+    return len(history.streams), rules
+
+
+def _effect(history: FeatureHistory, before: StructureData) -> int | None:
+    """Record how many streams forward created.
+
+    Args:
+        history: The history after forward.
+        before: The number of streams before forward.
+
+    Returns:
+        The number of new paths, or None if the structure stayed the same.
+    """
+    assert isinstance(before, int)
+    return len(history.streams) - before or None
+
+
+def _replay(history: FeatureHistory, count: StructureData) -> None:
+    """Reserve stream slots for the compiled tensor updates.
+
+    Args:
+        history: History to update in place.
+        count: The number of new stream paths to create.
+    """
+    assert isinstance(count, int)
+    history.streams.extend(torch.empty(0) for _ in range(count))
+
+
+@pytest.fixture
+def feature_history_adapter():
+    """Register the history adapter for the duration of a test.
+
+    Yields:
+        Control while the adapter is registered.
+    """
+    Locator.register_user_type(
+        FeatureHistory,
+        only_tensors=True,
+        input_adapter=InputAdapter(
+            "example.feature-history.v1",
+            describe=_describe,
+            snapshot=lambda history: len(history.streams),
+            effect=_effect,
+            replay=_replay,
+        ),
+    )
+    try:
+        yield
+    finally:
+        Locator.unregister_user_type(FeatureHistory)
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+def test_export_replays_structure_and_shares_non_batch_axes(tmp_path: Path) -> None:
+    """Verify exported calls grow a restored history and share the sequence dimension.
+
+    Args:
+        tmp_path: Temporary directory for recorded samples.
+    """
+    model = AccumulateFeatures()
+    recorder = RecordingModule(model, "feature-history", cache_dir_resolver=lambda: tmp_path)
+    first = torch.ones(2, 2, 3, 4)
+    following = torch.full((2, 1, 3, 4), 2.0)
+    history = FeatureHistory()
+    recorder(first, history)
+    recorder(following, history)
+    recorder(following, history)
+    prefill, decode = recorder.graph_specs
+
+    restored_inputs = SampleMetadata.from_dict(decode.input_spec.to_dict())
+    assert restored_inputs == decode.input_spec
+    assert restored_inputs.input_tensor_rules == decode.input_spec.input_tensor_rules
+
+    shapes = build_dynamic_shapes(decode)
+    assert shapes is not None
+    _, left, right = shapes["flat_inputs"]
+    assert left[1] is right[1]
+    assert (left[1].min, left[1].max) == (2, 3)
+
+    history = FeatureHistory()
+    for graph, chunk, calls in ((prefill, first, 1), (decode, following, 2)):
+        sample = ((chunk, history), {})
+        exported = TorchExporter().export(model, sample, graph).exported_program.module()
+        restored = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+        arguments = {"chunk": chunk, "history": history}
+        for _ in range(calls):
+            result, returned = restored.restore_outputs(exported(*restored.prepare_inputs(arguments)), arguments)
+            assert returned is history
+            torch.testing.assert_close(result, history.streams[0] + history.streams[1])
+    expected = torch.cat((first, following, following), dim=1)
+    torch.testing.assert_close(history.streams[0], expected + 1)
+    torch.testing.assert_close(history.streams[1], 2 * expected)

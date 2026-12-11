@@ -8,17 +8,18 @@ from collections import OrderedDict
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import torch
 
 from aitune.exceptions import AITuneUserInputError
 from aitune.torch.config import AITuneConfig
 from aitune.torch.config import config as global_config
-from aitune.torch.dynamic_shapes import DynamicShapes
+from aitune.torch.dynamic_shapes import BatchDim, DynamicDim, DynamicShapes, ShapeDefinition
 from aitune.torch.module.forward_effects_spec import ForwardEffectsCapture, ForwardEffectsSpec
-from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSignature
+from aitune.torch.module.forward_signature import ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
+from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import SampleStore
@@ -192,16 +193,28 @@ class RecordingModule:
     def _resolve_and_validate_dynamic_shapes(self, inputs_metadata: SampleMetadata) -> DynamicShapes:
         """Match explicit shape definitions to tensors in a recorded sample.
 
-        The returned mapping is a validated, graph-specific subset of ``self._dynamic_shapes`` containing only
-        definitions whose paths resolve to tensor inputs in ``inputs_metadata``. Unconfigured tensor inputs remain
-        represented by their ``TensorSpec`` and continue using shapes inferred from recorded samples.
+        Adapter groups may extend an explicit dimension to other recorded tensors in the group.
+        Tensors without a resolved definition keep the shapes inferred from recorded samples.
+
+        Args:
+            inputs_metadata: Recorded inputs and adapter rules for this graph.
+
+        Returns:
+            Validated shape definitions keyed by their recorded input paths.
+
+        Raises:
+            AITuneUserInputError: A definition conflicts with the recorded shapes or shared dimensions.
         """
         resolved: DynamicShapes = {}
         dimension_sizes_by_name: dict[str, int] = {}
+        shared_dimensions = self._resolve_shared_dimensions(inputs_metadata)
         for locator, tensor_spec in inputs_metadata.tensor_data:
-            path = cast(ForwardInputPath, locator.path)
-            shape_definition = self._dynamic_shapes.get(path)
-            # Inputs without an explicit definition keep their inferred shapes.
+            path = locator.path
+            if isinstance(path, int):
+                continue
+            shape_definition = self._get_shape_definition(
+                locator, tensor_spec.min_shape, inputs_metadata, shared_dimensions
+            )
             if shape_definition is None:
                 continue
 
@@ -232,20 +245,93 @@ class RecordingModule:
                     )
 
                 # Track shared dimensions by name and require their sizes to match within this sample.
-                if dimension.name not in dimension_sizes_by_name:
-                    dimension_sizes_by_name[dimension.name] = recorded_size
-                else:
-                    expected_size = dimension_sizes_by_name[dimension.name]
-                    if expected_size != recorded_size:
-                        raise AITuneUserInputError(
-                            f"Dynamic dimension {dimension.name!r} for module {self._name!r} must have the same size "
-                            f"across inputs; input {path!r}, axis {axis} expected {expected_size}, got {recorded_size} "
-                            f"from shape {recorded_shape!r}."
-                        )
+                expected_size = dimension_sizes_by_name.setdefault(dimension.name, recorded_size)
+                if expected_size != recorded_size:
+                    raise AITuneUserInputError(
+                        f"Dynamic dimension {dimension.name!r} for module {self._name!r} must have the same size "
+                        f"across inputs; input {path!r}, axis {axis} expected {expected_size}, got {recorded_size} "
+                        f"from shape {recorded_shape!r}."
+                    )
 
             resolved[path] = shape_definition
 
         return resolved
+
+    def _get_shape_definition(
+        self,
+        locator: Locator,
+        shape: list[int],
+        metadata: SampleMetadata,
+        shared_dimensions: dict[int, DynamicDim],
+    ) -> ShapeDefinition | None:
+        """Resolve the explicit or adapter-derived shape for a recorded tensor.
+
+        Args:
+            locator: Recorded tensor path.
+            shape: Recorded tensor dimensions.
+            metadata: Recorded inputs and adapter rules.
+            shared_dimensions: Explicit dimensions indexed by adapter group.
+
+        Returns:
+            The shape definition, or None to infer it from recorded samples.
+
+        Raises:
+            AITuneUserInputError: An explicit shape disagrees with its shared dimension.
+        """
+        path = locator.path
+        if isinstance(path, int):
+            return None
+        definition = self._dynamic_shapes.get(path)
+        entry = metadata.input_tensor_rules.get(locator)
+        if entry is None:
+            return definition
+        rule, group = entry
+        if rule.infer_shape_only:
+            return None
+        dimension = shared_dimensions.get(group)
+        if rule.axis is None or dimension is None or not -len(shape) <= rule.axis < len(shape):
+            return definition
+        if definition is None:
+            axis = rule.axis % len(shape)
+            return (*shape[:axis], dimension, *shape[axis + 1 :])
+        if len(definition) == len(shape) and definition[rule.axis] != dimension:
+            raise AITuneUserInputError(
+                f"Use the same DynamicDim for inputs in the shared dimension group: {path!r}, axis {rule.axis}."
+            )
+        return definition
+
+    def _resolve_shared_dimensions(self, metadata: SampleMetadata) -> dict[int, DynamicDim]:
+        """Collect explicit non-batch dimensions for adapter groups.
+
+        Args:
+            metadata: Recorded inputs and adapter rules.
+
+        Returns:
+            The explicit dimension for each adapter group that has one.
+
+        Raises:
+            AITuneUserInputError: A group specifies a batch dimension or conflicting dimensions.
+        """
+        dimensions: dict[int, DynamicDim] = {}
+        for locator, (rule, group) in metadata.input_tensor_rules.items():
+            if rule.axis is None or rule.infer_shape_only:
+                continue
+            path = locator.path
+            if isinstance(path, int):
+                continue
+            definition = self._dynamic_shapes.get(path)
+            if definition is None or not -len(definition) <= rule.axis < len(definition):
+                continue
+            dimension = definition[rule.axis]
+            if isinstance(dimension, BatchDim):
+                raise AITuneUserInputError(f"Shared non-batch axis {rule.axis} for {path!r} cannot be a BatchDim.")
+            if not isinstance(dimension, DynamicDim):
+                continue
+            if dimensions.setdefault(group, dimension) != dimension:
+                raise AITuneUserInputError(
+                    f"Use the same DynamicDim for inputs in the shared dimension group: {path!r}, axis {rule.axis}."
+                )
+        return dimensions
 
     @staticmethod
     def _copy_inputs(args: tuple, kwargs: dict) -> tuple[tuple, dict]:

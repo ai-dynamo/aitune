@@ -5,12 +5,55 @@
 import dataclasses
 import itertools
 from collections import UserDict
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable, Iterator
 from enum import IntEnum
 from functools import cache, cached_property
 from typing import Any, ClassVar, cast
 
 import torch
+
+StructureData = bool | int | float | str | None | tuple["StructureData", ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class TensorInputRule:
+    """Describe a tensor at its absolute input locator.
+
+    An axis and group identify a shared non-batch dimension within this object.
+    Use inferred shapes for leaves that do not yet have their initialized rank.
+    """
+
+    locator: "Locator"
+    axis: int | None = None
+    group: int = 0
+    contiguous: bool = False
+    infer_shape_only: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class InputAdapter:
+    """Describe changing input structure and replay structural changes in place.
+
+    Use a stable name for checkpoint replay. Return immutable, tensor-free data
+    from the metadata and effect callbacks. Supply all three effect callbacks,
+    or none if forward never creates new paths.
+    """
+
+    name: str
+    describe: Callable[["Locator", Any], tuple[StructureData, tuple[TensorInputRule, ...]]]
+    snapshot: Callable[[Any], StructureData] | None = None
+    effect: Callable[[Any, StructureData], StructureData] | None = None
+    replay: Callable[[Any, StructureData], None] | None = None
+
+    def __post_init__(self) -> None:
+        """Require a complete effect contract.
+
+        Raises:
+            ValueError: Only some of the structure effect callbacks were provided.
+        """
+        callbacks = (self.snapshot, self.effect, self.replay)
+        if any(callbacks) and not all(callbacks):
+            raise ValueError("An input adapter must supply snapshot, effect, and replay together.")
 
 
 class ObjectType(IntEnum):
@@ -54,6 +97,8 @@ class Locator:
     _user_types: ClassVar[dict[type, bool]] = dict[type, bool]()
     _mutation_fields: ClassVar[dict[type, frozenset[str]]] = {}
     _ignored_types: ClassVar[set[type]] = set()
+    _ignore_conditions: ClassVar[dict[type, Callable[[Any], bool]]] = {}
+    _input_adapters: ClassVar[dict[type, InputAdapter]] = {}
 
     def __init__(self, access_path: tuple[tuple[int | str, ObjectType], ...], is_output: bool = False):
         """Initialize the locator.
@@ -320,7 +365,9 @@ class Locator:
     @staticmethod
     def is_ignored(value: object) -> bool:
         """Return whether this concrete type is excluded from traversal and leaf capture."""
-        return type(value) in Locator._ignored_types
+        value_type = type(value)
+        condition = Locator._ignore_conditions.get(value_type)
+        return value_type in Locator._ignored_types or (condition is not None and condition(value))
 
     @staticmethod
     def is_traversable(value: object) -> bool:
@@ -380,7 +427,7 @@ class Locator:
             ['keys']
             ['is_initialized', 'keys']
         """
-        if type(obj) in Locator._ignored_types:
+        if Locator.is_ignored(obj):
             return
 
         iter_handler = Locator._get_iter_handler(type(obj))
@@ -402,7 +449,7 @@ class Locator:
                 # Get next child
                 accessor, value, obj_type = next(parent_iter)
 
-                if type(value) in Locator._ignored_types:
+                if Locator.is_ignored(value):
                     continue
 
                 path.append((accessor, obj_type))
@@ -455,10 +502,41 @@ class Locator:
                 stack.append((Locator((*locator._access_path, (accessor, obj_type)), is_output), child))
 
     @staticmethod
+    def get_input_adapter(value: object) -> InputAdapter | None:
+        """Look up the adapter for the concrete input type.
+
+        Args:
+            value: Input object to look up.
+
+        Returns:
+            The registered adapter, or None if the type has no adapter.
+        """
+        return Locator._input_adapters.get(type(value))
+
+    @staticmethod
+    def find_input_adapters(inputs: dict[str, Any]) -> Iterator[tuple["Locator", object, InputAdapter]]:
+        """Find registered input adapters without visiting ignored objects.
+
+        Args:
+            inputs: Normalized forward arguments to inspect.
+
+        Yields:
+            Each adapted input's path, object, and registered adapter.
+        """
+        if not Locator._input_adapters:
+            return
+        for locator, value in Locator.find_nodes(inputs):
+            if (adapter := Locator.get_input_adapter(value)) is not None:
+                yield locator, value, adapter
+
+    @staticmethod
     def register_user_type(
         cls: type,
         only_tensors: bool = False,
         mutation_fields: tuple[str, ...] = (),
+        *,
+        ignore_if: Callable[[Any], bool] | None = None,
+        input_adapter: InputAdapter | None = None,
     ):
         """Register traversal rules for a concrete user type.
 
@@ -473,6 +551,8 @@ class Locator:
             mutation_fields: Field names included as leaves when find_leaves requests mutation fields,
                 even under tensor-only filtering. Their recorded values are restored during inference;
                 input-dependent Python updates, such as incrementing a counter, are not recomputed.
+            ignore_if: Optional predicate that excludes unsupported instances of the registered type.
+            input_adapter: Optional graph metadata and structural effect callbacks.
 
         Re-registering replaces both settings and clears cached lookups. Registration also removes
         the type from the ignored set. Unrelated non-tensor fields remain excluded under tensor-only filtering.
@@ -480,6 +560,12 @@ class Locator:
         Locator._user_types[cls] = only_tensors
         Locator._mutation_fields[cls] = frozenset(mutation_fields)
         Locator.unignore_type(cls)
+        Locator._ignore_conditions.pop(cls, None)
+        if ignore_if is not None:
+            Locator._ignore_conditions[cls] = ignore_if
+        Locator._input_adapters.pop(cls, None)
+        if input_adapter is not None:
+            Locator._input_adapters[cls] = input_adapter
         Locator._get_iter_handler.cache_clear()
         Locator._resolve_only_tensors.cache_clear()
         Locator._resolve_mutation_fields.cache_clear()
@@ -492,6 +578,8 @@ class Locator:
         """
         Locator._user_types.pop(cls, None)
         Locator._mutation_fields.pop(cls, None)
+        Locator._ignore_conditions.pop(cls, None)
+        Locator._input_adapters.pop(cls, None)
         Locator._get_iter_handler.cache_clear()
         Locator._resolve_only_tensors.cache_clear()
         Locator._resolve_mutation_fields.cache_clear()

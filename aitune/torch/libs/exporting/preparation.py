@@ -61,6 +61,6 @@ def prepare_tensor_export(
         prepared_sample = move_tensors_to_device(prepared_sample, device)
 
     forward_inputs = graph_spec.forward_signature.normalize(*prepared_sample)
-    flat_inputs = graph_spec.input_spec.flatten_tensors(forward_inputs.arguments)
+    flat_inputs = graph_spec.prepare_inputs(forward_inputs.arguments)
     adapter = TensorExportAdapter(module, prepared_sample, graph_spec)
     return TensorExportPreparation(adapter=adapter, flat_inputs=flat_inputs)

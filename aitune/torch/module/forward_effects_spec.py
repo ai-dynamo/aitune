@@ -27,7 +27,7 @@ from typing import Any
 
 import torch
 
-from aitune.torch.module.locator import Locator
+from aitune.torch.module.locator import InputAdapter, Locator, StructureData
 from aitune.torch.module.output_reconstruction import OutputReconstruction
 from aitune.torch.module.sample_metadata import SampleMetadata
 
@@ -170,12 +170,14 @@ class ForwardEffectsSpec:
         ignored_input_paths: Post-call ignored objects whose paths and descendants are excluded from
             mutation validation. Compiled execution does not replay their Python replacements, so the
             caller may retain the original values at these paths. Other input state remains validated.
+        structure_effects: Input paths, adapter names and payloads replayed before leaf updates.
     """
 
     output_template: Any
     input_mutations: tuple[InputMutation, ...] = ()
     output_input_aliases: tuple[OutputInputAlias, ...] = ()
     ignored_input_paths: tuple[Locator, ...] = ()
+    structure_effects: tuple[tuple[Locator, str, StructureData], ...] = ()
 
     def extra_tensor_mutations(self, user_output_count: int) -> tuple[InputMutation, ...]:
         """Return tensor changes represented by additional graph outputs.
@@ -226,6 +228,8 @@ class ForwardEffectsSpec:
         if len(flat_outputs) != expected_output_count:
             raise ValueError(f"Expected {expected_output_count} flat outputs, got {len(flat_outputs)}.")
 
+        self._restore_structure(arguments)
+
         for mutation in self.input_mutations:
             # Mutation paths are below the normalized argument dictionary, whose identity stays unchanged.
             if mutation.kind == InputMutationKind.REPLACE_CONSTANT:
@@ -261,6 +265,22 @@ class ForwardEffectsSpec:
                 (alias.output_locator, alias.input_locator.get_value(arguments)) for alias in self.output_input_aliases
             ),
         )
+
+    def _restore_structure(self, arguments: dict[str, Any]) -> None:
+        """Create recorded input paths before restoring their leaf values.
+
+        Args:
+            arguments: Normalized forward arguments to update in place.
+
+        Raises:
+            ValueError: A recorded adapter is unavailable for replay.
+        """
+        for locator, name, effect in self.structure_effects:
+            value = locator.get_value(arguments)
+            adapter = Locator.get_input_adapter(value)
+            if adapter is None or adapter.name != name or adapter.replay is None:
+                raise ValueError(f"Register input adapter {name!r} to restore structure at {locator}.")
+            adapter.replay(value, effect)
 
 
 @dataclass(frozen=True)
@@ -311,6 +331,7 @@ class ForwardEffectsCapture:
     """
 
     _before: dict[Locator, _InputLeafSnapshot]
+    _structures: tuple[tuple[Locator, Any, InputAdapter, StructureData], ...] = ()
 
     @classmethod
     def before_call(
@@ -334,10 +355,18 @@ class ForwardEffectsCapture:
         Returns:
             Pre-call evidence to compare against the live arguments after forward.
         """
-        return cls({
-            locator: _snapshot_leaf(locator, value, snapshot_arguments)
-            for locator, value in Locator.find_leaves(arguments, include_mutation_fields=True)
-        })
+        structures = {
+            id(value): (locator, value, adapter, adapter.snapshot(value))
+            for locator, value, adapter in Locator.find_input_adapters(arguments)
+            if adapter.snapshot is not None
+        }
+        return cls(
+            {
+                locator: _snapshot_leaf(locator, value, snapshot_arguments)
+                for locator, value in Locator.find_leaves(arguments, include_mutation_fields=True)
+            },
+            tuple(structures.values()),
+        )
 
     def after_call(
         self,
@@ -405,7 +434,27 @@ class ForwardEffectsCapture:
             input_mutations=tuple(mutations),
             output_input_aliases=output_input_aliases,
             ignored_input_paths=ignored_input_paths,
+            structure_effects=self._capture_structure_effects(post_call_nodes),
         )
+
+    def _capture_structure_effects(
+        self, post_call_nodes: dict[Locator, Any]
+    ) -> tuple[tuple[Locator, str, StructureData], ...]:
+        """Capture replay data for adapted inputs that kept their identity.
+
+        Args:
+            post_call_nodes: Input objects indexed by path after forward.
+
+        Returns:
+            Recorded structure changes in input traversal order.
+        """
+        effects = []
+        for locator, value, adapter, snapshot in self._structures:
+            if post_call_nodes.get(locator) is value and adapter.effect is not None:
+                effect = adapter.effect(value, snapshot)
+                if effect is not None:
+                    effects.append((locator, adapter.name, effect))
+        return tuple(effects)
 
 
 def _find_output_input_aliases(arguments: dict[str, Any], output: Any) -> tuple[OutputInputAlias, ...]:
