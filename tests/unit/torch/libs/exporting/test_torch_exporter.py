@@ -173,8 +173,8 @@ def test_export_supports_nested_dynamic_inputs(use_dynamic):
 
 
 @pytest.mark.skipif(
-    tuple(int(component) for component in torch.__version__.split(".")[:2]) < (2, 10),
-    reason="Requires PyTorch 2.10 or newer; PyTorch 2.9 generates invalid export guards referencing 'L'",
+    tuple(int(component) for component in torch.__version__.split(".")[:2]) < (2, 9),
+    reason="Requires PyTorch 2.9 or newer",
 )
 def test_export_supports_different_batch_axis_multipliers():
     model = BatchMultiplierModel().eval()
