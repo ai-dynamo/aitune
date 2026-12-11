@@ -25,8 +25,9 @@ MixedPrecision = Literal["fp16", "bf16"]
 
 def autocast_uses_calibration_data() -> bool:
     """Return whether the installed ModelOpt passes calibration data to ONNX autocast."""
-    # Should be fixed in ModelOpt 0.43.0 or later (https://github.com/NVIDIA/Model-Optimizer/pull/815)
-    return Version(modelopt.__version__) > Version("0.42.0")
+    # ModelOpt 0.42.0 accepts calibration data for inputs with unknown dimensions
+    # (https://github.com/NVIDIA/Model-Optimizer/pull/859).
+    return Version(modelopt.__version__) >= Version("0.42.0")
 
 
 def _validate_autocast_precision(precision: str) -> None:

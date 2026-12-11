@@ -469,8 +469,8 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             raise e
 
     def _warn_single_sample_calibration(self, samples: SampleStore) -> None:
-        # No calibration (no quantization config, rtn_dq), or the user limited calibration to 1 sample.
-        if not self.calibrates() or global_config.max_num_calibration_samples <= 1:
+        # No calibration: no quantization config, or rtn_dq.
+        if not self.calibrates():
             return
 
         # No calibration set: the strategy came only to Module.tune(), or JIT tuning.
@@ -481,11 +481,11 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                     "quantization scales may not fit other inputs. Pass the strategy to `ait.Module` or `ait.wrap` "
                     "before recording, or raise `max_num_samples_stored`."
                 )
-        # A calibration set was recorded, but the graph was called only once.
+        # A calibration set holds 1 sample: the graph was called once, or the limit was 1 when recording started.
         elif len(samples.calibration) == 1:
             logger.warning(
-                "Calibrating on 1 recorded call, so the static quantization scales may not fit other inputs. "
-                "Tune on more inputs."
+                "Calibrating on 1 sample, so the static quantization scales may not fit other inputs. "
+                "Tune on more inputs or raise `max_num_calibration_samples`."
             )
 
     def _build_modelopt_onnx(

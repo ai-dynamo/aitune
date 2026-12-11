@@ -1726,7 +1726,8 @@ FALLBACK_MESSAGE = (
     "`max_num_samples_stored`."
 )
 ONE_CALL_MESSAGE = (
-    "Calibrating on 1 recorded call, so the static quantization scales may not fit other inputs. Tune on more inputs."
+    "Calibrating on 1 sample, so the static quantization scales may not fit other inputs. "
+    "Tune on more inputs or raise `max_num_calibration_samples`."
 )
 
 
@@ -1818,7 +1819,7 @@ def test_build_uses_calibration_store_for_quantization_and_warmup_for_profiles(
             [2],
             [2],
             1,
-            None,
+            ONE_CALL_MESSAGE,
             id="one-global-calibration-sample",
         ),
         pytest.param(
