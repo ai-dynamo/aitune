@@ -120,8 +120,8 @@ class LatencyBudgetStrategy(ProfilingTuneStrategy):
     def _speedup(self, result: BackendProfilingResult, baseline_result: BackendProfilingResult) -> float:
         return result.metric / baseline_result.metric
 
-    def _get_profiling_config(self, batching: bool, max_batch_size: int) -> ProfilingConfig:
-        profiling_config = super()._get_profiling_config(batching, max_batch_size)
+    def _get_profiling_config(self, batching: bool, min_batch_size: int, max_batch_size: int) -> ProfilingConfig:
+        profiling_config = super()._get_profiling_config(batching, min_batch_size, max_batch_size)
         return replace(
             profiling_config,
             profiling_stop_strategy=_LatencyBudgetProfilingStopStrategy(

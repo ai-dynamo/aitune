@@ -7,27 +7,50 @@ title: "Changelog"
 
 ## 0.8.0 (unreleased)
 
-- fix: use aggregate shape-boundary throughput consistently for backend selection, reports, and eager speedup, matching minimum-latency tuning
-- fix: release replicated Diffusers context-parallel weights before loading a compiled AOT artifact while preserving application-owned distributed placement
-- feat: export nested Python inputs and structured outputs through a shared flat tensor interface for Torch Export and ONNX
-- feat: restore recorded input mutations and output-to-input object identity across TorchInductor AOT, Torch-TensorRT AOT, ONNX Runtime, and TensorRT execution, including checkpoint save/load
-- feat: restore Transformers 4.x and 5.x `StaticCache` tensors and initialization metadata across compiled calls and checkpoint save/load
-- feat: support Transformers `EncoderDecoderCache` containing static self-attention and cross-attention caches, restoring per-layer `is_updated` flags and distinguishing cross-attention initialization from reuse during strict graph matching; dynamic caches remain unsupported
-- feat: record a model's call tree with `ait.inspect(..., call_tree=True)`: module `forward` calls and model-defined methods, keyed by their chain of callers, with call counts, times, tensor bytes in and out (`bytes_in`, `bytes_out`) and the code that moves modules with `.to()`, exported as a JSON-serializable dict with `CallTree.to_dict()`
-- feat: keep weights that code outside a tuned module still uses on the device when tuning offloads the module, for modules wrapped from `ait.inspect(..., call_tree=True)`; `aitune.torch.call_tree.shared_weights_of(call_tree, module)` lists them with each read, device lookup or move, and the kept set persists across `ait.save`/`ait.load`
-- fix: export tensor-parallel modules for AOT backends, which Torch Export rejected with a `DTensorSpec` error
-- fix: reuse Voxtral Realtime decode graphs across `generate()` calls by tracking the tensors in the convolution padding cache
-- fix: support Torch-TensorRT 2.15, whose `CompilationSettings` rejects `enabled_precisions` and `use_explicit_typing`; remove both settings from the Torch-TensorRT backend configs
-- fix: preserve tensor batches returned by custom data collators as one positional input during tuning
-- fix: `inspect(..., call_tree=True)` on a wrapped or tuned model records the wrapped module's `forward` instead of the wrapper's internal methods
-- fix: `wrap` names each wrapped module by its object path (`blocks.0.attn` instead of `attn`), so modules with the same short name no longer share a registry entry and a cache directory, where only one of them was tuned; the name matches the module's call-tree nodes, and nested wrapped modules rebuild their cache once
-- fix: `inspect()` works on models with parts compiled by `torch.compile` or `nn.Module.compile()`; it counts a compiled part as one call and no longer wraps the calls inside it, where Dynamo cannot trace its timing
-- fix: preserve positional and keyword call layout during recording, export, and backend dispatch for decorated modules that enforce keyword arguments
-- fix: preserve module buffers during reference validation of stateful backends and check post-call input state against eager execution
-- fix: copy recorded in-place tensor updates back to direct arguments and tensors nested only in tuples when backend buffer replacement cannot update the caller's state
-- breaking change: `inspect()` no longer counts the modules inside a compiled part; it logs a warning for each compiled part, and running `inspect()` under `torch.compiler.set_stance("force_eager")` counts them
+- feat: restore recorded input mutations and output-to-input object identity across TorchInductor AOT, Torch-TensorRT AOT, ONNX Runtime, and TensorRT, including checkpoint save/load, so compiled modules can update caller-owned caches and state used by later calls
+- feat: support Transformers 4.x and 5.x `StaticCache` tensors and initialization metadata across compiled calls and checkpoint save/load, allowing supported generation workflows to retain cache updates and lazy initialization state
+- feat: support Transformers `EncoderDecoderCache` with static self-attention and cross-attention caches, restoring per-layer `is_updated` flags so later decode calls reuse initialized cross-attention state; dynamic caches remain unsupported
+- feat: record module calls and model-defined methods with `ait.inspect(..., call_tree=True)` to show where work runs in a model or pipeline; the tree includes call counts, timings, tensor bytes in and out, and external module moves, with `CallTree.to_dict()` for JSON export
+- feat: keep shared weights on the device when tuning offloads a module wrapped from call-tree inspection, preventing failures when surrounding code still reads those weights; `shared_weights_of(call_tree, module)` explains which weights must stay, and the kept set survives checkpoint save/load
+- feat: record call signatures, module parameter shapes, and the source of arguments and results in the call tree, helping engineers identify input variation and tensor dependencies when choosing tuning boundaries
+- feat: compare eager and tuned call trees by stable call paths and per-sample timings, exposing gains that vary with input shape; a separate timing pass avoids structure-tracking overhead, while `max_timing_depth` controls replay cost and defaults to timing root calls only
+- feat: export nested Python inputs and structured outputs through a shared flat tensor interface for Torch Export and ONNX, preserving the model's Python call structure around compiled tensor execution
+- feat: register custom ONNX operator translations with `ONNXExportPatch` and `register_onnx_export_patch`, extending TensorRT and ONNX Runtime export without modifying AITune's exporters
+- feat: add the `torch215` installation extra for PyTorch and Torch-TensorRT 2.15 environments, including the versions used by the NVIDIA PyTorch 26.10 container
+- feat: add explicit FP32 and FP16 source variants to the YOLO example, with checkpoint and Triton validation for each, so users can compare supplied exports through the same deployment workflow
+- fix: release replicated Diffusers context-parallel weights before loading a compiled AOT artifact to reduce peak GPU memory use, while preserving application-owned distributed placement
+- fix: export tensor-parallel modules for AOT backends by handling `DTensorSpec` metadata that previously caused Torch Export to reject them
+- fix: keep inferred varying input axes dynamic during AOT export rather than specializing them to a sample shape, so compiled artifacts can accept other supported shapes in the recorded range
+- fix: preserve module buffers during reference validation of stateful backends and check post-call input state against eager execution, preventing validation from changing the reference state or overlooking missing state updates
+- fix: copy recorded in-place tensor updates back to direct arguments and tensors nested only in tuples, so callers observe updates even when replacing a backend buffer cannot change the original input
+- fix: handle TensorRT outputs that alias input buffers and avoid CUDA graph capture for those engines, preventing capture warmup from applying caller-owned state updates more than once
+- fix: preserve positional and keyword call layout during recording, export, and backend dispatch, allowing decorated modules that enforce keyword arguments to run through compiled backends
+- fix: use full object paths such as `blocks.0.attn` when wrapping modules, preventing modules with the same short name from sharing a registry entry or cache directory and leaving some modules untuned; nested wrapped modules rebuild their cache once
+- fix: support Torch-TensorRT 2.15 configuration by removing assumptions about the deleted `enabled_precisions` and `use_explicit_typing` settings, avoiding backend configuration and description failures
+- fix: preserve BF16 ONNX input bindings and output copies on CPU and CUDA, avoiding unsupported NumPy conversions and retaining output dtype
+- fix: preserve BF16 through ONNX convolution and permutation export; ONNX Runtime Dynamo export selects opset 22 for BF16 models unless an opset is explicitly requested
+- fix: export RMSNorm through both legacy and Dynamo ONNX paths while preserving its computation and output dtypes, including legacy exports at opsets 15–17 that previously lacked a translation
+- fix: preserve the application's selected CUDA device in Dynamo inference executor threads, preventing requests from running on a different GPU than the model
+- fix: reuse Voxtral Realtime decode graphs across `generate()` calls by tracking convolution padding-cache tensors instead of treating each cache object as a different input graph
+- fix: honor the inclusive JIT `min_parameters` threshold, allowing modules with exactly the configured parameter count, including parameter-free modules at the default of zero, to be tuned
+- fix: exclude AITune's own wrappers and export adapters from recursive JIT patching, preventing inspection or compilation of user modules from instrumenting AITune internals; source ONNX modules remain inspectable
+- fix: inspect models containing `torch.compile` or `nn.Module.compile()` regions without tracing inspection timers inside compiled code; compiled regions are measured as single calls
+- fix: record the wrapped module's `forward` when inspecting wrapped or tuned models, so eager and tuned call trees can be matched without wrapper-internal methods obscuring the comparison
+- fix: apply the configured relative throughput-gain threshold correctly when detecting saturation, avoiding early termination of batch-size profiling for gains that meet the threshold
+- fix: reduce Python overhead when flattening tensor inputs and restoring supported output containers by reusing prepared access and reconstruction paths; custom objects and input/output aliases retain general restoration
+- fix: preserve tensor batches returned by custom data collators as one positional input, preventing tuning from unpacking a batch into separate model arguments
+- fix: restore logging handlers created during output capture before temporary streams close, preventing later log messages from failing with closed-stream errors
+- fix: retain input and configuration checks when Python runs with `-O` by replacing production assertions with explicit errors
+- fix: constrain Dynamo runtime versions to the supported health-response format and SentencePiece to versions compatible with protobuf 6, avoiding serving setup and example dependency failures
+- fix: keep profiling batches and Torch Export examples within shared logical input bounds, including recorded or explicit minimums and scaled axes; minimum-latency profiling now uses and reports the smallest allowed batch instead of always generating batch 1
+- fix: derive artifact output bounds from the same normalized logical input range, preventing explicit scaled batch axes from multiplying output bounds twice
+- fix: skip maximum-batch discovery candidates below the shared logical input minimum while preserving the configured order and ability to search beyond the observed maximum
+- breaking change: remove `GraphSpec.get_min_batch_size()`, `GraphSpec.get_max_batch_size()`, and the unused `TensorSpec` batch-size getters; use `GraphSpec.batch_size_range()` for logical bounds and `TensorSpec.min_shape` and `max_shape` for physical dimensions
+- breaking change: checkpoints for the updated compiled backends require flat tensor and forward-effects metadata that older checkpoints do not contain; retune and save new checkpoints with 0.8.0 before deploying them with this release
+- breaking change: `inspect()` no longer reports individual modules inside a compiled region in its per-module results; it warns for each compiled region, and `torch.compiler.set_stance("force_eager")` restores inspection of its children
+- breaking change: checkpoint saving no longer writes a separate SHA sums file beside the `.ait` archive; hashes remain inside the checkpoint, and scripts that consume the sidecar must read the archive's checksum manifest instead
 
-## 0.7.0 (unreleased)
+## 0.7.0
 
 - feat: support tuning existing ONNX models with ONNX Runtime and TensorRT
 - feat: expose portable deployment artifacts for ONNX Runtime, TensorRT, and TorchInductor AOT models, including required additional files and representative inputs
@@ -36,14 +59,23 @@ title: "Changelog"
 - feat: resolve default AOT and JIT strategies per module using source format, execution topology, and compilation mode
 - feat: add tuning objectives and composable constraints through `resolve_strategy`, initially supporting maximum latency
 - feat: report the execution device of AOT- and JIT-tuned submodules through Diffusers and Transformers `device` properties
+- feat: extend Python support to 3.13 and 3.14 and add PyTorch 2.13 and 2.14 dependency extras
+- feat: expose ONNX graph metadata during module inspection and add a CUDA 13 ONNX Runtime installation extra
 - fix: reuse an already extracted checkpoint only when its SHA sums match the archive, and redo an interrupted extraction on the next load
 - fix: release original module storage and cached GPU allocations before restoring AOT backends during `aitune.load()`, reducing peak GPU memory usage
 - fix: retain disk-backed warmup samples after deployment for TorchInductor JIT, Torch-TensorRT JIT, and TorchAO so checkpoints saved after deployment can be restored without retaining sample tensors in memory
 - fix: save Torch-TensorRT AOT models whose inputs include non-tensor values
 - fix: `inspect()` accepts `MinMaxRandomDataset`, directly or through `DataLoaderFactory`, and no longer replaces the factory's dataset
 - fix: AOT tuning writes and clears module caches under `config.cache_dir` instead of always using `AITUNE_CACHE_DIR`
+- fix: restore forward pre-hooks and forward hooks when unpatching modules during JIT inspection
+- fix: save and restore tuned modules nested inside pipeline components
+- fix: topologically sort Dynamo-exported ONNX graphs before saving
+- fix: generate integer and boolean random inputs, collate every mixed-call sample, and honor a zero batch limit
+- fix: move Torch eager modules back to their execution device when activating the backend
 - breaking change: concrete strategy constructors now require explicit backend candidates; use `resolve_strategy` for dynamic defaults
 - breaking change: TorchInductor JIT, Torch-TensorRT JIT, and TorchAO checkpoints now require disk-backed warmup samples; legacy checkpoints with inline sample data are no longer supported
+- breaking change: `InputConfig` requires an explicit `max_value` for integer and boolean random inputs; use `max_value=2` to sample both boolean values
+- breaking change: Python 3.10 is no longer supported; the supported range is Python 3.11 through 3.14
 
 ## 0.6.0
 
