@@ -265,15 +265,21 @@ config = TensorRTBackendConfig(
 
 For current ModelOpt preset names and version-specific support, use the Model Optimizer [documentation](https://github.com/NVIDIA/Model-Optimizer) for the installed version instead of copying preset lists into AITune docs.
 
-ModelOpt calibrates the static quantization scales on the samples AITune stores for each graph. AITune stores 1 sample per graph by default, so set `max_num_samples_stored` higher to calibrate on more inputs:
+ModelOpt calibrates the static quantization scales on a separate set of calibration samples. AITune records up to `max_num_calibration_samples` of them for each graph (64 by default), chosen at random, with a fixed seed, from all recorded calls, so they cover the whole tuning dataset rather than only its first inputs. Only calibration reads them. Correctness checks and warmups keep using the stored samples (`max_num_samples_stored`), so they don't take longer.
 
 ```python
 import aitune.torch as ait
 
-ait.config.max_num_samples_stored = 100
+ait.config.max_num_calibration_samples = 128
 ```
 
-This applies to `TorchQuantizationConfig` and `ONNXQuantizationConfig`.
+Calibration samples stay in the AITune cache directory (`AITUNE_CACHE_DIR`) until you clear it, for example with `ait.tune(..., clear_cache=True)`. `ait.save` doesn't include them: checkpoints keep only the stored samples.
+
+AITune decides whether to record calibration samples when recording starts, from the strategy given to `ait.Module` or `ait.wrap`, and records them only if a backend in that strategy calibrates. A strategy passed only to `Module.tune(strategy=...)` arrives after recording, so its backends calibrate on the stored samples (1 by default) and AITune logs a warning. Give the quantizing strategy to `ait.Module` or `ait.wrap` instead.
+
+To recalibrate a tuned module, for example on new data, call `module.enable_recording(force=True)` and run `ait.tune` again with the calibration data. This discards the previous recording, including its calibration samples. The module keeps the strategy it was created with, so to calibrate with a different quantization config, wrap the model again with the new strategy.
+
+In JIT tuning mode, AITune doesn't record calibration samples yet, so a quantizing TensorRT backend calibrates on the stored samples.
 
 ### enable_tf32
 

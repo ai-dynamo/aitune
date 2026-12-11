@@ -17,6 +17,7 @@ from aitune.utils.env_vars import (
 
 DEFAULT_MIN_NUM_SAMPLES = 100
 DEFAULT_MAX_NUM_SAMPLES_STORED = 1  # you can set infinity if you want to store/use all samples
+DEFAULT_MAX_NUM_CALIBRATION_SAMPLES = 64
 
 DEFAULT_DEVICE_AFTER_TUNING = "meta"
 DEFAULT_TUNING_DATA_OUTPUT_PATH = _AITUNE_CACHE_DIR / "tuning_data" / "report.json"
@@ -53,6 +54,8 @@ class AITuneConfig:
         self._cache_dir: Path | None = None
         self._min_num_samples: int = DEFAULT_MIN_NUM_SAMPLES
         self.max_num_samples_stored: int | float = DEFAULT_MAX_NUM_SAMPLES_STORED
+        # Calibration samples per graph for calibrating backends; 0 disables them, float("inf") keeps every call.
+        self.max_num_calibration_samples: int | float = DEFAULT_MAX_NUM_CALIBRATION_SAMPLES
         self.device_after_tuning: str = DEFAULT_DEVICE_AFTER_TUNING
         # ``None`` preserves whether AITune selected the path. Explicit paths, including
         # AITUNE_TUNING_DATA_PATH, must be used verbatim in distributed runs.

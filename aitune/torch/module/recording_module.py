@@ -4,6 +4,7 @@
 
 import itertools
 import logging
+import random
 from collections import OrderedDict
 from collections.abc import Callable
 from copy import deepcopy
@@ -40,6 +41,7 @@ class RecordingModule:
         dynamic_shapes: DynamicShapes | None = None,
         *,
         cache_dir_resolver: Callable[[], Path],
+        record_calibration_samples: bool = False,
     ) -> None:
         """Initialize BaseModule.
 
@@ -49,6 +51,7 @@ class RecordingModule:
             config: Configuration for the module, if not provided, global config is used.
             dynamic_shapes: Explicit input shape definitions.
             cache_dir_resolver: Callable that resolves the cache directory for this module.
+            record_calibration_samples: Whether to record samples for backends that calibrate.
         """
         super().__init__()
         if not isinstance(module, torch.nn.Module):
@@ -61,8 +64,11 @@ class RecordingModule:
         self._forward_signature = ForwardSignature.from_callable(module.forward)
         self._dynamic_shapes = dynamic_shapes or {}
         self._cache_dir_resolver = cache_dir_resolver
+        self._record_calibration_samples = record_calibration_samples
 
         self._samples: dict[SampleMetadata, SampleStore] = {}
+        self._calibration_calls_seen: dict[SampleMetadata, int] = {}
+        self._calibration_random: dict[SampleMetadata, random.Random] = {}
         self._graph_specs: OrderedDict[SampleMetadata, GraphSpec] = OrderedDict()
         self._graphs_counter = itertools.count()
 
@@ -120,6 +126,19 @@ class RecordingModule:
         samples = self._samples[inputs_metadata]
         if len(samples) < self._config.max_num_samples_stored:
             samples.append((sample_args, sample_kwargs))
+
+        calibration_samples = samples.calibration
+        if calibration_samples is not None:
+            capacity = self._config.max_num_calibration_samples
+            calls_seen = self._calibration_calls_seen[inputs_metadata]
+            sample = (sample_args, sample_kwargs)
+            if calls_seen < capacity:
+                calibration_samples.append(sample)
+            else:
+                index = self._calibration_random[inputs_metadata].randrange(calls_seen + 1)
+                if index < capacity:
+                    calibration_samples.replace(index, sample)
+            self._calibration_calls_seen[inputs_metadata] = calls_seen + 1
 
         return outputs
 
@@ -187,7 +206,12 @@ class RecordingModule:
         graph_cache_dir = self._cache_dir_resolver() / graph_name
         # Samples must remain isolated because tuning writes backend artifacts
         # alongside the samples directory in the graph cache directory.
-        self._samples[inputs_metadata] = SampleStore.create(graph_cache_dir, "samples")
+        samples = SampleStore.create(graph_cache_dir, "samples")
+        if self._record_calibration_samples and self._config.max_num_calibration_samples > 0:
+            samples.calibration = SampleStore.create(graph_cache_dir, "calibration_samples")
+            self._calibration_calls_seen[inputs_metadata] = 0
+            self._calibration_random[inputs_metadata] = random.Random(0)
+        self._samples[inputs_metadata] = samples
 
     def _resolve_and_validate_dynamic_shapes(self, inputs_metadata: SampleMetadata) -> DynamicShapes:
         """Match explicit shape definitions to tensors in a recorded sample.
