@@ -215,6 +215,12 @@ selection decision. `DIAGNOSTIC` records the eager comparison but selects the be
 In `DIAGNOSTIC` mode, profiling strategies can still use eager as a fallback when no user backend succeeds. The mode
 prevents performance comparison from affecting selection; it does not remove the available fallback.
 
+`MinLatencyStrategy` uses one aggregate latency for selection, reports, and speedup. For a single input shape, this
+is the measured latency; for minimum and maximum shapes, it is their geometric mean. Speedup is the eager aggregate
+latency divided by the backend aggregate latency. For example, boundary speedups of `2x` and `0.5x` produce a speedup
+of `1.00x`. Performance validation checks each boundary independently, so the geometric mean cannot hide a boundary
+regression.
+
 `ENABLED` and `DIAGNOSTIC` add the cost of building and profiling the eager baseline. Tuning telemetry records the
 baseline and backend performance metrics, from which speedup can be derived; AITune also writes the calculated speedup
 to its logs. `DISABLED` avoids that additional baseline work. See [Observability](../../learn/observability.md) for
