@@ -44,18 +44,30 @@ class TensorSpec:
             setattr(self, name, value)
 
     @staticmethod
-    def from_tensor(tensor: torch.Tensor, batch_size: int | float):
-        """Create TensorSpec from tensor.
+    def from_tensor(tensor: torch.Tensor, batch_size: int | float, *, non_batch_axis: int | None = None):
+        """Record tensor shape and dtype, with candidate batch-axis multipliers.
+
+        Initialize minimum and maximum shapes from this tensor. For a known batch size, record each
+        axis size divided by the batch size; later observations determine which axes track it.
+        Keep an adapter-declared non-batch axis excluded even if its size happens to scale with batch.
 
         Args:
-            tensor: Tensor to create TensorSpec from
-            batch_size: Batch size, float("nan") if batch size is unknown
+            tensor: Tensor whose shape and dtype are recorded; no tensor contents are copied.
+            batch_size: Application batch size, or float("nan") when unknown.
+            non_batch_axis: Axis excluded from batch inference, or None. Negative indices count
+                from the end of the tensor shape.
+
+        Returns:
+            A tensor specification with the observed shape as its initial minimum and maximum, its dtype, and
+            candidate batch-axis multipliers.
         """
         shape = list(tensor.shape)
         if math.isnan(batch_size):
             _bs_multipliers = [float("nan")] * len(shape)
         else:
             _bs_multipliers = [size / batch_size for size in shape]
+        if non_batch_axis is not None:
+            _bs_multipliers[non_batch_axis] = float("nan")
 
         return TensorSpec(
             shape=shape,

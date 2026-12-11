@@ -244,7 +244,7 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
             # Internal lifecycle invariant: activation loads the runner before inference.
             assert self._runner is not None, "Active AOT Inductor backend must have a loaded runner."  # noqa: S101
             forward_inputs = graph_spec.forward_signature.normalize(args, kwargs)
-            flat_inputs = graph_spec.input_spec.flatten_tensors(forward_inputs.arguments)
+            flat_inputs = graph_spec.prepare_inputs(forward_inputs.arguments)
             flat_outputs = self._runner(*flat_inputs)
             return graph_spec.restore_outputs(flat_outputs, forward_inputs.arguments)
 

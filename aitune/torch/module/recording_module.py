@@ -8,17 +8,18 @@ from collections import OrderedDict
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import torch
 
 from aitune.exceptions import AITuneUserInputError
 from aitune.torch.config import AITuneConfig
 from aitune.torch.config import config as global_config
-from aitune.torch.dynamic_shapes import DynamicShapes
+from aitune.torch.dynamic_shapes import BatchDim, DynamicDim, DynamicShapes, ShapeDefinition
 from aitune.torch.module.forward_effects_spec import ForwardEffectsCapture, ForwardEffectsSpec
 from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
+from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import SampleStore
@@ -190,17 +191,32 @@ class RecordingModule:
         self._samples[inputs_metadata] = SampleStore.create(graph_cache_dir, "samples")
 
     def _resolve_and_validate_dynamic_shapes(self, inputs_metadata: SampleMetadata) -> DynamicShapes:
-        """Match explicit shape definitions to tensors in a recorded sample.
+        """Resolve explicit and adapter-shared shapes, then validate them against this sample.
 
-        The returned mapping is a validated, graph-specific subset of ``self._dynamic_shapes`` containing only
-        definitions whose paths resolve to tensor inputs in ``inputs_metadata``. Unconfigured tensor inputs remain
-        represented by their ``TensorSpec`` and continue using shapes inferred from recorded samples.
+        Apply user definitions at recorded tensor paths. If one tensor has an explicit DynamicDim
+        on an adapter-declared shared axis, apply it to other tensors in that group that lack a
+        definition, keeping their other dimensions fixed at the sample sizes. Require definitions
+        within a group to agree. Check ranks, fixed sizes, bounds, and sizes of equally named dimensions.
+
+        Omit definitions for tensors marked infer_shape_only by their adapter. Other inputs without
+        resolved definitions retain shape inference from recorded samples. The result belongs to this
+        graph and can include definitions propagated from another tensor, not just user-specified paths.
+
+        Args:
+            inputs_metadata: Recorded tensor paths, sample shapes, and adapter rules for this call.
+
+        Returns:
+            Validated shape definitions keyed by forward input path, including propagated shared dimensions and
+            excluding inputs that use inferred shapes.
         """
         resolved: DynamicShapes = {}
         dimension_sizes_by_name: dict[str, int] = {}
+        shared_dimensions = self._resolve_shared_dimensions(inputs_metadata)
         for locator, tensor_spec in inputs_metadata.tensor_data:
-            path = cast(ForwardInputPath, locator.path)
-            shape_definition = self._dynamic_shapes.get(path)
+            path = _get_forward_input_path(locator)
+            shape_definition = self._get_shape_definition(
+                locator, tensor_spec.min_shape, inputs_metadata, shared_dimensions
+            )
             # Inputs without an explicit definition keep their inferred shapes.
             if shape_definition is None:
                 continue
@@ -247,6 +263,83 @@ class RecordingModule:
 
         return resolved
 
+    def _get_shape_definition(
+        self,
+        locator: Locator,
+        shape: list[int],
+        metadata: SampleMetadata,
+        shared_dimensions: dict[int, DynamicDim],
+    ) -> ShapeDefinition | None:
+        """Resolve one tensor's shape definition using the graph's recorded adapter rule.
+
+        Keep the user definition unless the rule requests inferred shapes only. For a shared axis,
+        inherit the group's explicit DynamicDim when this tensor has no definition; use sample sizes
+        for the other axes. Reject an existing definition that disagrees with that shared dimension.
+        Return None when no explicit or inherited definition applies.
+
+        Args:
+            locator: Absolute recorded input path for this tensor.
+            shape: Tensor shape in the current sample.
+            metadata: Input metadata containing this tensor's adapter rule.
+            shared_dimensions: Explicit DynamicDim definitions indexed by the metadata's shared group identifiers.
+
+        Returns:
+            The user or inherited shape definition, or None when the tensor should use inferred shapes.
+        """
+        path = _get_forward_input_path(locator)
+        definition = self._dynamic_shapes.get(path)
+        entry = metadata.input_tensor_rules.get(locator)
+        if entry is None:
+            return definition
+        rule, group = entry
+        if rule.infer_shape_only:
+            return None
+        dimension = shared_dimensions.get(group)
+        if rule.axis is None or dimension is None:
+            return definition
+        if definition is None:
+            axis = rule.axis % len(shape)
+            return (*shape[:axis], dimension, *shape[axis + 1 :])
+        if len(definition) == len(shape) and definition[rule.axis] != dimension:
+            raise AITuneUserInputError(
+                f"Use the same DynamicDim for inputs in the shared dimension group: {path!r}, axis {rule.axis}."
+            )
+        return definition
+
+    def _resolve_shared_dimensions(self, metadata: SampleMetadata) -> dict[int, DynamicDim]:
+        """Collect explicit DynamicDim definitions for adapter-declared shared-axis groups.
+
+        Inspect user definitions at the tensors' recorded paths. Skip absent definitions, fixed
+        dimensions, and tensors marked infer_shape_only. Reject BatchDim on a declared non-batch
+        axis or different DynamicDim definitions within one group. Group identifiers come from
+        metadata and keep separate input objects independent.
+
+        Args:
+            metadata: Recorded input paths and adapter rules used to group shared non-batch axes.
+
+        Returns:
+            Explicit DynamicDim definitions keyed by shared group identifier. Groups without an explicit dynamic
+            definition are omitted.
+        """
+        dimensions: dict[int, DynamicDim] = {}
+        for locator, (rule, group) in metadata.input_tensor_rules.items():
+            if rule.axis is None or rule.infer_shape_only:
+                continue
+            path = _get_forward_input_path(locator)
+            definition = self._dynamic_shapes.get(path)
+            if definition is None or not -len(definition) <= rule.axis < len(definition):
+                continue
+            dimension = definition[rule.axis]
+            if isinstance(dimension, BatchDim):
+                raise AITuneUserInputError(f"Shared non-batch axis {rule.axis} for {path!r} cannot be a BatchDim.")
+            if not isinstance(dimension, DynamicDim):
+                continue
+            if dimensions.setdefault(group, dimension) != dimension:
+                raise AITuneUserInputError(
+                    f"Use the same DynamicDim for inputs in the shared dimension group: {path!r}, axis {rule.axis}."
+                )
+        return dimensions
+
     @staticmethod
     def _copy_inputs(args: tuple, kwargs: dict) -> tuple[tuple, dict]:
         """Create deep copies of args and kwargs.
@@ -269,3 +362,21 @@ class RecordingModule:
                 "Cannot copy model inputs. Model is not in no_grad mode. "
                 "Tip: you can use \n---\nwith torch.no_grad():\n    model()\n---\ncontext manager to fix this."
             ) from e
+
+
+def _get_forward_input_path(locator: Locator) -> ForwardInputPath:
+    """Return the input path after rejecting an invalid integer root.
+
+    Recorded forward inputs are keyed by parameter name, so a top-level integer path indicates
+    incorrect internal metadata rather than a user shape definition.
+
+    Args:
+        locator: Recorded input locator whose root must identify a forward parameter.
+
+    Returns:
+        A parameter name or tuple of parameter name and nested accessors suitable for shape-definition lookup.
+    """
+    path = locator.path
+    if isinstance(path, int):
+        raise ValueError(f"Recorded input path {path!r} must begin with a forward parameter name.")
+    return path

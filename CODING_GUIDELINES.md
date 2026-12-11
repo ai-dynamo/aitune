@@ -467,17 +467,25 @@ The functional workflows validate the examples.
 
 ## Comments and docstrings
 
-- Write Google-style docstrings for public modules, classes, and functions.
-- Keep docstrings and comments concise. Say each thing once. A simple function needs only a
-  one-line docstring. If you add an `Args:` section, ruff (`D417`) requires an entry for every
-  parameter.
+- Write Google-style docstrings for modules, classes, and functions.
+- Every function and method must include `Args:` and `Returns:` sections, including private helpers,
+  constructors, special methods, property getters, and test functions. Document each explicit parameter,
+  including `*args` and `**kwargs`; omit implicit `self` and classmethod `cls`. Use `Args: None.` when
+  there are no explicit parameters. A staticmethod parameter named `cls` is explicit and must be documented.
+- Describe the meaning of the return value, including when it can be `None`. For functions that only
+  change state, including constructors, use `Returns: None.` and explain the state change in the summary
+  or body. For generators and yielding fixtures, use `Yields:` instead of `Returns:` to describe each
+  yielded value and any relevant setup or cleanup.
+- Keep docstrings and comments concise. Say each thing once. Ruff (`D417`) checks that `Args:` covers
+  every parameter, but reviewers must also check private methods and the meaning of return values.
 - Add an `Examples:` section to the docstring of each name in `aitune.torch.__all__`. For other
   public functions, add an example when the usage is not obvious from the signature.
 - Make examples runnable doctests (`>>>`). Pytest runs them on CPU in CI. If a statement needs a GPU
   or an optional backend, mark it with `# doctest: +SKIP`. Also mark every later statement that uses
   its result, because `+SKIP` skips only the statement it is on.
 - Keep examples short: show the common call and its result, not every option.
-- Code in `tests/`, `docs/`, `tools/`, and `examples/` does not need docstrings and can use `print`.
+- Code in `tests/`, `docs/`, `tools/`, and `examples/` can use `print`. Their functions and methods
+  follow the same docstring requirements; their modules and classes may omit docstrings.
 - Write a comment only to explain why the code does something. Do not describe what the code does.
 - Explain each workaround or special-case fix in a comment. Say which problem it avoids, link the
   issue, bug, or upstream pull request if one exists, and say when the code can be removed.

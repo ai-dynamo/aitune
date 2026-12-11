@@ -15,9 +15,11 @@ from tabulate import tabulate
 
 from aitune.global_context import BATCH_SIZE_KEY, global_context
 from aitune.torch.config import config
-from aitune.torch.module.locator import Locator, ObjectType
+from aitune.torch.module.locator import Locator, ObjectType, StructureData, TensorInputRule
 from aitune.torch.module.tensor_spec import InfoLevel, TensorSpec
 from aitune.utils.serialization import json_serialize
+
+InputStructures = tuple[tuple[Locator, str, StructureData, tuple[TensorInputRule, ...]], ...]
 
 
 def _hash_value(value: Any) -> int:
@@ -146,6 +148,7 @@ class SampleMetadata:
         calls i.e. it can always have tensors irrespective of the phase.
         - strict mode still distinguishes values such as encoder-decoder cache readiness flags, which select
         different Python branches within a phase. Non-strict mode continues to match only the phase.
+        - Inputs with an adapter also match its structure and tensor layout.
 
 
     See Also:
@@ -161,6 +164,7 @@ class SampleMetadata:
         strict: bool = False,
         llm_phase: Literal["prefill", "decode"] | None = None,
         ordered_mapping_keys: tuple[tuple[Locator, tuple[Any, ...]], ...] = (),
+        input_structures: InputStructures = (),
     ) -> None:
         """Create SampleMetadata from provided tensor data and other data.
 
@@ -173,12 +177,17 @@ class SampleMetadata:
             llm_phase: Optional prefill or decode identity for Transformers cache matching.
             ordered_mapping_keys: Ordered-container paths and key sequences from the original sample.
                 Used for reconstruction without changing existing graph equality or hashing rules.
+            input_structures: Structure keys and tensor rules supplied by registered adapters.
+
+        Returns:
+            None.
         """
         self._tensor_data = tensor_data
         self._other_data = other_data
         self._strict = strict
         self._llm_phase = llm_phase
         self._ordered_mapping_keys = ordered_mapping_keys
+        self._input_structures = input_structures
 
     def __str__(self) -> str:
         """Convert sample metadata to string."""
@@ -189,16 +198,24 @@ class SampleMetadata:
         return self.describe(InfoLevel.FULL)
 
     def __eq__(self, __value: object) -> bool:
-        """Equality operator."""
+        """Equality operator.
+
+        Args:
+            __value: Object to compare with this metadata.
+
+        Returns:
+            True when the other object is SampleMetadata with matching graph identity, including adapter structure
+            and applicable tensor and non-tensor metadata; otherwise False.
+        """
         if not isinstance(__value, type(self)):
             return False
 
         # Prefill, decode, and ordinary metadata (None) use distinct graph identities.
         # Check both phases before choosing a comparison mode so equality is symmetric.
-        if self._llm_phase != __value._llm_phase:
+        if self._llm_phase != __value._llm_phase or self.input_structures != __value.input_structures:
             return False
 
-        if self._llm_phase is None:
+        if self._llm_phase is None or self.input_structures:
             return dict(self._tensor_data) == dict(__value._tensor_data) and dict(self._other_data) == dict(
                 __value._other_data
             )
@@ -206,7 +223,19 @@ class SampleMetadata:
         return dict(self._other_data) == dict(__value._other_data)
 
     def __hash__(self) -> int:
-        """Compute hash of sample metadata."""
+        """Compute hash of sample metadata.
+
+        Args:
+            None.
+
+        Returns:
+            Hash derived from the graph identity fields used by equality, including recorded adapter metadata when
+            present.
+        """
+        if self.input_structures:
+            return (
+                hash((frozenset(self._tensor_data), self._llm_phase, self.input_structures)) ^ self._hash_other_data()
+            )
         if self._llm_phase is None:
             return hash(frozenset(self._tensor_data)) ^ self._hash_other_data()
         return hash(self._llm_phase) ^ self._hash_other_data()
@@ -235,6 +264,49 @@ class SampleMetadata:
     def ordered_mapping_keys(self) -> tuple[tuple[Locator, tuple[Any, ...]], ...]:
         """Return the original key order for each recorded ordered mapping."""
         return getattr(self, "_ordered_mapping_keys", ())  # Older pickled samples lack this field.
+
+    @property
+    def input_structures(self) -> InputStructures:
+        """Return recorded object paths, adapter names, structure keys, and tensor rules.
+
+        Structure keys and tensor rules participate in graph matching. Return an empty tuple for
+        older checkpoints that contain no adapter metadata.
+
+        Args:
+            None.
+
+        Returns:
+            Tuples of input-object locator, adapter name, structure key, and tensor rules. Older checkpoints return
+            an empty tuple.
+        """
+        return getattr(self, "_input_structures", ())
+
+    @cached_property
+    def input_tensor_rules(self) -> dict[Locator, tuple[TensorInputRule, int]]:
+        """Map tensor locators to their adapter rule and a shared-dimension group identifier.
+
+        An adapter's group numbers are local to one input object. Assign distinct identifiers across
+        objects so, for example, two caches using group=0 can have independent sequence lengths.
+        GraphSpec.input_spec exposes this index to shape validation, input preparation, and export.
+        Export translates the identifiers into names for dimensions that must have equal sizes;
+        validation uses them to propagate matching explicit shape definitions within a group.
+
+        Args:
+            None.
+
+        Returns:
+            Mapping from each recorded tensor locator to its adapter rule and a group identifier scoped to the
+            recorded input metadata.
+        """
+        groups: dict[tuple[int, int], int] = {}
+        tensor_rules: dict[Locator, tuple[TensorInputRule, int]] = {}
+        for index, (_, _, _, rules) in enumerate(self.input_structures):
+            for rule in rules:
+                group_key = (index, rule.group)
+                if group_key not in groups:
+                    groups[group_key] = len(groups)
+                tensor_rules[rule.locator] = (rule, groups[group_key])
+        return tensor_rules
 
     @property
     def strict(self) -> bool:
@@ -341,15 +413,39 @@ class SampleMetadata:
 
     @staticmethod
     def from_inputs(inputs: dict[str, Any], strict: bool = False, batch_size: int | None = None) -> "SampleMetadata":
-        """Create SampleMetadata from inputs keyed by forward parameter name.
+        """Record tensor metadata, adapter rules, and optional non-tensor values for a module call.
 
-        If strict is True, then other data is also included.
+        Read inputs keyed by forward parameter name using Locator traversal. Store adapter structure
+        keys and tensor rules for graph matching and later input preparation. Adapter-declared
+        non-batch axes are excluded from batch-axis inference. Preserve ordered mapping keys for
+        reconstruction and detect the Transformers prefill/decode phase when cache_position is present.
+
+        Include non-tensor leaves when strict is True, subject to each registered type's traversal
+        rules. Use the supplied batch_size or the active batch-size context to identify batch axes;
+        without either, their relationship to the application batch remains unknown.
+
+        Args:
+            inputs: Live forward arguments keyed by parameter name.
+            strict: Include non-tensor leaves according to each registered type's traversal rules.
+            batch_size: Application batch size for this call, or None to use the active context when available.
+
+        Returns:
+            Metadata containing tensor specifications, selected non-tensor leaves, ordered mapping keys, phase
+            information, and registered adapter descriptions.
         """
         effective_batch_size = cast(int | float, batch_size or global_context.get(BATCH_SIZE_KEY, float("nan")))
+        structures = tuple(
+            (locator, adapter.name, *adapter.describe(locator, value))
+            for locator, value, adapter in Locator.find_input_adapters(inputs)
+        )
+        axes: dict[Locator, int | None] = {}
+        for _, _, _, rules in structures:
+            axes.update((rule.locator, rule.axis) for rule in rules)
         tensor_data, other_data, cache_position = [], [], None
         for locator, value in Locator.find_leaves(inputs):
             if torch.is_tensor(value):
-                tensor_data.append((locator, TensorSpec.from_tensor(value, effective_batch_size)))
+                spec = TensorSpec.from_tensor(value, effective_batch_size, non_batch_axis=axes.get(locator))
+                tensor_data.append((locator, spec))
             elif strict:
                 other_data.append((locator, value))
             if config.enable_transformers_integration and locator.root_name == "cache_position":
@@ -366,6 +462,7 @@ class SampleMetadata:
             strict,
             llm_phase,
             ordered_mapping_keys=_capture_ordered_mapping_keys(inputs, is_output=False),
+            input_structures=structures,
         )
 
     @staticmethod
@@ -405,10 +502,14 @@ class SampleMetadata:
             data["strict"],
             data["llm_phase"],
             ordered_mapping_keys=pickle.loads(data["ordered_mapping_keys"]) if "ordered_mapping_keys" in data else (),
+            input_structures=pickle.loads(data["input_structures"]) if "input_structures" in data else (),
         )
 
     def to_dict(self) -> dict:
         """Convert sample metadata to a serializable dictionary.
+
+        Args:
+            None.
 
         Returns:
             A dictionary representation of the metadata that can be serialized.
@@ -419,6 +520,7 @@ class SampleMetadata:
             "strict": self._strict,
             "llm_phase": self._llm_phase,
             "ordered_mapping_keys": pickle.dumps(self.ordered_mapping_keys),
+            "input_structures": pickle.dumps(self.input_structures),
         }
 
     def to_json_dict(self) -> dict:

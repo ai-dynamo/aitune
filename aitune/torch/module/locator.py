@@ -5,12 +5,92 @@
 import dataclasses
 import itertools
 from collections import UserDict
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from enum import IntEnum
 from functools import cache, cached_property
 from typing import Any, ClassVar, cast
 
 import torch
+
+from aitune.exceptions import AITuneUserInputError
+
+StructureData = bool | int | float | str | None | tuple["StructureData", ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class TensorInputRule:
+    """Declare a tensor's shared dimension, input layout, and shape-inference requirements.
+
+    An input adapter supplies these rules, which are recorded in GraphSpec.input_spec.
+    Equality is not inferred from matching tensor sizes.
+    Tensors with the same group value within one input object must have equal sizes on their specified
+    axes. For example, key and value tensors can both use axis=2, group=0 to share a sequence length.
+    Another cache object using group=0 has its own sequence length and can grow independently.
+
+    Attributes:
+        locator: Absolute path from the normalized forward arguments to this tensor.
+        axis: Non-batch axis whose size is shared with the group's other tensors. Negative indices
+            count from the end of the tensor shape. None declares no shared axis.
+        group: Identifier for the shared dimension within this input object; defaults to 0.
+        contiguous: Make the tensor contiguous before passing it to the compiled runner.
+        infer_shape_only: Use observed shapes instead of explicit shape definitions for this tensor,
+            such as when a cache tensor has not yet reached its initialized rank.
+    """
+
+    locator: "Locator"
+    axis: int | None = None
+    group: int = 0
+    contiguous: bool = False
+    infer_shape_only: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class InputAdapter:
+    """Describe input objects for graph matching and restore their structural changes.
+
+    Register the adapter with a concrete type through Locator.register_user_type. Recording stores
+    describe's structure key and tensor rules in GraphSpec.input_spec. For example, a cache can report
+    its number of populated entries and declare equal sequence lengths across its tensors.
+
+    Supply all three effect callbacks when forward changes the object's structure, such as appending
+    cache entries. Capture snapshots the live object before forward and records an effect afterward.
+    Restoration replays that effect before assigning updated tensor leaves. Callbacks that produce
+    structure keys, snapshots, or effects must return immutable, tensor-free StructureData values.
+
+    Attributes:
+        name: Stable identifier saved with recorded effects. Register the same name in processes
+            that restore those effects, including after loading a checkpoint.
+        describe: Callback receiving the object's absolute input locator and live value. Return a
+            graph-matching structure key and tensor rules with absolute locators.
+        snapshot: Optional callback receiving the live object before forward and returning its
+            structural state, such as the number of existing cache entries.
+        effect: Optional callback receiving the post-call object and its pre-call snapshot. Return
+            data needed to replay a structural change, or None when no change needs replay.
+        replay: Optional callback receiving the current caller-owned object and recorded effect.
+            Modify the object in place so recorded leaf paths exist before tensor results are assigned.
+    """
+
+    name: str
+    describe: Callable[["Locator", Any], tuple[StructureData, tuple[TensorInputRule, ...]]]
+    snapshot: Callable[[Any], StructureData] | None = None
+    effect: Callable[[Any, StructureData], StructureData] | None = None
+    replay: Callable[[Any, StructureData], None] | None = None
+
+    def __post_init__(self) -> None:
+        """Require a complete effect contract.
+
+        Args:
+            None.
+
+        Returns:
+            None.
+        """
+        callbacks = (self.snapshot, self.effect, self.replay)
+        if any(callbacks) and not all(callbacks):
+            raise AITuneUserInputError(
+                f"Input adapter {self.name!r} must supply snapshot, effect, and replay together. "
+                "Supply all three callbacks or omit all three."
+            )
 
 
 class ObjectType(IntEnum):
@@ -54,6 +134,8 @@ class Locator:
     _user_types: ClassVar[dict[type, bool]] = dict[type, bool]()
     _mutation_fields: ClassVar[dict[type, frozenset[str]]] = {}
     _ignored_types: ClassVar[set[type]] = set()
+    _ignore_conditions: ClassVar[dict[type, Callable[[Any], bool]]] = {}
+    _input_adapters: ClassVar[dict[type, InputAdapter]] = {}
 
     def __init__(self, access_path: tuple[tuple[int | str, ObjectType], ...], is_output: bool = False):
         """Initialize the locator.
@@ -319,8 +401,17 @@ class Locator:
 
     @staticmethod
     def is_ignored(value: object) -> bool:
-        """Return whether this concrete type is excluded from traversal and leaf capture."""
-        return type(value) in Locator._ignored_types
+        """Return whether the concrete type is ignored or its registered predicate excludes this value.
+
+        Args:
+            value: Live value to check against concrete-type exclusions and its registered ignore predicate.
+
+        Returns:
+            True when the value and its descendants should be excluded from traversal; otherwise False.
+        """
+        value_type = type(value)
+        condition = Locator._ignore_conditions.get(value_type)
+        return value_type in Locator._ignored_types or (condition is not None and condition(value))
 
     @staticmethod
     def is_traversable(value: object) -> bool:
@@ -380,7 +471,7 @@ class Locator:
             ['keys']
             ['is_initialized', 'keys']
         """
-        if type(obj) in Locator._ignored_types:
+        if Locator.is_ignored(obj):
             return
 
         iter_handler = Locator._get_iter_handler(type(obj))
@@ -402,7 +493,7 @@ class Locator:
                 # Get next child
                 accessor, value, obj_type = next(parent_iter)
 
-                if type(value) in Locator._ignored_types:
+                if Locator.is_ignored(value):
                     continue
 
                 path.append((accessor, obj_type))
@@ -455,10 +546,44 @@ class Locator:
                 stack.append((Locator((*locator._access_path, (accessor, obj_type)), is_output), child))
 
     @staticmethod
+    def get_input_adapter(value: object) -> InputAdapter | None:
+        """Look up the adapter for this concrete input type.
+
+        Args:
+            value: Input object whose concrete type determines the adapter lookup.
+
+        Returns:
+            The registered adapter, or None when the concrete type has no adapter.
+        """
+        return Locator._input_adapters.get(type(value))
+
+    @staticmethod
+    def find_input_adapters(inputs: dict[str, Any]) -> Iterable[tuple["Locator", Any, InputAdapter]]:
+        """Yield the locator, live object, and adapter for each registered input object.
+
+        Walk normalized forward arguments through supported containers and registered user types.
+        Skip ignored objects and their descendants. Lookups use concrete types, so subclasses need
+        their own registration.
+
+        Args:
+            inputs: Normalized forward arguments keyed by parameter name.
+
+        Yields:
+            Tuples of absolute locator, live input object, and its registered adapter.
+        """
+        if Locator._input_adapters:
+            for locator, value in Locator.find_nodes(inputs):
+                if (adapter := Locator.get_input_adapter(value)) is not None:
+                    yield locator, value, adapter
+
+    @staticmethod
     def register_user_type(
         cls: type,
         only_tensors: bool = False,
         mutation_fields: tuple[str, ...] = (),
+        *,
+        ignore_if: Callable[[Any], bool] | None = None,
+        input_adapter: InputAdapter | None = None,
     ):
         """Register traversal rules for a concrete user type.
 
@@ -473,25 +598,47 @@ class Locator:
             mutation_fields: Field names included as leaves when find_leaves requests mutation fields,
                 even under tensor-only filtering. Their recorded values are restored during inference;
                 input-dependent Python updates, such as incrementing a counter, are not recomputed.
+            ignore_if: Optional predicate evaluated on live objects of this concrete type. A True result
+                excludes the object and its descendants from traversal, leaf capture, and adapter discovery.
+            input_adapter: Optional callbacks describing graph identity and tensor rules, and capturing
+                and restoring structural changes. Metadata is recorded in GraphSpec.input_spec.
 
-        Re-registering replaces both settings and clears cached lookups. Registration also removes
-        the type from the ignored set. Unrelated non-tensor fields remain excluded under tensor-only filtering.
+        Re-registering replaces all settings, including the predicate and adapter, and clears cached lookups.
+        Registration also removes the type from the ignored set. Unrelated non-tensor fields remain
+        excluded under tensor-only filtering.
+
+        Returns:
+            None.
         """
         Locator._user_types[cls] = only_tensors
         Locator._mutation_fields[cls] = frozenset(mutation_fields)
         Locator.unignore_type(cls)
+        Locator._ignore_conditions.pop(cls, None)
+        if ignore_if is not None:
+            Locator._ignore_conditions[cls] = ignore_if
+        Locator._input_adapters.pop(cls, None)
+        if input_adapter is not None:
+            Locator._input_adapters[cls] = input_adapter
         Locator._get_iter_handler.cache_clear()
         Locator._resolve_only_tensors.cache_clear()
         Locator._resolve_mutation_fields.cache_clear()
 
     @staticmethod
     def unregister_user_type(cls: type):
-        """Remove a type's traversal and mutation-field settings and invalidate cached lookups.
+        """Remove a type's traversal, mutation-field, ignore-predicate, and adapter settings.
 
-        A later registration starts with its newly supplied settings, not the previous mutation fields.
+        Invalidate cached lookups so a later registration uses only its newly supplied settings.
+
+        Args:
+            cls: Concrete type whose registration and cached traversal settings are removed.
+
+        Returns:
+            None.
         """
         Locator._user_types.pop(cls, None)
         Locator._mutation_fields.pop(cls, None)
+        Locator._ignore_conditions.pop(cls, None)
+        Locator._input_adapters.pop(cls, None)
         Locator._get_iter_handler.cache_clear()
         Locator._resolve_only_tensors.cache_clear()
         Locator._resolve_mutation_fields.cache_clear()

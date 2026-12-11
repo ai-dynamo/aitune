@@ -40,8 +40,10 @@ def prepare_tensor_export(
 ) -> TensorExportPreparation:
     """Prepare a structured module call for a tensor-only exporter.
 
-    Uses recorded metadata without executing the module. Device placement applies
-    only to sample tensors.
+    Prepare example shapes that keep dynamic axes visible, optionally move sample tensors to device,
+    and extract them in recorded order through graph_spec.prepare_inputs. This also applies recorded
+    adapter layout rules, such as requiring contiguous inputs. Build the matching adapter without
+    executing the module. Device placement applies only to sample tensors.
 
     For ``module(x, state={"bias": bias, "scale": 2})``, the pair contains an adapter that
     retains scale 2 and flat inputs ``(prepared_x, prepared_bias)``. The caller is responsible
@@ -61,6 +63,6 @@ def prepare_tensor_export(
         prepared_sample = move_tensors_to_device(prepared_sample, device)
 
     forward_inputs = graph_spec.forward_signature.normalize(*prepared_sample)
-    flat_inputs = graph_spec.input_spec.flatten_tensors(forward_inputs.arguments)
+    flat_inputs = graph_spec.prepare_inputs(forward_inputs.arguments)
     adapter = TensorExportAdapter(module, prepared_sample, graph_spec)
     return TensorExportPreparation(adapter=adapter, flat_inputs=flat_inputs)

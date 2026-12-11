@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any, Literal, cast
 
+import torch
+
 from aitune.torch.dynamic_shapes import BatchDim, DynamicShapes, ShapeDefinition
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec, InputMutation, TensorMutationPolicy
 from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSignature
@@ -79,6 +81,30 @@ class GraphSpec:
             format_tensor_name(mutation.locator.path, "state") for mutation in self.extra_tensor_mutations()
         )
         return user_names + state_names
+
+    def prepare_inputs(self, arguments: dict[str, Any]) -> tuple[torch.Tensor, ...]:
+        """Extract current input tensors in recorded order and apply recorded layout requirements.
+
+        arguments contains the live forward inputs keyed by parameter name. Read tensor paths from
+        input_spec, then make tensors marked contiguous by its adapter rules contiguous for export
+        or compiled inference. Return all other tensors unchanged. Do not assign the prepared tensors
+        back into the caller's containers or change their shapes.
+
+        Args:
+            arguments: Current forward inputs keyed by parameter name, with the recorded nested structure.
+
+        Returns:
+            Flat input tensors in recorded order. Tensors marked contiguous satisfy that layout; other tensors
+            retain their current references.
+        """
+        flat = self.input_spec.flatten_tensors(arguments)
+        contiguous = {locator for locator, (rule, _) in self.input_spec.input_tensor_rules.items() if rule.contiguous}
+        if not contiguous:
+            return flat
+        return tuple(
+            tensor.contiguous() if locator in contiguous else tensor
+            for (locator, _), tensor in zip(self.input_spec.tensor_data, flat, strict=True)
+        )
 
     def restore_outputs(
         self,
