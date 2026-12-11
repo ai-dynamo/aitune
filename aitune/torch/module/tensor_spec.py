@@ -44,18 +44,26 @@ class TensorSpec:
             setattr(self, name, value)
 
     @staticmethod
-    def from_tensor(tensor: torch.Tensor, batch_size: int | float):
+    def from_tensor(
+        tensor: torch.Tensor, batch_size: int | float, *, non_batch_axis: int | None = None
+    ) -> "TensorSpec":
         """Create TensorSpec from tensor.
 
         Args:
             tensor: Tensor to create TensorSpec from
             batch_size: Batch size, float("nan") if batch size is unknown
+            non_batch_axis: Known non-batch axis excluded from batch inference.
+
+        Returns:
+            Tensor metadata with the known non-batch axis excluded from batch inference.
         """
         shape = list(tensor.shape)
         if math.isnan(batch_size):
             _bs_multipliers = [float("nan")] * len(shape)
         else:
             _bs_multipliers = [size / batch_size for size in shape]
+        if non_batch_axis is not None and -len(shape) <= non_batch_axis < len(shape):
+            _bs_multipliers[non_batch_axis] = float("nan")
 
         return TensorSpec(
             shape=shape,
