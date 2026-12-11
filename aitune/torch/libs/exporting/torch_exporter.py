@@ -4,9 +4,11 @@
 
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 import torch.nn as nn
+from packaging.version import Version
 from torch._dynamo.exc import UserError, UserErrorType
 from torch.distributed.tensor._dtensor_spec import DTensorSpec
 from torch.fx.experimental.symbolic_shapes import ConstraintViolationError
@@ -86,6 +88,12 @@ class TorchExporter:
         if dynamic_shapes is None and is_distributed_module(module):
             _register_dtensor_spec_as_constant()
 
+        # Torch 2.9 cannot resolve variadic input names in generated guards (pytorch#162599).
+        export_options = (
+            {"prefer_deferred_runtime_asserts_over_guards": True}
+            if dynamic_shapes is not None and Version(torch.__version__).release[:2] == (2, 9)
+            else {}
+        )
         strict_modes = (True, False) if self.strict is None else (self.strict,)
         strict_error: Exception | None = None
         for strict in strict_modes:
@@ -99,12 +107,13 @@ class TorchExporter:
                 logger.info("Exporting model with torch.export.export (strict=%s).", strict)
                 try:
                     with torch.no_grad():
-                        exported_program = torch.export.export(
+                        exported_program = _export_program(
                             preparation.adapter,
                             preparation.flat_inputs,
                             kwargs=None,
                             dynamic_shapes=attempt_shapes,
                             strict=strict,
+                            **export_options,
                         )
                 except Exception as error:
                     if attempt == 0 and can_fallback_to_hints and _is_constraint_violation(error):
@@ -124,6 +133,17 @@ class TorchExporter:
                     return TorchExportResult(exported_program=exported_program, dynamic_shapes=attempt_shapes)
 
         raise AssertionError("Torch Export tracing modes must not be empty")
+
+
+def _export_program(*args: Any, **kwargs: Any) -> torch.export.ExportedProgram:
+    try:
+        return torch.export.export(*args, **kwargs)
+    except ValueError as error:
+        if kwargs.get("prefer_deferred_runtime_asserts_over_guards") and str(error).startswith(
+            "Found the following conflicts between user-specified ranges and inferred ranges"
+        ):
+            raise ConstraintViolationError(str(error)) from error
+        raise
 
 
 def _register_dtensor_spec_as_constant() -> None:

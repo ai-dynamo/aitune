@@ -115,11 +115,26 @@ class ONNXExporter:
         log_dynamic_shapes(dynamic_shapes)
         input_names = self._input_names(graph_spec)
         output_names = list(graph_spec.output_names())
-        name_interface_after_optimization = Version(torch.__version__).release[:2] < (2, 11)
+        torch_release = Version(torch.__version__).release[:2]
+        name_interface_after_optimization = torch_release < (2, 11)
         # Torch 2.8 rejects mutated inputs while grad mode is enabled; the exported graph is inference-only.
         with torch.no_grad():
+            model: nn.Module | torch.export.ExportedProgram = preparation.adapter
+            if dynamic_shapes is not None and torch_release == (2, 9):
+                # Match Dynamo ONNX's non-strict capture, but keep shape checks in the graph (pytorch#162599).
+                try:
+                    with torch.fx.experimental._config.patch(backed_size_oblivious=True):
+                        model = torch.export.export(
+                            preparation.adapter,
+                            preparation.flat_inputs,
+                            dynamic_shapes=dynamic_shapes,
+                            strict=False,
+                            prefer_deferred_runtime_asserts_over_guards=True,
+                        )
+                except Exception as error:
+                    logger.debug("Deferred-assert export failed; trying Dynamo ONNX capture: %s", error)
             onnx_program = torch.onnx.export(
-                preparation.adapter,
+                model,
                 args=preparation.flat_inputs,
                 kwargs=None,
                 dynamo=True,
