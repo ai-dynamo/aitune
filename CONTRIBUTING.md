@@ -7,17 +7,14 @@ title: "Contributing"
 Contributions are welcome, and they are much appreciated! Every little
 helps, and we will always give credit.
 
+When opening an issue, pull request, or discussion, follow the prompts in the applicable GitHub
+form or template.
+
 ## Types of Contributions
 
 ### Report Bugs
 
 Report bugs using the [bug report form](https://github.com/ai-dynamo/aitune/issues/new?template=bug_report.yml).
-
-If you are reporting a bug, include:
-
-* Your operating system name and version.
-* Any details about your local setup that might be helpful in troubleshooting.
-* Detailed steps to reproduce the bug.
 
 ### Fix Bugs
 
@@ -38,8 +35,8 @@ articles, and such.
 
 The best way to propose a feature is to use the
 [feature request form](https://github.com/ai-dynamo/aitune/issues/new?template=feature_request.yml).
-For questions or other feedback, use the
-[general feedback form](https://github.com/ai-dynamo/aitune/issues/new?template=general_feedback.yml).
+For questions or general feedback, use
+[GitHub Discussions](https://github.com/ai-dynamo/aitune/discussions).
 
 If you are proposing a feature:
 
