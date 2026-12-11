@@ -743,14 +743,18 @@ class HTMLGenerator:
             Tuple of (total_module_count, total_parameters_string).
         """
         total_modules = 0
+        # A parent's parameters() already include its submodules, and modules can share weights,
+        # so count every parameter tensor once instead of summing per-module totals.
+        seen_parameters: set[int] = set()
         total_parameters = 0
 
         for module in HTMLGenerator._traverse_modules(inspect_module_class):
             total_modules += 1
             try:
-                # Count parameters for this module
-                module_params = sum(p.numel() for p in module.__wrapped__.parameters())
-                total_parameters += module_params
+                for parameter in module.__wrapped__.parameters():
+                    if id(parameter) not in seen_parameters:
+                        seen_parameters.add(id(parameter))
+                        total_parameters += parameter.numel()
             except (AttributeError, TypeError):
                 # Skip if module doesn't have parameters or is not a proper PyTorch module
                 pass
