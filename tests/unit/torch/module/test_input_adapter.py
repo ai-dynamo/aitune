@@ -10,9 +10,11 @@ import torch
 from torch import nn
 
 from aitune.torch.libs.exporting import TorchExporter
+from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
 from aitune.torch.module.recording_module import RecordingModule
+from aitune.torch.module.sample_metadata import SampleMetadata
 
 
 class FeatureHistory:
@@ -114,28 +116,42 @@ def feature_history_adapter():
 
 
 @pytest.mark.usefixtures("feature_history_adapter")
-def test_export_replays_new_paths_after_graph_round_trip(tmp_path: Path) -> None:
-    """Verify that exported inference creates missing paths on the caller's input.
+def test_export_replays_structure_and_shares_non_batch_axes(tmp_path: Path) -> None:
+    """Verify exported calls grow a restored history and share the sequence dimension.
 
     Args:
         tmp_path: Temporary directory for recorded samples.
     """
     model = AccumulateFeatures()
     recorder = RecordingModule(model, "feature-history", cache_dir_resolver=lambda: tmp_path)
-    chunk = torch.ones(2, 2, 3, 4)
-    recorder(chunk, FeatureHistory())
-    (graph,) = recorder.graph_specs
+    first = torch.ones(2, 2, 3, 4)
+    following = torch.full((2, 1, 3, 4), 2.0)
+    history = FeatureHistory()
+    recorder(first, history)
+    recorder(following, history)
+    recorder(following, history)
+    prefill, decode = recorder.graph_specs
+
+    restored_inputs = SampleMetadata.from_dict(decode.input_spec.to_dict())
+    assert restored_inputs == decode.input_spec
+    assert restored_inputs.input_tensor_rules == decode.input_spec.input_tensor_rules
+
+    shapes = build_dynamic_shapes(decode)
+    assert shapes is not None
+    _, left, right = shapes["flat_inputs"]
+    assert left[1] is right[1]
+    assert (left[1].min, left[1].max) == (2, 3)
 
     history = FeatureHistory()
-    sample = ((chunk, history), {})
-    exported = TorchExporter().export(model, sample, graph).exported_program.module()
-    restored = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
-    arguments = {"chunk": chunk, "history": history}
-    flat_inputs = restored.input_spec.flatten_tensors(arguments)
-    result, returned = restored.restore_outputs(exported(*flat_inputs), arguments)
-
-    assert returned is history
-    left, right = history.streams
-    torch.testing.assert_close(left, chunk + 1)
-    torch.testing.assert_close(right, chunk * 2)
-    torch.testing.assert_close(result, left + right)
+    for graph, chunk, calls in ((prefill, first, 1), (decode, following, 2)):
+        sample = ((chunk, history), {})
+        exported = TorchExporter().export(model, sample, graph).exported_program.module()
+        restored = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+        arguments = {"chunk": chunk, "history": history}
+        for _ in range(calls):
+            result, returned = restored.restore_outputs(exported(*restored.prepare_inputs(arguments)), arguments)
+            assert returned is history
+            torch.testing.assert_close(result, history.streams[0] + history.streams[1])
+    expected = torch.cat((first, following, following), dim=1)
+    torch.testing.assert_close(history.streams[0], expected + 1)
+    torch.testing.assert_close(history.streams[1], 2 * expected)

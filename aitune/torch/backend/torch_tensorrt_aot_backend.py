@@ -302,14 +302,25 @@ class TorchTensorRTAotBackend(Backend[TorchTensorRTAotBackendConfig]):
         ensures recorded in-place changes update the original tensor and any retained references.
         It copies values back only when the result is a different object. Recorded tensor replacements
         still assign the result.
+
+        Args:
+            *args: Positional forward arguments.
+            **kwargs: Keyword forward arguments.
+
+        Returns:
+            The reconstructed module output.
+
+        Raises:
+            RuntimeError: The backend has no active compiled module.
         """
         if self._opt_module is None:
             raise RuntimeError("Module is not activated. Please call activate() first.")
 
-        graph_spec = cast(GraphSpec, self._graph_spec)
+        # Build and checkpoint loading set the graph specification before inference is allowed.
+        graph_spec: GraphSpec = self._graph_spec  # pyrefly: ignore[bad-assignment]
         with torch.no_grad():
             forward_inputs = graph_spec.forward_signature.normalize(args, kwargs)
-            flat_inputs = graph_spec.input_spec.flatten_tensors(forward_inputs.arguments)
+            flat_inputs = graph_spec.prepare_inputs(forward_inputs.arguments)
             flat_outputs = self._opt_module(*flat_inputs)
             return graph_spec.restore_outputs(flat_outputs, forward_inputs.arguments)
 
