@@ -19,6 +19,7 @@ from aitune.torch.config import config as global_config
 from aitune.torch.distributed import resolve_tuning_device
 from aitune.torch.dynamic_shapes import BatchDim, DynamicShapes
 from aitune.torch.module.forward_signature import ForwardSignature
+from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.module.tuned_module import TunedModule
@@ -31,9 +32,11 @@ from aitune.torch.task.profiling import (
     ProfilingConfig,
 )
 from aitune.torch.tune_strategy import (
+    FirstWinsStrategy,
     OneBackendStrategy,
 )
 from aitune.torch.tune_strategy.tune_strategy import DummyTuneStrategy
+from tests.toy_backends import SleepBackend
 
 
 class Identity(torch.nn.Module):
@@ -140,6 +143,51 @@ def test_recording(module):
     module(2)
     assert len(module.graph_specs) == 2
     assert module.state == ModuleState.RECORDING
+
+
+@pytest.mark.parametrize("strategy_form", ["strategy", "list", "map"])
+def test_recording_uses_calibrating_strategy(strategy_form, monkeypatch):
+    class CalibratingBackend(SleepBackend):
+        _build_mode = SleepBackend._build_mode
+        _execution_modes = SleepBackend._execution_modes
+
+        def calibrates(self) -> bool:
+            return True
+
+    monkeypatch.setattr(global_config, "max_num_calibration_samples", 8)
+    global_config.strict_mode = True
+    first_sample = torch.ones(1, 5)
+    strategy = FirstWinsStrategy([SleepBackend(), CalibratingBackend()])
+    name = f"calibration-budget-{strategy_form}"
+    if strategy_form == "strategy":
+        module = Module(Identity(), name, strategy=strategy)
+    elif strategy_form == "list":
+        module = Module(Identity(), name, strategies=[strategy])
+    else:
+        graph = _identity_metadata(args=(first_sample,), kwargs={}, strict=True)
+        module = Module(Identity(), name, strategies={graph: strategy})
+
+    for index in range(10):
+        module(torch.full((1, 5), float(index)))
+
+    recording = module.module
+    assert isinstance(recording, RecordingModule)
+    samples = recording.samples_for_graph_spec(module.graph_specs[0])
+    assert len(samples) == 1
+    assert samples.calibration is not None
+    assert len(samples.calibration) == 8
+
+
+@pytest.mark.parametrize("strategy", [None, FirstWinsStrategy([SleepBackend()])])
+def test_recording_without_calibrating_backend_has_no_calibration_store(strategy):
+    module = Module(Identity(), "no-calibration", strategy=strategy)
+    module(torch.ones(1, 5))
+
+    recording = module.module
+    assert isinstance(recording, RecordingModule)
+    samples = recording.samples_for_graph_spec(module.graph_specs[0])
+    assert samples.calibration is None
+    assert not (samples.to_dict()["artifact"].path.parent / "calibration_samples").exists()
 
 
 def test_recording_with_functools_wrapped_bound_forward():
