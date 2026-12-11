@@ -11,7 +11,7 @@ helps, and we will always give credit.
 
 ### Report Bugs
 
-Report bugs at [https://github.com/ai-dynamo/aitune/issues](https://github.com/ai-dynamo/aitune/issues).
+Report bugs using the [bug report form](https://github.com/ai-dynamo/aitune/issues/new?template=bug_report.yml).
 
 If you are reporting a bug, include:
 
@@ -36,7 +36,9 @@ articles, and such.
 
 ### Submit Feedback
 
-The best way to send feedback is to file an issue at [https://github.com/ai-dynamo/aitune/issues](https://github.com/ai-dynamo/aitune/issues).
+The best way to propose a feature is to use the
+[feature request form](https://github.com/ai-dynamo/aitune/issues/new?template=feature_request.yml).
+For other feedback, [open an issue](https://github.com/ai-dynamo/aitune/issues).
 
 If you are proposing a feature:
 
@@ -194,6 +196,9 @@ Follow [CODING_GUIDELINES.md](https://github.com/ai-dynamo/aitune/blob/main/CODI
 
 ## Pull Requests
 
+Use the pull request template to explain the problem, the resulting behavior, and relevant
+validation. Link related issues and state any compatibility changes or checks that were not run.
+
 Keep each pull request small and focused:
 
 - Make one logical change per pull request. Do not add unrelated cleanup.
@@ -249,7 +254,8 @@ gh stack merge <pr-number>       # merge this pull request and all unmerged ones
 
 ## Documentation
 
-Add/update docstrings as defined in the [Google Style Guide](https://github.com/google/styleguide/blob/gh-pages/pyguide.md#38-comments-and-docstrings).
+Follow the [docstring guidelines](CODING_GUIDELINES.md#comments-and-docstrings)
+when adding or updating functions and methods.
 
 Keep each documentation topic in one source location. Backend guides live under `docs/guides/backends/`, and runnable example documentation lives in `examples/*/README.md` with `examples/README.md` as the catalog. Do not hand-maintain duplicate copies under `docs/examples/`.
 
