@@ -42,6 +42,7 @@ title: "Changelog"
 - fix: restore logging handlers created during output capture before temporary streams close, preventing later log messages from failing with closed-stream errors
 - fix: retain input and configuration checks when Python runs with `-O` by replacing production assertions with explicit errors
 - fix: constrain Dynamo runtime versions to the supported health-response format and SentencePiece to versions compatible with protobuf 6, avoiding serving setup and example dependency failures
+- fix: keep JIT-patched modules recording and their forward hooks firing after a forward call raises; previously one failed call cleared registered pre and post hooks and silently unpatched the module, so it was never tuned
 - fix: keep profiling batches and Torch Export examples within shared logical input bounds, including recorded or explicit minimums and scaled axes; minimum-latency profiling now uses and reports the smallest allowed batch instead of always generating batch 1
 - fix: derive artifact output bounds from the same normalized logical input range, preventing explicit scaled batch axes from multiplying output bounds twice
 - fix: skip maximum-batch discovery candidates below the shared logical input minimum while preserving the configured order and ability to search beyond the observed maximum
