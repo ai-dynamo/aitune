@@ -11,7 +11,13 @@ from torch import nn
 from transformers import EncoderDecoderCache, StaticCache, StaticLayer, WhisperConfig
 
 import aitune.torch as ait
-from aitune.torch.backend import Backend, TensorRTBackend, TorchTensorRTAotBackend, TorchTensorRTJitBackend
+from aitune.torch.backend import (
+    Backend,
+    ONNXRuntimeBackend,
+    TensorRTBackend,
+    TorchTensorRTAotBackend,
+    TorchTensorRTJitBackend,
+)
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
@@ -222,8 +228,8 @@ def _assert_tuned_graphs(tuned: TunedModule, backend: Backend) -> None:
 
 
 def _cache_tolerance(backend: Backend, default: Tolerance) -> Tolerance:
-    if isinstance(backend, TensorRTBackend):
-        # Standalone TensorRT differs from eager by up to 0.00528 on the CI runner.
+    if isinstance(backend, (ONNXRuntimeBackend, TensorRTBackend)):
+        # Standalone TensorRT and ONNX Runtime CUDA EP differ from eager by up to 0.00528 on the CI runner.
         return Tolerance(rtol=3e-3, atol=6e-3)
     if isinstance(backend, (TorchTensorRTAotBackend, TorchTensorRTJitBackend)):
         return Tolerance(rtol=3e-3, atol=3e-3)
