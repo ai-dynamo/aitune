@@ -4,11 +4,16 @@
 
 import copy
 import functools
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
+import pytest
 import torch
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.libs.exporting import TensorExportAdapter
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec, InputMutation, InputMutationKind
+from aitune.torch.module.locator import Locator
 from aitune.torch.utils.tensor import format_tensor_name
 from tests.utilities.helpers import make_graph_spec
 
@@ -40,12 +45,87 @@ class IncrementState(torch.nn.Module):
         return x * state[0]
 
 
+@dataclass
+class ExportState:
+    """Tensor bias and mutable counters used in input reconstruction."""
+
+    bias: torch.Tensor
+    counts: list[int]
+
+
+class AbstractExportState(ABC):
+    """Base class for structured test inputs with abstract state."""
+
+    @abstractmethod
+    def __init__(self, bias: torch.Tensor, counts: list[int]):
+        """Keep the state shared by implementations of this input type.
+
+        Args:
+            bias: Tensor used as the projected input bias.
+            counts: Mutable list of call counters.
+        """
+
+
+class DictionaryExportState(AbstractExportState):
+    """Dictionary-backed state for export reconstruction tests."""
+
+    def __init__(self, bias: torch.Tensor, counts: list[int]):
+        """Initialize the dictionary-backed export state.
+
+        Args:
+            bias: Tensor used as the projected input bias.
+            counts: Mutable list of call counters.
+        """
+        self.bias = bias
+        self.counts = counts
+
+
+class StructuredStateModule(torch.nn.Module):
+    """Read and mutate the recorded structured input."""
+
+    def forward(self, x, state):
+        """Run the toy model with the recorded input structure.
+
+        Args:
+            x: Input tensor for the recorded call.
+            state: Caller-owned state updated in place.
+
+        Returns:
+            Model output for the current inputs.
+        """
+        state.counts[0] += 1
+        return x + state.bias * state.counts[0]
+
+
+class OpaqueTensorState:
+    """Test input whose tensor is hidden from recording."""
+
+    def __init__(self):
+        """Store a tensor in an object omitted from traversal."""
+        self.bias = torch.ones(2)
+        self.counts = [0]
+
+
 def make_adapter(module, sample):
     call_sample = copy.deepcopy(sample)
     with torch.no_grad():
         output = module(*call_sample[0], **call_sample[1])
     graph_spec = make_graph_spec(module.forward, sample, output, strict=True)
     return TensorExportAdapter(module, sample, graph_spec), graph_spec
+
+
+@pytest.fixture
+def registered_dictionary_export_state():
+    """Register the structured test input for the duration of a test.
+
+    Yields:
+        Control while the input type is registered.
+    """
+    Locator.register_user_type(DictionaryExportState)
+    try:
+        yield
+    finally:
+        Locator.unregister_user_type(DictionaryExportState)
 
 
 def test_adapter_exports_nested_inputs_and_outputs_as_flat_tensors():
@@ -81,6 +161,108 @@ def test_adapter_isolates_mutable_non_tensor_inputs_between_calls():
 
     torch.testing.assert_close(first[0], x)
     torch.testing.assert_close(second[0], x)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("state_type", [ExportState, DictionaryExportState], ids=["dataclass", "abc-dictionary"])
+def test_adapter_exports_structured_inputs_without_copying_tensor_storage(
+    strict, state_type, registered_dictionary_export_state
+):
+    """Export structured inputs without copying tensor storage.
+
+    Args:
+        strict: Whether to include non-tensor values in graph matching.
+        state_type: Concrete state class used for this export case.
+        registered_dictionary_export_state: Fixture that registers the dictionary-backed state type.
+    """
+    module = StructuredStateModule()
+    x = torch.ones(2)
+    state = state_type(torch.full((2,), 3.0), [0])
+    adapter, _ = make_adapter(module, ((x, state), {}))
+
+    exported = torch.export.export(adapter, (x, state.bias), strict=strict).module()
+    replacement_x = torch.full((2,), 2.0)
+    replacement_bias = torch.full((2,), 5.0)
+
+    for _ in range(2):
+        torch.testing.assert_close(adapter(replacement_x, replacement_bias), (replacement_x + replacement_bias,))
+        torch.testing.assert_close(exported(replacement_x, replacement_bias), (replacement_x + replacement_bias,))
+    assert state.counts == [0]
+    torch.testing.assert_close(state.bias, torch.full((2,), 3.0))
+
+
+def test_adapter_rejects_input_objects_with_inherited_slot_state():
+    """Reject unsupported inputs with inherited slot state."""
+
+    class SlottedState:
+        __slots__ = ("scale", "__dict__")
+
+        def __init__(self):
+            """Store recorded state in an inherited slot."""
+            self.scale = 2.0
+
+    class DerivedState(SlottedState):
+        __slots__ = ()
+
+    class ReadState(torch.nn.Module):
+        def forward(self, x, state):
+            """Run the toy model with the recorded input structure.
+
+            Args:
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            return x * state.scale
+
+    # Checking only the concrete class would miss the inherited scale slot and
+    # reconstruct an object without the state its forward method needs.
+    with pytest.raises(AITuneUserInputError, match=r"Cannot reconstruct export input.*DerivedState"):
+        make_adapter(ReadState(), ((torch.ones(2), DerivedState()), {}))
+
+
+def test_adapter_rejects_unrecorded_tensors_in_opaque_input_objects():
+    # This type is not registered with Locator, so its tensor is absent from the
+    # flat input contract. Treating it as a constant would freeze sample state.
+    """Reject tensors hidden from input recording."""
+    state = OpaqueTensorState()
+
+    with pytest.raises(AITuneUserInputError, match=r"\('state', 'bias'\).*absent from the graph input specification"):
+        make_adapter(StructuredStateModule(), ((torch.ones(2), state), {}))
+
+
+def test_adapter_preserves_shared_mutable_state_without_sharing_it_between_calls():
+    """Keep aliases within each call and isolate state between calls."""
+
+    @dataclass
+    class SharedState:
+        counts: list[int]
+        alias: list[int]
+
+    class UseSharedState(torch.nn.Module):
+        def forward(self, x, state):
+            """Run the toy model with the recorded input structure.
+
+            Args:
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            state.counts[0] += 1
+            return x * state.alias[0]
+
+    counts = [0]
+    state = SharedState(counts, counts)
+    x = torch.ones(2)
+    adapter, _ = make_adapter(UseSharedState(), ((x, state), {}))
+
+    torch.testing.assert_close(adapter(x), (x,))
+    torch.testing.assert_close(adapter(x), (x,))
+    assert counts == [0]
 
 
 def test_adapter_appends_mutated_tensor_state_to_graph_outputs():
