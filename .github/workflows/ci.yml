@@ -326,7 +326,8 @@ jobs:
     needs: [wheel, pytorch-image]
     if: *wheel_and_image_ready
     runs-on: prod-aitune-tester-rtx-pro-4500-v1
-    timeout-minutes: 40
+    # Fresh-process JIT cases include native backend import time for every test.
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: read
@@ -405,7 +406,7 @@ jobs:
     needs: [wheel, pytorch-image]
     if: *wheel_and_image_ready
     runs-on: prod-aitune-tester-rtx-pro-4500-v1
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: read

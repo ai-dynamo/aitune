@@ -71,6 +71,9 @@ Follow the [installation guide](install.md) to set up your environment. Use the
 [AOT and JIT comparison table](concepts.md#when-to-use-aot-or-jit) to choose a workflow, then follow the
 [Quick Start](quick_start.md) to tune a Stable Diffusion pipeline.
 
+If another runtime has already constructed the model, use
+[explicit JIT registration](../guides/jit_tuning.md#registering-existing-modules) to select its final module instances.
+
 ## Model recipes
 
 Explore [ready-to-use model recipes](../../examples/README.md) for tuning, validation, benchmarking, and deployment.
