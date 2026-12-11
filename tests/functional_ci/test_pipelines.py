@@ -15,7 +15,7 @@ from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module import Module
 from aitune.torch.module.tuned_module import TunedModule
-from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.backends import TORCH_TENSORRT_SYMINT_CLONE_FALLBACK_XFAIL, BackendCase, with_backends
 from tests.functional_ci.flux import ToyFluxPipeline
 from tests.functional_ci.lifecycle import pinned_strategy, selected_backend
 
@@ -84,7 +84,7 @@ def test_pipeline_lifecycle(case: BackendCase, device: torch.device, tmp_path: P
 
 
 @pytest.mark.matrix("jit_tuning.models.pipelines", "modes.jit-tune_eager")
-@with_backends("base")
+@with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_SYMINT_CLONE_FALLBACK_XFAIL})
 def test_pipeline_jit(case: BackendCase, device: torch.device):
     """Tune the pipeline's four JIT heads from two prompt batch sizes."""
     expected = generate(ToyFluxPipeline(device), PROMPT)

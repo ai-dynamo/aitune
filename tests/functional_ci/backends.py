@@ -80,6 +80,12 @@ TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL = pytest.mark.xfail(
     raises=AssertionError,
     strict=True,
 )
+TORCH_TENSORRT_SYMINT_CLONE_FALLBACK_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_2_9_TO_2_10,
+    reason="Torch-TensorRT 2.9–2.10 passes a SymInt to aten.clone during AOT tracing",
+    raises=AssertionError,
+    strict=True,
+)
 TORCH_TENSORRT_2_11 = TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION.release[:2] == (2, 11)
 TORCH_TENSORRT_SYMINT_REASON = "Torch-TensorRT 2.11 assumes SymInt sources have local_name (pytorch/TensorRT#4183)"
 TORCH_TENSORRT_SYMINT_ERROR = r"AttributeError: '(?:Dict)?GetItemSource' object has no attribute 'local_name'"
