@@ -40,13 +40,13 @@ DECODE_STEPS = 3
 ENCODER_DECODER_BACKEND_MARKS = {
     "torch-tensorrt-aot": pytest.mark.xfail(
         reason="Torch-TensorRT AOT fails scalar cache execution or serialization (aitune#190) "
-        "or index_put broadcasting in 2.9–2.11 (pytorch/TensorRT#4142)",
+        "or index_put broadcasting in 2.8–2.11 (pytorch/TensorRT#4142)",
         raises=TORCH_TENSORRT_CACHE_AOT_RAISES,
         strict=True,
     ),
     "torch-tensorrt-jit": pytest.mark.xfail(
         reason="Torch-TensorRT JIT changes scalar cache output shapes or loses cache updates (aitune#190) "
-        "or fails index_put broadcasting in 2.9–2.11 (pytorch/TensorRT#4142)",
+        "or fails index_put broadcasting in 2.8–2.11 (pytorch/TensorRT#4142)",
         raises=TORCH_TENSORRT_CACHE_JIT_RAISES,
         strict=True,
     ),
