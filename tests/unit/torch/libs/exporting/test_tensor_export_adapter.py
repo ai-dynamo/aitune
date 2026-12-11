@@ -61,6 +61,24 @@ class PayloadState:
     payload: object
 
 
+class UserDictSubclass(UserDict):
+    """User-defined subclass of UserDict."""
+
+    scale: int
+
+
+class ListSubclass(list):
+    """User-defined subclass of list."""
+
+    scale: int
+
+
+class DictSubclass(dict):
+    """User-defined subclass of dict."""
+
+    scale: int
+
+
 class MappingStateModule(torch.nn.Module):
     """Read a tensor from a nested mapping."""
 
@@ -369,7 +387,7 @@ def test_adapter_rejects_scalar_subclass_with_mutable_attributes_during_preparat
     """Reject a scalar subclass with mutable instance state."""
 
     class Count(int):
-        pass
+        history: list[int]
 
     class ReadHistory(torch.nn.Module):
         def forward(self, x, state):
@@ -474,7 +492,7 @@ def test_adapter_preserves_additional_attributes_on_namedtuple_subclass():
     """Restore extra attributes on a named tuple subclass."""
 
     class Payload(namedtuple("Payload", "bias")):  # noqa: SLOT002 - Extra attributes require an instance dictionary.
-        pass
+        scale: int
 
     class ReadPayload(torch.nn.Module):
         def forward(self, x, state):
@@ -508,6 +526,74 @@ def test_adapter_replaces_tensor_in_user_dict_nested_in_dataclass():
     torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
 
 
+@pytest.mark.parametrize("payload_type", [list, dict, UserDict, ListSubclass, DictSubclass])
+def test_adapter_exports_builtin_containers_and_subclasses(payload_type):
+    """Export built-in containers and preserve their subclass identity.
+
+    Args:
+        payload_type: Container type used for the recorded input.
+    """
+
+    class ReadPayload(torch.nn.Module):
+        def forward(self, state):
+            """Run the toy model with the recorded input structure.
+
+            Args:
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            assert type(state.payload) is payload_type
+            return state.payload[0] * getattr(state.payload, "scale", 1)
+
+    original = torch.ones(2)
+    entries = [original] if issubclass(payload_type, list) else {0: original}
+    payload = payload_type(entries)
+    scale = 1
+    if isinstance(payload, (ListSubclass, DictSubclass)):
+        scale = payload.scale = 2
+    adapter, _ = make_adapter(ReadPayload(), ((PayloadState(payload),), {}))
+
+    exported = torch.export.export(adapter, (original,), strict=False).module()
+    replacement = torch.full((2,), 3.0)
+    torch.testing.assert_close(exported(replacement), (replacement * scale,))
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_adapter_exports_nested_mapping_entries_in_user_dict_subclass(strict):
+    """Export tensors stored in nested entries of a UserDict subclass.
+
+    Args:
+        strict: Whether to include non-tensor values in graph matching.
+    """
+
+    class ReadNestedBias(torch.nn.Module):
+        def forward(self, x, state):
+            """Run the toy model with the recorded input structure.
+
+            Args:
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            return x + state.payload["nested"]["bias"] * state.payload.scale
+
+    payload = UserDictSubclass({"nested": {"bias": torch.zeros(2)}})
+    payload.scale = 2
+    x = torch.ones(2)
+    adapter, _ = make_adapter(ReadNestedBias(), ((x, PayloadState(payload)), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias * 2,))
+    exported = torch.export.export(adapter, (x, replacement_bias), strict=strict).module()
+    torch.testing.assert_close(exported(x, replacement_bias), (x + replacement_bias * 2,))
+    assert payload.scale == 2
+    torch.testing.assert_close(payload["nested"]["bias"], torch.zeros(2))
+
+
 def test_adapter_replaces_recorded_class_level_tensor_attribute():
     """Replace a recorded tensor stored on the class."""
 
@@ -531,11 +617,13 @@ def test_adapter_replaces_recorded_class_level_tensor_attribute():
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict):
+@pytest.mark.parametrize("payload_type", [UserDict, UserDictSubclass], ids=["user-dict", "subclass"])
+def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict, payload_type):
     """Keep a tensor entry separate from an attribute with the same name.
 
     Args:
         strict: Whether to include non-tensor values in graph matching.
+        payload_type: Container type used for the recorded input.
     """
 
     class ReadBias(torch.nn.Module):
@@ -551,7 +639,7 @@ def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict
             """
             return x + state.payload["bias"] * state.payload.bias
 
-    payload = UserDict(bias=torch.zeros(2))
+    payload = payload_type(bias=torch.zeros(2))
     payload.bias = 2
     x = torch.ones(2)
     adapter, _ = make_adapter(ReadBias(), ((x, PayloadState(payload)), {}))
@@ -564,11 +652,13 @@ def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_adapter_preserves_alias_to_user_dict_backing_dictionary(strict):
+@pytest.mark.parametrize("payload_type", [UserDict, UserDictSubclass], ids=["user-dict", "subclass"])
+def test_adapter_preserves_alias_to_user_dict_backing_dictionary(strict, payload_type):
     """Preserve identity of an alias to the UserDict backing dictionary.
 
     Args:
         strict: Whether to include non-tensor values in graph matching.
+        payload_type: Container type used for the recorded input.
     """
 
     class UpdateBias(torch.nn.Module):
@@ -585,7 +675,7 @@ def test_adapter_preserves_alias_to_user_dict_backing_dictionary(strict):
             state.payload["bias"] = state.payload["bias"] + x
             return state.payload.alias["bias"]
 
-    payload = UserDict(bias=torch.zeros(2))
+    payload = payload_type(bias=torch.zeros(2))
     payload.alias = payload.data
     x = torch.ones(2)
     adapter, _ = make_adapter(UpdateBias(), ((x, PayloadState(payload)), {}))
