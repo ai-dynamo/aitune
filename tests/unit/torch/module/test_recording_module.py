@@ -276,6 +276,30 @@ def test_recording_reservoir_samples_for_calibration(tmp_path):
     assert SampleStore.from_dict(samples.to_dict()).calibration is None
 
 
+def test_recording_calibration_capacity_is_fixed_when_graph_is_created(tmp_path):
+    config = AITuneConfig()
+    config.max_num_samples_stored = 1
+    config.max_num_calibration_samples = 1
+    recording = RecordingModule(
+        torch.nn.Identity(),
+        "identity",
+        config,
+        cache_dir_resolver=lambda: tmp_path,
+        record_calibration_samples=True,
+    )
+
+    for index in range(2):
+        recording(torch.full((1, 8), float(index)))
+
+    config.max_num_calibration_samples = 4
+    for index in range(2, 12):
+        recording(torch.full((1, 8), float(index)))
+
+    samples = recording.samples_for_graph_spec(recording.graph_specs[0])
+    assert samples.calibration is not None
+    assert len(samples.calibration) == 1
+
+
 @pytest.mark.parametrize(("record_calibration_samples", "capacity"), [(False, 64), (True, 0)])
 def test_recording_skips_calibration_store_when_disabled(record_calibration_samples, capacity, tmp_path):
     config = AITuneConfig()

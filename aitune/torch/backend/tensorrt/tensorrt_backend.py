@@ -30,7 +30,11 @@ from aitune.torch.backend.backend import (
     ModuleFormat,
 )
 from aitune.torch.backend.tensorrt.cuda_graphs import CudaGraphCachePolicy, TensorRTCudaGraphCache
-from aitune.torch.backend.tensorrt.onnx_autocast import ONNXAutoCast, ONNXAutoCastConfig
+from aitune.torch.backend.tensorrt.onnx_autocast import (
+    ONNXAutoCast,
+    ONNXAutoCastConfig,
+    autocast_uses_calibration_data,
+)
 from aitune.torch.backend.tensorrt.onnx_quantization import ONNXQuantizationConfig, ONNXQuantizer
 from aitune.torch.backend.tensorrt.tensorrt_builder import TensorRTBuilder
 from aitune.torch.backend.tensorrt.tensorrt_profile import TensorRTProfile
@@ -276,6 +280,8 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         if isinstance(config, ONNXQuantizationConfig) and config.calibration_method == "rtn_dq":
             # rtn_dq sets weight scales from the weights alone; it never reads the samples.
             return False
+        if isinstance(config, ONNXAutoCastConfig):
+            return autocast_uses_calibration_data()
         return config is not None
 
     def artifact(self) -> DeploymentArtifact:

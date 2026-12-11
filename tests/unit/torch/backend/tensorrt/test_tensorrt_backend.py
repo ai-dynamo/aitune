@@ -1657,16 +1657,28 @@ def test_tensorrt_config_torch_quantization_round_trip():
 
 
 @pytest.mark.parametrize(
-    ("quantization_config", "expected"),
+    ("quantization_config", "expected", "autocast_uses_calibration"),
     [
-        (None, False),
-        (TorchQuantizationConfig(), True),
-        (ONNXQuantizationConfig(precision="int8"), True),
-        (ONNXQuantizationConfig(precision="int4", calibration_method="rtn_dq"), False),
-        (ONNXAutoCastConfig(), True),
+        pytest.param(None, False, None, id="no-quantization"),
+        pytest.param(TorchQuantizationConfig(), True, None, id="torch-quantization"),
+        pytest.param(ONNXQuantizationConfig(precision="int8"), True, None, id="onnx-quantization"),
+        pytest.param(
+            ONNXQuantizationConfig(precision="int4", calibration_method="rtn_dq"),
+            False,
+            None,
+            id="rtn-dq",
+        ),
+        pytest.param(ONNXAutoCastConfig(), False, False, id="autocast-without-calibration"),
+        pytest.param(ONNXAutoCastConfig(), True, True, id="autocast-with-calibration"),
     ],
 )
-def test_tensorrt_calibrates(quantization_config, expected):
+def test_tensorrt_calibrates(quantization_config, expected, autocast_uses_calibration, monkeypatch):
+    if autocast_uses_calibration is not None:
+        monkeypatch.setattr(
+            "aitune.torch.backend.tensorrt.tensorrt_backend.autocast_uses_calibration_data",
+            lambda: autocast_uses_calibration,
+        )
+
     backend = TensorRTBackend(config=TensorRTBackendConfig(quantization_config=quantization_config))
 
     assert backend.calibrates() is expected
