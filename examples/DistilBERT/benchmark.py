@@ -14,7 +14,7 @@ from time import perf_counter
 
 import onnxruntime as ort
 import torch
-from generator import DATA_PATH, MODEL_ID, REVISION, TOKEN_LENGTHS, FiQABatches
+from generator import DATA_PATH, MODEL_ID, REVISION, TOKEN_LENGTHS, TRT_DEFAULT, FiQABatches, pad_trt_default
 from tabulate import tabulate
 from tune import BACKENDS_CONFIG, configure_precision, get_backend
 
@@ -193,6 +193,8 @@ def _replay(
         report: dict = {"load_seconds": perf_counter() - start}
         cases = []
         for width, batch in batches.items():
+            if name == TRT_DEFAULT:
+                batch = pad_trt_default(batch)
             case = _benchmark(name, module, batch, width, repeats, batch_size, backend, trt_timings)
             if backend is not None:
                 context = backend._context
@@ -283,7 +285,7 @@ def _summarize_buckets(
         bucket = {
             "backend": name,
             "min_length": low,
-            "midpoint": opt if len(profiles) > 1 else (low + high) // 2,
+            "midpoint": opt,
             "max_length": high,
             "samples_per_second": 1000 * batch_size * calls / elapsed_ms,
         }

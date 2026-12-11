@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 
 import torch
+from generator import TRT_DEFAULT, pad_trt_default
 
 from aitune.torch import LocalTorchStorage, Module, load
 from aitune.torch.module import onnx_checkpoint_placeholder
@@ -35,10 +36,12 @@ def main() -> None:
         raise RuntimeError(f"{checkpoint} did not load a tuned module")
 
     input_ids = torch.full((args.batch_size, args.seq_len), 4, device="cuda", dtype=torch.long)
-    attention_mask = torch.ones_like(input_ids)
+    batch = {"input_ids": input_ids, "attention_mask": torch.ones_like(input_ids)}
+    if args.backend == TRT_DEFAULT:
+        batch = pad_trt_default(batch)
     for _ in range(args.warmup):
-        model(input_ids=input_ids, attention_mask=attention_mask)
-    logits = model(input_ids=input_ids, attention_mask=attention_mask)
+        model(**batch)
+    logits = model(**batch)[:, : args.seq_len]
     torch.cuda.synchronize()
     print(f"Logits shape: {tuple(logits.shape)}")
 

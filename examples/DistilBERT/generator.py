@@ -13,6 +13,15 @@ DATA_PATH = Path(__file__).resolve().parent / "data" / "fiqa_5_256.jsonl"
 MODEL_ID = "distilbert/distilbert-base-cased"
 REVISION = "6ea81172465e8b0ad3fddeed32b986cdcdcffcf0"
 TOKEN_LENGTHS = range(5, 256)
+TRT_DEFAULT = "trt-default"
+TRT_DEFAULT_LENGTHS = (32, 64, 256)
+
+
+def pad_trt_default(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    padding = TRT_DEFAULT_LENGTHS[0] - batch["input_ids"].shape[1]
+    if padding <= 0:
+        return batch
+    return {name: torch.nn.functional.pad(tensor, (0, padding)) for name, tensor in batch.items()}
 
 
 class FiQABatches:

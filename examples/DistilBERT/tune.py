@@ -9,7 +9,7 @@ from pathlib import Path
 from time import perf_counter
 
 import torch
-from generator import MODEL_ID, REVISION, TOKEN_LENGTHS, FiQABatches
+from generator import MODEL_ID, REVISION, TOKEN_LENGTHS, TRT_DEFAULT, TRT_DEFAULT_LENGTHS, FiQABatches
 from torch import nn
 from transformers import DistilBertForMaskedLM
 
@@ -23,6 +23,7 @@ from aitune.torch.backend import (
     TensorRTBackend,
     TensorRTBackendConfig,
     TensorRTBucketStrategy,
+    TensorRTProfile,
 )
 from aitune.torch.backend.tensorrt import ONNXAutoCastConfig
 from aitune.torch.config import config as global_config
@@ -33,27 +34,22 @@ from aitune.torch.module_registry import MODULE_REGISTRY
 BACKENDS_CONFIG = {
     "4_buckets": {
         "ait-ort-cuda": None,
-        "trt-default": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=1),
+        TRT_DEFAULT: None,
         "trt-linear-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=4),
         "trt-log-4": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=4),
     },
     "8_buckets": {
         "ait-ort-cuda": None,
-        "trt-default": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=1),
+        TRT_DEFAULT: None,
         "trt-linear-8": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=8),
         "trt-log-8": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=8),
     },
     "16_buckets": {
         "ait-ort-cuda": None,
-        "trt-default": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=1),
+        TRT_DEFAULT: None,
         "trt-linear-16": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=16),
         "trt-log-16": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=16),
     },
-    # "trt-manual-3": [
-    #     TensorRTProfile().add_input_shape("input_ids", (32, 32), (32, 64), (32, 96)).add_input_shape("attention_mask", (32, 32), (32, 64), (32, 96)),
-    #     TensorRTProfile().add_input_shape("input_ids", (32, 96), (32, 96), (32, 128)).add_input_shape("attention_mask", (32, 96), (32, 96), (32, 128)),
-    #     TensorRTProfile().add_input_shape("input_ids", (32, 128), (32, 192), (32, 256)).add_input_shape("attention_mask", (32, 128), (32, 192), (32, 256)),
-    # ],
 }
 
 
@@ -70,6 +66,14 @@ class DistilBERT(nn.Module):
 
     def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
         return self.encoder(input_ids=input_ids, attention_mask=attention_mask)[0]
+
+
+def default_profile(batch_size: int) -> list[TensorRTProfile]:
+    minimum, optimum, maximum = ((batch_size, width) for width in TRT_DEFAULT_LENGTHS)
+    profile = TensorRTProfile()
+    for input_name in ("input_ids", "attention_mask"):
+        profile.add_input_shape(input_name, minimum, optimum, maximum)
+    return [profile]
 
 
 @torch.no_grad()
@@ -103,7 +107,11 @@ def main() -> None:
 
     configure_precision()
     generator = FiQABatches()
-    widths = (TOKEN_LENGTHS.start, TOKEN_LENGTHS.stop - 1)
+    widths = (
+        (TRT_DEFAULT_LENGTHS[0], TOKEN_LENGTHS.stop - 1)
+        if name == TRT_DEFAULT
+        else (TOKEN_LENGTHS.start, TOKEN_LENGTHS.stop - 1)
+    )
     samples = DynamicShapeDataset([
         {key: value[0] for key, value in generator.fixed_batch(1, width).items()} for width in widths
     ])
@@ -113,7 +121,7 @@ def main() -> None:
     eager = DistilBERT().eval().to("cuda")
     storage = LocalTorchStorage(base_folder=args.output, remove_checkpoint_after_tune=True)
     if name in available_backends:
-        profiles = available_backends[name]
+        profiles = default_profile(batch_size) if name == TRT_DEFAULT else available_backends[name]
         if profiles is None:
             backend = ONNXRuntimeBackend(
                 ONNXRuntimeBackendConfig(

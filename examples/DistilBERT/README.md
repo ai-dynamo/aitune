@@ -14,7 +14,7 @@ without `token_type_ids`, and supports up to 512 positions.
 | Backend | Execution path |
 |---|---|
 | `ait-ort-cuda` | PyTorch → ONNX → ONNX Runtime CUDA |
-| `trt-default` | PyTorch → ONNX → TensorRT with one dynamic profile |
+| `trt-default` | PyTorch → ONNX → TensorRT with one explicit min/opt/max profile: BS×32, BS×64, BS×256 |
 | `trt-linear-4` | PyTorch → ONNX → TensorRT with four linear buckets |
 | `trt-log-4` | PyTorch → ONNX → TensorRT with four logarithmic buckets |
 
@@ -31,7 +31,9 @@ python start.py --name baseline --backend-cfg-name 4_buckets --batch-size 32
 
 The benchmark repeats one [FiQA](../ModernBERT/README.md) passage per batch at batch size 32.
 The bundled dataset contains one passage for every DistilBERT sequence length from 5 through 255,
-including special tokens, so the sweep needs no padding or truncation.
+including special tokens. Only `trt-default` pads shorter inputs to 32 tokens with zero
+token IDs and a zero attention mask on padded positions. Padding is prepared before timing;
+reported sequence lengths and token throughput count only unpadded tokens.
 By default, it measures 12 calls after four warmup calls at each length. Pass `--repeats N`
 to `benchmark.py` to change the count. The launcher measures wall-clock time for all backends.
 For standalone TensorRT measurements, `--trt-timings` measures engine execution or CUDA graph
