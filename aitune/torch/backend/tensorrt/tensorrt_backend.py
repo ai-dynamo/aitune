@@ -30,11 +30,7 @@ from aitune.torch.backend.backend import (
     ModuleFormat,
 )
 from aitune.torch.backend.tensorrt.cuda_graphs import CudaGraphCachePolicy, TensorRTCudaGraphCache
-from aitune.torch.backend.tensorrt.onnx_autocast import (
-    ONNXAutoCast,
-    ONNXAutoCastConfig,
-    autocast_uses_calibration_data,
-)
+from aitune.torch.backend.tensorrt.onnx_autocast import ONNXAutoCast, ONNXAutoCastConfig
 from aitune.torch.backend.tensorrt.onnx_quantization import ONNXQuantizationConfig, ONNXQuantizer
 from aitune.torch.backend.tensorrt.tensorrt_builder import TensorRTBuilder
 from aitune.torch.backend.tensorrt.tensorrt_profile import TensorRTProfile
@@ -281,7 +277,9 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             # rtn_dq sets weight scales from the weights alone; it never reads the samples.
             return False
         if isinstance(config, ONNXAutoCastConfig):
-            return autocast_uses_calibration_data()
+            # ModelOpt reads autocast calibration data as one batch that must match the ONNX input shape,
+            # so autocast keeps using the stored samples.
+            return False
         return config is not None
 
     def artifact(self) -> DeploymentArtifact:
@@ -383,7 +381,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             )
         elif isinstance(quantization_config, ONNXAutoCastConfig):
             engine_path = self._build_modelopt_onnx_autocast(
-                module, graph_spec, samples, cache_dir, quantization_config, calibration_samples=calibration_samples
+                module, graph_spec, samples, cache_dir, quantization_config
             )
         else:
             engine_path = self._build_standard(module, graph_spec, samples, cache_dir)
@@ -569,8 +567,6 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         samples: Sequence[Sample],
         cache_dir: Path,
         quantization_config: ONNXAutoCastConfig,
-        *,
-        calibration_samples: Sequence[Sample],
     ) -> Path:
         """Build the TensorRT model.
 
@@ -583,7 +579,6 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             samples: Recorded samples for the model.
             cache_dir (Path): The cache directory to store the TensorRT model.
             quantization_config (ONNXAutoCastConfig): The quantization configuration.
-            calibration_samples: Samples used only for ONNX autocast calibration.
         """
         try:
             onnx_path = self._export_onnx(module, graph_spec, samples[0], cache_dir)
@@ -602,7 +597,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                     input_onnx_path=onnx_path,
                     output_path=onnx_path_autocasted,
                     config=quantization_config,
-                    samples=calibration_samples,
+                    samples=samples,
                     graph_spec=graph_spec,
                 )
                 result["onnx_size_bytes"] = onnx_path_autocasted.stat().st_size

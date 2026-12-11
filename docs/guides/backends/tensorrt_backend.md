@@ -281,6 +281,8 @@ To recalibrate a tuned module, for example on new data, call `module.enable_reco
 
 In JIT tuning mode, AITune doesn't record calibration samples yet, so a quantizing TensorRT backend calibrates on the stored samples.
 
+ONNX autocast (`ONNXAutoCastConfig`) also uses the stored samples. ModelOpt reads its calibration data as one batch that must match the ONNX input shape, so AITune can't pass it several recorded calls.
+
 ### enable_tf32
 
 Enable TF32 tensor cores on Ampere+ GPUs.

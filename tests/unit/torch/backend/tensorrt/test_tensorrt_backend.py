@@ -1657,28 +1657,16 @@ def test_tensorrt_config_torch_quantization_round_trip():
 
 
 @pytest.mark.parametrize(
-    ("quantization_config", "expected", "autocast_uses_calibration"),
+    ("quantization_config", "expected"),
     [
-        pytest.param(None, False, None, id="no-quantization"),
-        pytest.param(TorchQuantizationConfig(), True, None, id="torch-quantization"),
-        pytest.param(ONNXQuantizationConfig(precision="int8"), True, None, id="onnx-quantization"),
-        pytest.param(
-            ONNXQuantizationConfig(precision="int4", calibration_method="rtn_dq"),
-            False,
-            None,
-            id="rtn-dq",
-        ),
-        pytest.param(ONNXAutoCastConfig(), False, False, id="autocast-without-calibration"),
-        pytest.param(ONNXAutoCastConfig(), True, True, id="autocast-with-calibration"),
+        pytest.param(None, False, id="no-quantization"),
+        pytest.param(TorchQuantizationConfig(), True, id="torch-quantization"),
+        pytest.param(ONNXQuantizationConfig(precision="int8"), True, id="onnx-quantization"),
+        pytest.param(ONNXQuantizationConfig(precision="int4", calibration_method="rtn_dq"), False, id="rtn-dq"),
+        pytest.param(ONNXAutoCastConfig(), False, id="autocast"),
     ],
 )
-def test_tensorrt_calibrates(quantization_config, expected, autocast_uses_calibration, monkeypatch):
-    if autocast_uses_calibration is not None:
-        monkeypatch.setattr(
-            "aitune.torch.backend.tensorrt.tensorrt_backend.autocast_uses_calibration_data",
-            lambda: autocast_uses_calibration,
-        )
-
+def test_tensorrt_calibrates(quantization_config, expected):
     backend = TensorRTBackend(config=TensorRTBackendConfig(quantization_config=quantization_config))
 
     assert backend.calibrates() is expected
@@ -1771,6 +1759,39 @@ def test_build_uses_calibration_store_for_quantization_and_warmup_for_profiles(
     assert mock_quantizer.return_value.quantize.call_args.kwargs["samples"] is calibration_samples
     get_profiles.assert_called_once_with(graph_spec=graph_spec, samples=warmup_samples)
     assert caplog.messages.count(ONE_CALL_MESSAGE) == 1
+
+
+def test_build_autocast_uses_stored_samples_when_calibration_store_exists(mock_tensorrt_components, mocker, tmp_path):
+    """Autocast passes ModelOpt one batch, so a calibration set of several calls must not reach it."""
+    mock_autocast = mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.ONNXAutoCast")
+    engine_path, onnx_path = _stub_ptq_engine(tmp_path)
+    autocast_onnx_path = tmp_path / "autocast.onnx"
+    autocast_onnx_path.touch()
+    profiles_path = tmp_path / "profiles.json"
+    profiles_path.touch()
+    mock_autocast.return_value.autocast.return_value = autocast_onnx_path
+    mocker.patch.object(TensorRTBackend, "_export_onnx", return_value=onnx_path)
+    mocker.patch.object(TensorRTBackend, "_prepare_onnx_model_path", return_value=autocast_onnx_path)
+    mocker.patch.object(TensorRTBackend, "_prepare_trt_engine_path", return_value=engine_path)
+    mocker.patch.object(TensorRTBackend, "get_profiles", return_value=[])
+    mocker.patch.object(TensorRTBackend, "_save_trt_optimization_profiles", return_value=profiles_path)
+    mocker.patch.object(TensorRTBackend, "_activate")
+    mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.cuda_set_device")
+    mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.move_module_to_device")
+    mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.offload")
+
+    model = ToyTorchModel()
+    graph_spec = model.graph_spec(device="cpu")
+    stored_samples = SampleStore.from_samples(model.samples(batch_sizes=[2], device="cpu"), tmp_path, "samples")
+    stored_samples.calibration = SampleStore.from_samples(
+        model.samples(batch_sizes=[2, 2], device="cpu"), tmp_path, "calibration_samples"
+    )
+    backend = TensorRTBackend(config=TensorRTBackendConfig(quantization_config=ONNXAutoCastConfig()))
+    backend._device = torch.device("cuda")
+
+    backend._build(model, graph_spec, stored_samples, tmp_path)
+
+    assert mock_autocast.return_value.autocast.call_args.kwargs["samples"] is stored_samples
 
 
 @pytest.mark.parametrize(
