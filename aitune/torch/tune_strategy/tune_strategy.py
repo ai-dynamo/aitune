@@ -252,6 +252,17 @@ class TuneStrategy(ABC):
                 return built_backend
 
             log("❌ backend %s failed (log file: %s)", failure_phase, log_file, depth=2, sink=self._sink)
+            if type(backend).__name__ == "TorchTensorRTJitBackend" and name in {
+                "profiled-projection",
+                "discovered-projection",
+            }:
+                log(
+                    "TORCH29 DIAGNOSTIC %s: %s: %s",
+                    name,
+                    type(local_error).__name__,
+                    local_error,
+                    sink=self._sink,
+                )
             if built_backend.is_active:
                 built_backend.deactivate()
             # A failed backend may leave an ordinarily placed module on CPU.
