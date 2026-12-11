@@ -38,7 +38,8 @@ articles, and such.
 
 The best way to propose a feature is to use the
 [feature request form](https://github.com/ai-dynamo/aitune/issues/new?template=feature_request.yml).
-For other feedback, [open an issue](https://github.com/ai-dynamo/aitune/issues).
+For questions or other feedback, use the
+[general feedback form](https://github.com/ai-dynamo/aitune/issues/new?template=general_feedback.yml).
 
 If you are proposing a feature:
 

@@ -6,7 +6,8 @@
 
 <!-- Explain what changed and why. For a feature or fix, describe the resulting behavior.
 For docs, maintenance, or CI, identify the affected guide, dependency, tooling, or workflow.
-Include design constraints or tradeoffs when relevant. -->
+Include design constraints or tradeoffs when relevant.
+Link related issues when available. Use "Closes #123" only when this PR resolves the issue. -->
 
 ## Context (optional)
 
@@ -17,10 +18,6 @@ Public links and relevant module structure, inputs, outputs, or cache behavior h
 If you prefer not to share model details, you can provide a small, runnable toy model that
 reproduces the behavior with the relevant module structure, inputs, outputs, or cache updates.
 Remove this section if it adds no context. -->
-
-## Related issues
-
-<!-- Link related issues. Use "Closes #123" only when this PR resolves the issue. Write "None" if unrelated. -->
 
 ## Validation
 

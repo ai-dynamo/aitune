@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+name: General feedback
+description: Ask a question or share other feedback about AITune.
+body:
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Question or feedback
+      description: Describe what you would like to ask or share. Include any relevant context or links.
+    validations:
+      required: true
