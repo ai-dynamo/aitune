@@ -26,6 +26,7 @@ from aitune.torch.backend import (
     TorchTensorRTAotBackend,
     TorchTensorRTJitBackend,
 )
+from aitune.torch.task.correctness import CorrectnessTensorShapeError
 from tests.functional_ci.lifecycle import TENSORRT_FP32, Tolerance
 
 Tag = Literal[
@@ -68,6 +69,29 @@ TORCH_TENSORRT_SYMINT_XFAIL = pytest.mark.xfail(
     reason=TORCH_TENSORRT_SYMINT_REASON,
     raises=TORCH_TENSORRT_SYMINT_COMPILER_ERROR,
     strict=True,
+)
+TORCH_TENSORRT_2_9_TO_2_11 = TORCH_TENSORRT_VERSION is not None and (2, 9) <= TORCH_TENSORRT_VERSION.release[:2] < (
+    2,
+    12,
+)
+TORCH_TENSORRT_CACHE_BROADCAST_ERROR = pytest.RaisesExc(
+    ValueError, match=r"^Cannot broadcast \(1, 2, 1, 32\) to \(1, 1, 2, 32\)(?:\n|$)"
+)
+TORCH_TENSORRT_CACHE_AOT_RAISES = pytest.RaisesExc(
+    check=lambda error: (
+        isinstance(error, (RuntimeError, IndexError, AssertionError))
+        or (TORCH_TENSORRT_2_9_TO_2_11 and TORCH_TENSORRT_CACHE_BROADCAST_ERROR.matches(error))
+    ),
+)
+TORCH_TENSORRT_CACHE_JIT_RAISES = pytest.RaisesExc(
+    check=lambda error: (
+        isinstance(error, (CorrectnessTensorShapeError, AssertionError))
+        or (
+            TORCH_TENSORRT_2_9_TO_2_11
+            and isinstance(error, BackendCompilerFailed)
+            and TORCH_TENSORRT_CACHE_BROADCAST_ERROR.matches(error.inner_exception)
+        )
+    ),
 )
 
 
