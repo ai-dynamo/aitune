@@ -14,7 +14,7 @@ from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.jit.tune import deferred
 from aitune.torch.module.tuned_module import TunedModule
-from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.backends import TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL, BackendCase, with_backends
 from tests.functional_ci.lifecycle import assert_matches_eager
 from tests.functional_ci.models import make_input, make_mlp
 
@@ -40,7 +40,7 @@ class JitMLP(nn.Module):
     "strategies.one-backend/jit-tune",
 )
 @pytest.mark.parametrize("mode", [JITMode.TUNE_EAGER, JITMode.TUNE_DEFERRED], ids=lambda mode: mode.value)
-@with_backends("base")
+@with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL})
 def test_jit_tuning(case: BackendCase, mode: JITMode, device: torch.device):
     """Record two batch sizes, tune in the requested mode, then serve an unseen in-range batch size."""
     backend, tolerance = case.factory(), case.tolerance
