@@ -4,6 +4,7 @@
 
 from pathlib import Path
 
+import onnx
 import pytest
 import torch
 from polygraphy.backend.trt import Profile
@@ -1059,6 +1060,31 @@ def test_get_profiles_single_profile():
     assert pr[input_name].max == (4, IN_FEATURES)
 
 
+def test_legacy_export_profiles_omit_pruned_inputs(tmp_path):
+    """Keep profiles aligned with the inputs retained by legacy ONNX export.
+
+    Args:
+        tmp_path: Directory for the ONNX graph with a pruned input.
+
+    Returns:
+        None.
+    """
+    module = torch.nn.Linear(IN_FEATURES, OUT_FEATURES)
+    x = torch.randn(2, IN_FEATURES)
+    sample = ((x, x.clone()), {})
+    graph_spec = make_graph_spec(_two_inputs, sample, x)
+    input_info = onnx.helper.make_tensor_value_info("input_x", onnx.TensorProto.FLOAT, x.shape)
+    graph = onnx.helper.make_graph([], "pruned", [input_info], [input_info])
+    onnx_path = tmp_path / "pruned.onnx"
+    onnx.save(onnx.helper.make_model(graph), onnx_path)
+
+    backend = TensorRTBackend(TensorRTBackendConfig(use_dynamo=False))
+    (profile,) = backend._get_export_profiles(module, graph_spec, [sample], onnx_path)
+
+    assert set(profile) == {"input_x"}
+    assert profile["input_x"].opt == x.shape
+
+
 def test_get_profiles_uses_explicit_shape_range():
     backend = TensorRTBackend()
     sample = ((torch.randn(2, IN_FEATURES),), {})
@@ -1408,6 +1434,39 @@ def test_set_input_tensors_rejects_invalid_address(mocker):
 
     with pytest.raises(RuntimeError, match="TensorRT rejected the address for input 'args_0'"):
         backend._set_input_tensors({"args_0": tensor})
+
+
+def test_set_input_tensors_binds_empty_buffers_at_distinct_non_null_addresses(mocker):
+    """Keep empty input addresses distinct, stable, and shared with their aliased outputs.
+
+    Args:
+        mocker: Fixture for the TensorRT execution context and null-pointer input tensor.
+
+    Returns:
+        None.
+    """
+    backend = TensorRTBackend(TensorRTBackendConfig(use_cuda_graphs=False))
+    backend._context = mocker.MagicMock()
+    backend._output_input_aliases = {"aliased_output": "keys"}
+    empty = mocker.MagicMock(shape=(0,), dtype=torch.float32, is_cuda=True)
+    empty.is_contiguous.return_value = True
+    empty.data_ptr.return_value = 0
+    empty.new_empty.side_effect = torch.empty
+    inputs = {"keys": empty, "values": empty}
+
+    backend._set_input_tensors(inputs)
+    first_addresses = dict(call.args for call in backend._context.set_tensor_address.call_args_list)
+    backend._context.set_tensor_address.reset_mock()
+    backend._set_input_tensors(inputs)
+    repeated_addresses = dict(call.args for call in backend._context.set_tensor_address.call_args_list)
+
+    assert first_addresses["keys"] != 0
+    assert first_addresses["values"] != 0
+    assert first_addresses["keys"] != first_addresses["values"]
+    assert first_addresses["aliased_output"] == first_addresses["keys"]
+    assert repeated_addresses == first_addresses
+    backend._context.set_input_shape.assert_any_call("keys", (0,))
+    assert backend._aliased_outputs["aliased_output"] is empty
 
 
 def test_infer_selects_optimization_profile_before_setting_inputs(mocker):
