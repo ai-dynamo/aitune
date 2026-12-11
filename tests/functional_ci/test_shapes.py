@@ -22,7 +22,7 @@ from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.tuned_module import TunedModule
 from tests.functional_ci.backends import (
     BACKENDS,
-    TORCH_TENSORRT_2_9_TO_2_10,
+    TORCH_TENSORRT_2_8_TO_2_10,
     TORCH_TENSORRT_2_11,
     TORCH_TENSORRT_SYMINT_REASON,
     TORCH_TENSORRT_SYMINT_XFAIL,
@@ -37,15 +37,15 @@ from tests.functional_ci.models import IN_FEATURES, make_image_model, make_input
 from tests.functional_ci.test_jit import JitMLP
 
 TORCH_2_8_TO_2_10 = Version(torch.__version__).release[:2] in ((2, 8), (2, 9), (2, 10))
-TORCH_TENSORRT_SYMINT_REMOVAL_REASON = "Torch-TensorRT 2.9–2.10 removes SymInt input indices in ascending order"
+TORCH_TENSORRT_SYMINT_REMOVAL_REASON = "Torch-TensorRT 2.8–2.10 removes SymInt input indices in ascending order"
 TORCH_TENSORRT_SYMINT_REMOVAL_XFAIL = pytest.mark.xfail(
-    TORCH_TENSORRT_2_9_TO_2_10,
+    TORCH_TENSORRT_2_8_TO_2_10,
     reason=TORCH_TENSORRT_SYMINT_REMOVAL_REASON,
     raises=pytest.RaisesExc(BackendCompilerFailed, match=r"IndexError: pop index out of range"),
     strict=True,
 )
 TORCH_TENSORRT_SYMINT_REMOVAL_FALLBACK_XFAIL = pytest.mark.xfail(
-    TORCH_TENSORRT_2_9_TO_2_10,
+    TORCH_TENSORRT_2_8_TO_2_10,
     reason=TORCH_TENSORRT_SYMINT_REMOVAL_REASON,
     raises=AssertionError,
     strict=True,
