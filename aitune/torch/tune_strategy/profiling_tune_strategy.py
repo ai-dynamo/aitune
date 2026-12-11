@@ -290,9 +290,7 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
                 sink=self._sink,
             )
 
-        batching = graph_spec.input_spec.has_batch_axis() and graph_spec.get_max_batch_size() > 1
-        max_batch_size = graph_spec.get_max_batch_size()
-        profiling_cfg = self._get_profiling_config(batching, max_batch_size)
+        profiling_cfg = self._get_graph_profiling_config(graph_spec)
 
         baseline_cache_dir = cache_dir / "baseline"
         shutil.rmtree(baseline_cache_dir, ignore_errors=True)
@@ -350,10 +348,7 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
             graph_spec.name,
             sink=self._sink,
         )
-        batching = graph_spec.input_spec.has_batch_axis() and graph_spec.get_max_batch_size() > 1
-        max_batch_size = graph_spec.get_max_batch_size()
-
-        best = self._run_backends(module, name, graph_spec, samples, device, cache_dir, batching, max_batch_size)
+        best = self._run_backends(module, name, graph_spec, samples, device, cache_dir)
         winner = self._resolve_winner(best)
         winner.backend.activate()
         log("🎯 Strategy %s execution finished:", self.__class__.__name__, sink=self._sink)
@@ -387,13 +382,12 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
         samples: SampleStore,
         device: torch.device,
         cache_dir: Path,
-        batching: bool,
-        max_batch_size: int,
     ) -> _TuneCandidate | None:
         """Builds, validates, and profiles each backend; returns the best candidate but inactive."""
         best: _TuneCandidate | None = None
 
         for backend in self._backends:
+            profiling_cfg = self._get_graph_profiling_config(graph_spec)
             log_file = self._log_file(cache_dir / backend.key(), "build.log")
             built = self._build_and_validate_backend(backend, module, name, graph_spec, samples, device, cache_dir)
             if built is None:
@@ -403,7 +397,7 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
                 name,
                 graph_spec,
                 samples,
-                self._get_profiling_config(batching, max_batch_size),
+                profiling_cfg,
             )
             if built.is_active:
                 built.deactivate()
@@ -553,10 +547,22 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
             return
         log(msg, sink=self._sink)
 
-    def _get_profiling_config(self, batching: bool, max_batch_size: int) -> ProfilingConfig:
-        """Gets profiling configuration."""
+    def _get_graph_profiling_config(self, graph_spec: GraphSpec) -> ProfilingConfig:
+        """Use the same logical input bounds as export-sample preparation."""
+        shared_range = graph_spec.batch_size_range() if graph_spec.input_spec.has_batch_axis() else None
+        min_batch_size, max_batch_size = shared_range or (1, 1)
+        return self._get_profiling_config(
+            batching=shared_range is not None and max_batch_size > 1,
+            min_batch_size=min_batch_size,
+            max_batch_size=max_batch_size,
+        )
+
+    def _get_profiling_config(self, batching: bool, min_batch_size: int, max_batch_size: int) -> ProfilingConfig:
+        """Keep sweep candidates inside the shared logical range, falling back to its maximum."""
         batch_sizes = sorted({
-            batch_size for batch_size in self.profiling_config.batch_sizes if batch_size <= max_batch_size
+            batch_size
+            for batch_size in self.profiling_config.batch_sizes
+            if min_batch_size <= batch_size <= max_batch_size
         })
         return replace(
             self.profiling_config,

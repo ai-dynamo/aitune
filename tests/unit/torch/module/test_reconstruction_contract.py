@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Correctness tests for the complete restoration contract."""
 
+import pickle
 from collections import namedtuple
 from dataclasses import dataclass
 from typing import Any
@@ -9,17 +10,102 @@ from typing import Any
 import pytest
 import torch
 
-from aitune.torch.module.forward_effects_spec import ForwardEffectsCapture
+from aitune.torch.module.forward_effects_spec import ForwardEffectsCapture, ForwardEffectsSpec
 from aitune.torch.module.forward_signature import ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import Locator, ObjectType
 from aitune.torch.module.sample_metadata import SampleMetadata
+from tests.functional_ci.test_ordered_outputs import OrderedOutput
 
 
 @dataclass
 class Result:
     values: Any
     metadata: list
+
+
+@pytest.mark.parametrize("pooled_first", [False, True], ids=["hidden-first", "pooled-first"])
+@pytest.mark.parametrize("reordered", [False, True], ids=["field-order", "custom-order"])
+@pytest.mark.parametrize("serialization", ["none", "pickle", "dict"])
+def test_ordered_output_reconstruction_preserves_positional_and_named_access(pooled_first, reordered, serialization):
+    hidden = torch.ones(2, 3, 4)
+    pooled = torch.ones(2, 4)
+    states = (hidden * 0.5, hidden)
+    output = OrderedOutput(hidden=hidden, pooled=pooled, states=states, pooled_first=pooled_first)
+    if reordered:
+        output.move_to_end(next(iter(output)))
+    original_keys = tuple(output.keys())
+    metadata = SampleMetadata.from_outputs(output)
+    template = metadata.without_tensors(output)
+    assert type(template) is type(output)
+    assert tuple(template.keys()) == original_keys
+    assert all(locator.get_value(template) is None for locator, _ in metadata.tensor_data)
+    effects = ForwardEffectsSpec(output_template=template)
+    if serialization == "pickle":
+        metadata, effects = pickle.loads(pickle.dumps((metadata, effects)))
+    elif serialization == "dict":
+        metadata = SampleMetadata.from_dict(pickle.loads(pickle.dumps(metadata.to_dict())))
+        effects = pickle.loads(pickle.dumps(effects))
+    template = effects.output_template
+    # A loaded template may have reordered itself. Metadata must restore the original schema
+    # without changing that template, which remains reusable content for subsequent calls.
+    template_keys = tuple(template.keys())
+
+    # Reuse the tensor-free template as backends do, with distinct results on consecutive calls.
+    for offset in (2, 3):
+        replacements = tuple(tensor + offset for tensor in metadata.flatten_tensors(output))
+        restored = effects.restore_outputs(replacements, {}, metadata)
+
+        assert type(restored) is type(output)
+        assert tuple(restored.keys()) == original_keys
+        assert tuple(template.keys()) == template_keys
+        assert tuple(output.keys()) == original_keys
+        assert restored.optional is None
+        for index, key in enumerate(output):
+            assert restored[index] is restored[key]
+            assert restored[key] is getattr(restored, key)
+        assert isinstance(restored[0], torch.Tensor)
+        for actual, replacement in zip(metadata.flatten_tensors(restored), replacements, strict=True):
+            assert actual is replacement
+
+
+@pytest.mark.parametrize("checkpointed", [False, True], ids=["in-memory", "checkpoint"])
+def test_nested_ordered_outputs_preserve_order_and_shared_containers(checkpointed):
+    hidden = torch.ones(2, 3, 4)
+    ordered_output = OrderedOutput(hidden=hidden, pooled=hidden.mean(dim=1), states=(hidden * 0.5, hidden))
+    ordered_output.move_to_end("hidden")
+    original_keys = tuple(ordered_output.keys())
+    output = Result({"outputs": [ordered_output, ordered_output]}, [{"labels": []}])
+    metadata = SampleMetadata.from_outputs(output)
+    template = metadata.without_tensors(output)
+    assert tuple(template.values["outputs"][0].keys()) == original_keys
+    effects = ForwardEffectsSpec(output_template=template)
+    if checkpointed:
+        metadata, effects = pickle.loads(pickle.dumps((metadata, effects)))
+    template = effects.output_template
+
+    previous = None
+    for offset in (2, 3):
+        # Both paths reach the same output, so they receive the same runtime tensors.
+        replacements_by_identity = {id(tensor): tensor + offset for tensor in metadata.flatten_tensors(output)}
+        replacements = tuple(replacements_by_identity[id(tensor)] for tensor in metadata.flatten_tensors(output))
+        restored = effects.restore_outputs(replacements, {}, metadata)
+        first, second = restored.values["outputs"]
+
+        assert first is second
+        assert first is not ordered_output
+        assert first is not template.values["outputs"][0]
+        assert type(first) is OrderedOutput
+        assert tuple(first.keys()) == original_keys
+        for index, key in enumerate(ordered_output):
+            assert first[index] is first[key]
+            assert first[key] is getattr(first, key)
+        torch.testing.assert_close(first.hidden, hidden + offset)
+        if previous is not None:
+            torch.testing.assert_close(previous.hidden, hidden + offset - 1)
+        restored.metadata[0]["labels"].append(offset)
+        assert template.metadata == output.metadata == [{"labels": []}]
+        previous = first
 
 
 @pytest.mark.parametrize("tensor_template", [False, True])

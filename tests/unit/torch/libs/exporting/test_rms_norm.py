@@ -65,10 +65,13 @@ def _export_paths() -> list:
     ]
 
 
-def _export_and_run(tmp_path, model: torch.nn.Module, x: torch.Tensor, use_dynamo: bool) -> torch.Tensor:
+def _export_and_run(
+    tmp_path, model: torch.nn.Module, x: torch.Tensor, use_dynamo: bool, opset_version: int | None = None
+) -> torch.Tensor:
     sample = ((x,), {})
     graph_spec = make_graph_spec(model.forward, sample, model(x))
-    output_path = ONNXExporter(tmp_path / "model.onnx", use_dynamo=use_dynamo).export(model, sample, graph_spec)
+    exporter = ONNXExporter(tmp_path / "model.onnx", use_dynamo=use_dynamo, opset_version=opset_version)
+    output_path = exporter.export(model, sample, graph_spec)
     session = ort.InferenceSession(output_path.as_posix(), providers=["CPUExecutionProvider"])
     (actual,) = session.run(None, {format_tensor_name("x", "input"): x.cpu().numpy()})
     return torch.from_numpy(actual)
@@ -91,6 +94,17 @@ def test_export_matches_torch_rms_norm(tmp_path, device, use_dynamo, dtype, norm
 
     assert actual.dtype == dtype
     torch.testing.assert_close(actual, model(x).cpu())
+
+
+@pytest.mark.parametrize("opset_version", [15, 17])
+def test_trace_export_below_opset_18_matches_torch_rms_norm(tmp_path, opset_version):
+    """Below opset 18, ReduceMean takes the axes as an attribute. Torch in NGC 25.08 exports at opset 17."""
+    model = RMSNorm([4, 16], elementwise_affine=True, eps=1e-6).to(torch.float16).eval()
+    x = torch.randn(2, 4, 16, dtype=torch.float16)
+
+    actual = _export_and_run(tmp_path, model, x, use_dynamo=False, opset_version=opset_version)
+
+    torch.testing.assert_close(actual, model(x))
 
 
 @pytest.mark.parametrize(("model", "use_dynamo"), _export_paths())

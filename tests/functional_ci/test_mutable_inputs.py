@@ -15,7 +15,13 @@ from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
-from tests.functional_ci.backends import BackendCase, tensorrt_backend, with_backends
+from tests.functional_ci.backends import (
+    TORCH_TENSORRT_2_11,
+    TORCH_TENSORRT_SYMINT_COMPILER_ERROR,
+    BackendCase,
+    tensorrt_backend,
+    with_backends,
+)
 from tests.functional_ci.lifecycle import TENSORRT_FP32, pinned_strategy, selected_backend
 from tests.functional_ci.models import seeded
 from tests.toy_models.stateful import update_tensor
@@ -271,8 +277,17 @@ def test_static_inplace_mutable_input_lifecycle(case: BackendCase, device: torch
             reason="Torch-TensorRT AOT serialization rejects batch 1 for dynamic in-place inputs (aitune#190)",
         ),
         "torch-tensorrt-jit": pytest.mark.xfail(
-            reason="Torch-TensorRT JIT drops in-place input writes; related upstream fix: pytorch/TensorRT#4894",
-            raises=AssertionError,
+            reason="Torch-TensorRT JIT drops in-place input writes (pytorch/TensorRT#4894) or fails on SymInt sources "
+            "in 2.11 (pytorch/TensorRT#4183)",
+            raises=(
+                pytest.RaisesExc(
+                    check=lambda error: (
+                        isinstance(error, AssertionError) or TORCH_TENSORRT_SYMINT_COMPILER_ERROR.matches(error)
+                    ),
+                )
+                if TORCH_TENSORRT_2_11
+                else AssertionError
+            ),
             strict=True,
         ),
     },
