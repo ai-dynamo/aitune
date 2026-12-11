@@ -17,7 +17,12 @@ from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
-from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.backends import (
+    TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL,
+    TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL,
+    BackendCase,
+    with_backends,
+)
 from tests.functional_ci.lifecycle import assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import make_input, make_mlp
 
@@ -78,7 +83,7 @@ class OrderedOutputModel(nn.Module):
 
 @pytest.mark.matrix("aot_tuning.models.ordered-outputs", "modes.aot-save-load")
 @pytest.mark.parametrize("pooled_first", [False, True], ids=["hidden-first", "pooled-first"])
-@with_backends("base")
+@with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL})
 def test_ordered_outputs_aot(case: BackendCase, pooled_first: bool, device: torch.device, tmp_path: Path):
     backend = case.factory()
     reference = OrderedOutputModel(device, pooled_first).eval()
@@ -120,7 +125,7 @@ def test_ordered_outputs_aot(case: BackendCase, pooled_first: bool, device: torc
 
 @pytest.mark.matrix("jit_tuning.models.ordered-outputs")
 @pytest.mark.parametrize("pooled_first", [False, True], ids=["hidden-first", "pooled-first"])
-@with_backends("base")
+@with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL})
 def test_ordered_outputs_jit(case: BackendCase, pooled_first: bool, device: torch.device):
     backend = case.factory()
     jit_config.mode = JITMode.TUNE_EAGER

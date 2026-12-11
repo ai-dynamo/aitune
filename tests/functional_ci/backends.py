@@ -26,7 +26,7 @@ from aitune.torch.backend import (
     TorchTensorRTAotBackend,
     TorchTensorRTJitBackend,
 )
-from aitune.torch.task.correctness import CorrectnessTensorShapeError
+from aitune.torch.task.correctness import CorrectnessDynamicShapeError, CorrectnessTensorShapeError
 from tests.functional_ci.lifecycle import TENSORRT_FP32, Tolerance
 
 Tag = Literal[
@@ -60,6 +60,26 @@ def package_version(distribution: str) -> Version | None:
 
 
 TORCH_TENSORRT_VERSION = package_version("torch-tensorrt")
+TORCH_TENSORRT_2_9_TO_2_10 = TORCH_TENSORRT_VERSION is not None and (2, 9) <= TORCH_TENSORRT_VERSION.release[:2] < (
+    2,
+    11,
+)
+TORCH_TENSORRT_UNBOUNDED_RANGE_REASON = "Torch-TensorRT 2.9–2.10 converts an unbounded SymInt upper bound to int"
+TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_2_9_TO_2_10,
+    reason=TORCH_TENSORRT_UNBOUNDED_RANGE_REASON,
+    raises=pytest.RaisesExc(
+        (BackendCompilerFailed, CorrectnessDynamicShapeError),
+        match=r"AttributeError: 'Infinity' object has no attribute '_mpf_'",
+    ),
+    strict=True,
+)
+TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_2_9_TO_2_10,
+    reason=TORCH_TENSORRT_UNBOUNDED_RANGE_REASON,
+    raises=AssertionError,
+    strict=True,
+)
 TORCH_TENSORRT_2_11 = TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION.release[:2] == (2, 11)
 TORCH_TENSORRT_SYMINT_REASON = "Torch-TensorRT 2.11 assumes SymInt sources have local_name (pytorch/TensorRT#4183)"
 TORCH_TENSORRT_SYMINT_ERROR = r"AttributeError: '(?:Dict)?GetItemSource' object has no attribute 'local_name'"
@@ -184,7 +204,9 @@ BACKENDS: dict[str, BackendCase] = {
 }
 
 
-def with_backends(*tags: Tag, marks: Mapping[str, pytest.MarkDecorator] | None = None) -> pytest.MarkDecorator:
+def with_backends(
+    *tags: Tag, marks: Mapping[str, pytest.MarkDecorator | tuple[pytest.MarkDecorator, ...]] | None = None
+) -> pytest.MarkDecorator:
     """Parametrize `case` over backends with all `tags`; raise if none match.
 
     `marks` maps a backend id to marks for that case only, e.g. a strict `pytest.mark.xfail` for a known failure.
