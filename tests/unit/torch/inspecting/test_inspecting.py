@@ -105,6 +105,13 @@ def test_inspect_min_max_random_dataset(simple_model, wrap_in_factory):
     assert factory.dataset is dataset
 
 
+@pytest.mark.parametrize("dataset", [[], torch.utils.data.TensorDataset(torch.empty(0, 10))])
+def test_inspect_rejects_empty_dataset(simple_model, dataset):
+    """Test that inspecting an empty dataset raises a clear error instead of hanging."""
+    with pytest.raises(ValueError, match="Dataset is empty"):
+        inspect(simple_model, dataset, number_of_iterations=4, warmup_iterations=2)
+
+
 def test_inspect_onnx_module_reports_declared_graph(tmp_path):
     path = tmp_path / "double.onnx"
     graph = helper.make_graph(
