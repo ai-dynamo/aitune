@@ -20,6 +20,12 @@ from tests.functional_ci.backends import BackendCase, with_backends
 from tests.functional_ci.lifecycle import Tolerance, pinned_strategy, selected_backend
 from tests.functional_ci.models import make_input, make_mlp
 
+TRACE_BRANCH_XFAIL = pytest.mark.xfail(
+    reason="TorchScript ONNX tracing fixes the data-dependent Python branch to the branch taken by the tuning input",
+    raises=AssertionError,
+    strict=True,
+)
+
 
 class BranchingModel(nn.Module):
     """Run one of two seeded MLPs, picked by the sign of the batch mean."""
@@ -60,6 +66,7 @@ def _assert_both_branches(model: nn.Module | Module, positive: torch.Tensor, tol
 @with_backends(
     "base",
     marks={
+        "tensorrt-trace": TRACE_BRANCH_XFAIL,
         "inductor-aot": pytest.mark.xfail(
             strict=True,
             reason="torch._dynamo.exc.Unsupported: Data-dependent branching",
@@ -83,7 +90,15 @@ def _assert_both_branches(model: nn.Module | Module, positive: torch.Tensor, tol
     },
 )
 def test_graph_break_aot_tunning(case: BackendCase, device: torch.device):
-    """AOT backends without export compile around the branch."""
+    """Check both branches after AOT tuning on positive inputs.
+
+    Args:
+        case: Backend factory and numerical tolerance.
+        device: Device for model weights and inputs.
+
+    Returns:
+        None.
+    """
     backend = case.factory()
     tuned = _wrap(backend, device)
     positive = make_input(device).abs()
@@ -96,6 +111,7 @@ def test_graph_break_aot_tunning(case: BackendCase, device: torch.device):
 @with_backends(
     "base",
     marks={
+        "tensorrt-trace": TRACE_BRANCH_XFAIL,
         "inductor-aot": pytest.mark.xfail(
             strict=True,
             reason="torch._dynamo.exc.Unsupported: Data-dependent branching",
@@ -119,7 +135,15 @@ def test_graph_break_aot_tunning(case: BackendCase, device: torch.device):
     },
 )
 def test_graph_break_jit_tunning(case: BackendCase, device: torch.device):
-    """JIT backends compile the head around the branch."""
+    """Check both branches after JIT tuning on positive inputs.
+
+    Args:
+        case: Backend factory and numerical tolerance.
+        device: Device for model weights and inputs.
+
+    Returns:
+        None.
+    """
     backend = case.factory()
     if isinstance(backend, TorchTensorRTJitBackend):
         from torch_tensorrt.dynamo import CompilationSettings

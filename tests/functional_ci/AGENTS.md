@@ -74,20 +74,21 @@ their own strategies.
 
 The backend id is the pytest parametrize id and the feature-matrix column.
 
-| Backend id | Backend class | Tolerance | Tags (besides `base`) |
-| --- | --- | --- | --- |
-| `torch-eager` | `TorchEagerBackend` | default | - |
-| `inductor-aot` | `TorchInductorAotBackend` | default | `export` (`pt2`) |
+| Backend id           | Backend class | Tolerance | Tags (besides `base`) |
+|----------------------| --- | --- | --- |
+| `torch-eager`        | `TorchEagerBackend` | default | - |
+| `inductor-aot`       | `TorchInductorAotBackend` | default | `export` (`pt2`) |
 | `torch-tensorrt-aot` | `TorchTensorRTAotBackend` | `TENSORRT_FP32` | - |
-| `tensorrt` | `TensorRTBackend` | `TENSORRT_FP32` | `export` (`tensorrt_plan`), `onnx_input` |
-| `onnxruntime-cuda` | `ONNXRuntimeBackend` (CUDA EP) | `TENSORRT_FP32` | `export` (`onnx`), `onnx_input` |
-| `torchao-int8wo` | `TorchAOBackend` (`int8wo`) | `rtol=atol=5e-2` | - |
-| `inductor-jit` | `TorchInductorJitBackend` | default | - |
+| `tensorrt`           | `TensorRTBackend` | `TENSORRT_FP32` | `export` (`tensorrt_plan`), `onnx_input` |
+| `tensorrt-trace`     | `TensorRTBackend` (`use_dynamo=False`) | `TENSORRT_FP32` | - |
+| `onnxruntime-cuda`   | `ONNXRuntimeBackend` (CUDA EP) | `TENSORRT_FP32` | `export` (`onnx`), `onnx_input` |
+| `torchao-int8wo`     | `TorchAOBackend` (`int8wo`) | `rtol=atol=5e-2` | - |
+| `inductor-jit`       | `TorchInductorJitBackend` | default | - |
 | `torch-tensorrt-jit` | `TorchTensorRTJitBackend` | `TENSORRT_FP32` | - |
 
 Torch-TensorRT AOT and JIT cases use the backend constructors with their default configuration, matching the
 user-facing setup. Do not override compilation settings to work around failures in these cases.
-Standalone `tensorrt` cases disable TF32 and CUDA graphs. `tensorrt_backend(**overrides)` builds TensorRT variants;
+Standalone `tensorrt` cases also use the backend defaults. `tensorrt_backend(**overrides)` builds TensorRT variants;
 `test_precision.py` uses it for fp16, int8, fp8, nvfp4, and CUDA graphs.
 
 To add a backend, add one `BACKENDS` entry. Give it `base` and only the tags that pass on CI.

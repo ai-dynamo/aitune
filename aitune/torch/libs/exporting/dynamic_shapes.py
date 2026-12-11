@@ -13,6 +13,7 @@ from aitune.torch.dynamic_shapes import BatchDim, ShapeDefinition
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
 from aitune.torch.module.tensor_spec import TensorSpec
+from aitune.torch.utils.tensor import format_tensor_name
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,18 @@ def build_dynamic_shapes(
     a logical batch dimension with recorded multipliers. Bounded inferred axes with equal min/max
     ranges reuse a dimension, which also constrains their sizes to match. Explicit names share
     dimensions for batch axes and, when use_dynamic is False, for non-batch axes.
+
+    Generated dimension names use a sanitized tensor path and its input index. The sanitized path
+    gives Torch Export a valid identifier; the index prevents different paths that sanitize to the
+    same text from colliding. These names label symbolic dimensions, not ONNX tensor inputs.
+
+    Args:
+        graph_spec: Graph containing recorded tensor shapes and any explicit shape definitions.
+        use_dynamic: Use DYNAMIC hints for inferred varying axes when True, or named bounded dimensions
+            when False. Explicit batch dimensions retain their user-provided names in either mode.
+
+    Returns:
+        Shape rules under flat_inputs in recorded tensor order, or None when every input is static.
     """
     input_spec = graph_spec.input_spec
     inferred_tensor_specs = [
@@ -154,7 +167,7 @@ def build_dynamic_shapes(
 
     result = []
     has_dynamic_axes = False
-    for locator, tensor_spec in input_spec.tensor_data:
+    for input_index, (locator, tensor_spec) in enumerate(input_spec.tensor_data):
         definition = graph_spec.get_shape_definition(locator)
         if definition is not None:
             dims = axis_dims_for_shape_definition(definition, explicit_dim_cache, use_dynamic=use_dynamic)
@@ -162,7 +175,7 @@ def build_dynamic_shapes(
             dims = axis_dims_for_tensor(
                 tensor_spec,
                 batch_dim,
-                tensor_name=locator.display_path,
+                tensor_name=f"{format_tensor_name(locator.path, 'input')}_{input_index}",
                 use_dynamic=use_dynamic,
                 dim_cache=dim_cache,
             )
