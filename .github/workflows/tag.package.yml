@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+name: Release package
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    name: Build wheel
+    runs-on: linux-amd64-cpu4
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          python-version: "3.12"
+          version: ${{ vars.UV_VERSION }}
+      - name: Build and verify release wheel
+        shell: bash
+        run: |
+          release_tag="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$GITHUB_REF_TYPE" != branch || ! "$GITHUB_REF_NAME" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Dispatch this workflow on a release/vX.Y.Z branch."
+              exit 1
+            fi
+            release_tag="${GITHUB_REF_NAME#release/}"
+          fi
+          export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE="${release_tag#v}"
+          uv build --wheel
+          uv run --no-project python - <<'PY'
+          import os
+          from email import message_from_bytes
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          expected = os.environ["SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE"]
+          wheel, = Path("dist").glob("aitune-*.whl")
+          with ZipFile(wheel) as archive:
+              metadata, = (name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+              actual = message_from_bytes(archive.read(metadata))["Version"]
+          if actual != expected:
+              raise SystemExit(f"Expected release version {expected}, found {actual} in {wheel}")
+          print(f"Verified release version {actual} in {wheel}")
+          PY
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: dist
+          path: dist/*.whl
+          if-no-files-found: error

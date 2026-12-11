@@ -4,19 +4,41 @@ name: Compatibility
 
 on:
   workflow_dispatch:
-    inputs: &inputs
-      run_nvcr_container:
+    inputs:
+      run_nvcr_container: &run_nvcr_container
         description: Run NVCR container
         type: boolean
         default: true
-      run_cuda_matrix:
+      run_cuda_matrix: &run_cuda_matrix
         description: Run CUDA Python matrix
         type: boolean
         default: true
+      run_functional_ci_matrix: &run_functional_ci_matrix
+        description: Also run functional_ci in the CUDA Python matrix
+        type: boolean
+        default: true
+      cuda:
+        description: CUDA backend for the CUDA Python matrix (None = all)
+        type: choice
+        default: "None"
+        options: ["None", cu128, cu130, cu132]
+      torch:
+        description: Torch extra for the CUDA Python matrix (None = all)
+        type: choice
+        default: "None"
+        options: ["None", torch28, torch29, torch210, torch211, torch212, torch213, torch214, torch215]
+      nvcr:
+        description: Image tag for the NVCR container matrix (None = all)
+        type: choice
+        default: "None"
+        options: ["None", "25.08", "25.10", "26.01", "26.03", "26.05", "26.06", "26.08", "26.10"]
   merge_group:
     branches: [main]
   workflow_call:
-    inputs: *inputs
+    inputs:
+      run_nvcr_container: *run_nvcr_container
+      run_cuda_matrix: *run_cuda_matrix
+      run_functional_ci_matrix: *run_functional_ci_matrix
 permissions:
   contents: read
   packages: read
@@ -53,15 +75,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        nvcr: ["25.08", "25.10", "26.01", "26.03", "26.05", "26.06", "26.08", "26.10"]
-        include:
-          - nvcr: "25.08"
-            extra_packages: "numpy<2.0 pyarrow<26"
+        nvcr: >-
+          ${{ fromJSON((!inputs.nvcr || inputs.nvcr == 'None')
+          && '["25.08", "25.10", "26.01", "26.03", "26.05", "26.06", "26.08", "26.10"]'
+          || format('["{0}"]', inputs.nvcr)) }}
     container:
       image: ghcr.io/ai-dynamo/aitune/nvcr-torch-${{ matrix.nvcr }}-py3:latest
       options: -u 1000
     env:
-      EXTRA_PACKAGES: ${{ matrix.extra_packages }}
+      EXTRA_PACKAGES: ${{ matrix.nvcr == '25.08' && 'numpy<2.0 pyarrow<26' || '' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -79,56 +101,47 @@ jobs:
           pytest -n 4
 
   pytorch-gpu-cuda-python-matrix:
-    name: ${{ matrix.cuda.uv_torch_backend }} py${{ matrix.python_version }} ${{ matrix.torch }}
+    name: ${{ matrix.cuda }} py${{ (matrix.torch == 'torch214' || matrix.torch == 'torch215') && '3.14' || '3.12' }} ${{ matrix.torch }}
     runs-on: prod-aitune-tester-rtx-pro-4500-v1
     timeout-minutes: 45
     if: inputs.run_cuda_matrix == true
     env:
       SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE: 0.0.0a0
+      PYTHON_VERSION: ${{ (matrix.torch == 'torch214' || matrix.torch == 'torch215') && '3.14' || '3.12' }}
+      CUDA_MAJOR: ${{ matrix.cuda == 'cu128' && '12' || '13' }}
+      UV_EXTRA_ARGS: >-
+        ${{ matrix.cuda == 'cu128' && 'nvidia-cuda-runtime-cu13==0.0.0a0 cupy-cuda12x tensorrt-cu12 --excludes ./cu12-excludes.txt
+        --reinstall-package tensorrt-cu12 --reinstall-package tensorrt-cu12-bindings --reinstall-package tensorrt-cu12-libs' || '' }}
     strategy:
       fail-fast: false
       matrix:
-        python_version: ["3.12"]
-        torch: [torch29, torch210, torch211, torch212, torch213]
-        cuda:
-          - &cu128
-            uv_torch_backend: cu128
-            cuda_image: 12.9.2-devel-ubuntu24.04
-            cuda_major: 12
-            uv_extra_args: nvidia-cuda-runtime-cu13==0.0.0a0 cupy-cuda12x tensorrt-cu12 --excludes ./cu12-excludes.txt --reinstall-package tensorrt-cu12 --reinstall-package tensorrt-cu12-bindings --reinstall-package tensorrt-cu12-libs
-          - &cu130
-            uv_torch_backend: cu130
-            cuda_image: 13.0.3-devel-ubuntu24.04
-            cuda_major: 13
-            uv_extra_args: ""
+        cuda: >-
+          ${{ fromJSON((!inputs.cuda || inputs.cuda == 'None')
+          && '["cu128", "cu130", "cu132"]' || format('["{0}"]', inputs.cuda)) }}
+        torch: >-
+          ${{ fromJSON((!inputs.torch || inputs.torch == 'None')
+          && '["torch28", "torch29", "torch210", "torch211", "torch212", "torch213", "torch214", "torch215"]'
+          || format('["{0}"]', inputs.torch)) }}
         exclude:
           # no torch-tensorrt==2.10 in pypi
-          - torch: torch210
-            cuda: *cu128
-          - torch: torch212
-            cuda: *cu128
+          - {cuda: cu128, torch: torch210}
+          - {cuda: cu128, torch: torch212}
           # no torch-tensorrt==2.13+cu12 in pypi/torch
-          - torch: torch213
-            cuda: *cu128
-        include:
-          - python_version: "3.12"
-            torch: torch28
-            cuda: *cu128
-
-          - python_version: "3.14"
-            torch: torch214
-            cuda: *cu130
-
-          - python_version: "3.14"
-            torch: torch215
-            cuda:
-              uv_torch_backend: cu132
-              cuda_image: 13.0.3-devel-ubuntu24.04
-              cuda_major: 13
-              uv_extra_args: ""
+          - {cuda: cu128, torch: torch213}
+          - {cuda: cu128, torch: torch214}
+          - {cuda: cu128, torch: torch215}
+          - {cuda: cu130, torch: torch28}
+          - {cuda: cu130, torch: torch215}
+          - {cuda: cu132, torch: torch28}
+          - {cuda: cu132, torch: torch29}
+          - {cuda: cu132, torch: torch210}
+          - {cuda: cu132, torch: torch211}
+          - {cuda: cu132, torch: torch212}
+          - {cuda: cu132, torch: torch213}
+          - {cuda: cu132, torch: torch214}
 
     container:
-      image: ghcr.io/ai-dynamo/aitune/cuda-${{ matrix.cuda.cuda_image }}:latest
+      image: ghcr.io/ai-dynamo/aitune/cuda-${{ matrix.cuda == 'cu128' && '12.9.2' || '13.0.3' }}-devel-ubuntu24.04:latest
     steps:
       - name: Install Node for local act
         if: ${{ env.ACT == 'true' }}
@@ -146,15 +159,19 @@ jobs:
         env:
           RUNNER_TOOL_CACHE: ${{ runner.temp }}/tool-cache
         with:
-          python-version: ${{ matrix.python_version }}
+          python-version: ${{ env.PYTHON_VERSION }}
           version: ${{ env.UV_VERSION }}
       # - run: nvidia-smi
       - name: Install and test
         run: |
           uv venv
           printf "tensorrt\ncupy-cuda13x\n" > cu12-excludes.txt
-          uv pip install --torch-backend=${{ matrix.cuda.uv_torch_backend }} ".[${{ matrix.torch }},onnxruntime-gpu-cuda${{ matrix.cuda.cuda_major }},triton]" --group test ${{ matrix.cuda.uv_extra_args }}
+          # shellcheck disable=SC2086 # split UV_EXTRA_ARGS into separate arguments
+          uv pip install --torch-backend=${{ matrix.cuda }} ".[${{ matrix.torch }},onnxruntime-gpu-cuda$CUDA_MAJOR,triton]" --group test $UV_EXTRA_ARGS
           uv pip list
           .venv/bin/python .github/scripts/sanity/check_gpu_stack.py
-          .venv/bin/python .github/scripts/sanity/check_onnxruntime_cuda.py --cuda-major-version=${{ matrix.cuda.cuda_major }}
+          .venv/bin/python .github/scripts/sanity/check_onnxruntime_cuda.py --cuda-major-version=$CUDA_MAJOR
           .venv/bin/python -m pytest -q -rf -n 4
+      - name: Functional CI tests
+        if: ${{ !cancelled() && inputs.run_functional_ci_matrix }}
+        run: .venv/bin/python -m pytest -q -rfEs -n 4 --durations=0 tests/functional_ci

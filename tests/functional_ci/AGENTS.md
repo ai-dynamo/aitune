@@ -14,6 +14,9 @@ AITUNE_MATRIX_RESULTS=matrix.json pytest tests/functional_ci            # also w
 ```
 
 CI runs the suite in the `Functional CI tests` step of the `Functional CI GPU` job in `.github/workflows/ci.yml`.
+Nightly also runs it on the CUDA x torch matrix in the `Functional CI tests` step of the
+`pytorch-gpu-cuda-python-matrix` job in `.github/workflows/dispatch.compatibility.yml`. That job uploads no
+artifacts; read the results in the job logs.
 The suite fails (does not skip) when CUDA is not available.
 
 ## Rules

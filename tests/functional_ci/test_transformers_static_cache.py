@@ -7,19 +7,31 @@ from pathlib import Path
 
 import pytest
 import torch
+from packaging.version import Version
 from torch import nn
 from transformers import StaticCache, StaticLayer
 from transformers.models.llama import LlamaConfig
 
 import aitune.torch as ait
-from aitune.torch.backend import Backend, TensorRTBackend, TorchTensorRTAotBackend, TorchTensorRTJitBackend
+from aitune.torch.backend import (
+    Backend,
+    ONNXRuntimeBackend,
+    TensorRTBackend,
+    TorchTensorRTAotBackend,
+    TorchTensorRTJitBackend,
+)
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
-from aitune.torch.task.correctness import CorrectnessTensorShapeError
-from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.backends import (
+    TORCH_TENSORRT_CACHE_AOT_RAISES,
+    TORCH_TENSORRT_CACHE_JIT_RAISES,
+    TORCH_TENSORRT_VERSION,
+    BackendCase,
+    with_backends,
+)
 from tests.functional_ci.lifecycle import Tolerance, pinned_strategy
 from tests.functional_ci.models import seeded
 
@@ -30,13 +42,16 @@ DECODE_STEPS = 3
 # The projection and cache scaling differ from eager by up to 0.00176 on the CI runner.
 TENSORRT_CACHE_TOLERANCE = Tolerance(rtol=3e-3, atol=3e-3)
 TORCH_TENSORRT_JIT_XFAIL = pytest.mark.xfail(
-    reason="Torch-TensorRT JIT loses consecutive StaticCache updates; related upstream fix: pytorch/TensorRT#4894",
-    raises=(AssertionError, CorrectnessTensorShapeError),
+    reason="Torch-TensorRT JIT loses consecutive StaticCache updates (pytorch/TensorRT#4894) "
+    "or fails index_put broadcasting in 2.9–2.11 (pytorch/TensorRT#4142)",
+    raises=TORCH_TENSORRT_CACHE_JIT_RAISES,
     strict=True,
 )
 TORCH_TENSORRT_AOT_XFAIL = pytest.mark.xfail(
-    reason="Torch-TensorRT AOT fails scalar StaticCache cumulative_length execution or serialization (aitune#188)",
-    raises=(RuntimeError, IndexError, AssertionError),
+    TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION < Version("2.15.0"),
+    reason="Torch-TensorRT AOT fails scalar StaticCache cumulative_length execution or serialization (aitune#188) "
+    "or index_put broadcasting in 2.9–2.11 (pytorch/TensorRT#4142)",
+    raises=TORCH_TENSORRT_CACHE_AOT_RAISES,
     strict=True,
 )
 
@@ -165,7 +180,7 @@ def _record_updates(model: Callable, value: torch.Tensor, cache_state: str) -> d
 
 
 def _cache_tolerance(backend: Backend, default: Tolerance) -> Tolerance:
-    if isinstance(backend, (TensorRTBackend, TorchTensorRTAotBackend, TorchTensorRTJitBackend)):
+    if isinstance(backend, (ONNXRuntimeBackend, TensorRTBackend, TorchTensorRTAotBackend, TorchTensorRTJitBackend)):
         return TENSORRT_CACHE_TOLERANCE
     return default
 

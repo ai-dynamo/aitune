@@ -7,17 +7,14 @@ title: "Contributing"
 Contributions are welcome, and they are much appreciated! Every little
 helps, and we will always give credit.
 
+When opening an issue, pull request, or discussion, follow the prompts in the applicable GitHub
+form or template.
+
 ## Types of Contributions
 
 ### Report Bugs
 
-Report bugs at [https://github.com/ai-dynamo/aitune/issues](https://github.com/ai-dynamo/aitune/issues).
-
-If you are reporting a bug, include:
-
-* Your operating system name and version.
-* Any details about your local setup that might be helpful in troubleshooting.
-* Detailed steps to reproduce the bug.
+Report bugs using the [bug report form](https://github.com/ai-dynamo/aitune/issues/new?template=bug_report.yml).
 
 ### Fix Bugs
 
@@ -36,7 +33,10 @@ articles, and such.
 
 ### Submit Feedback
 
-The best way to send feedback is to file an issue at [https://github.com/ai-dynamo/aitune/issues](https://github.com/ai-dynamo/aitune/issues).
+The best way to propose a feature is to use the
+[feature request form](https://github.com/ai-dynamo/aitune/issues/new?template=feature_request.yml).
+For questions or general feedback, use
+[GitHub Discussions](https://github.com/ai-dynamo/aitune/discussions).
 
 If you are proposing a feature:
 
@@ -73,24 +73,36 @@ Developer Certificate of Origin
 Version 1.1
 
 Copyright (C) 2004, 2006 The Linux Foundation and its contributors.
-1 Letterman Drive
-Suite D4700
-San Francisco, CA, 94129
 
-Everyone is permitted to copy and distribute verbatim copies of this license document, but changing it is not allowed.
+Everyone is permitted to copy and distribute verbatim copies of this
+license document, but changing it is not allowed.
 
 
 Developer's Certificate of Origin 1.1
 
 By making a contribution to this project, I certify that:
 
-(a) The contribution was created in whole or in part by me and I have the right to submit it under the open source license indicated in the file; or
+(a) The contribution was created in whole or in part by me and I
+    have the right to submit it under the open source license
+    indicated in the file; or
 
-(b) The contribution is based upon previous work that, to the best of my knowledge, is covered under an appropriate open source license and I have the right under that license to submit that work with modifications, whether created in whole or in part by me, under the same open source license (unless I am permitted to submit under a different license), as indicated in the file; or
+(b) The contribution is based upon previous work that, to the best
+    of my knowledge, is covered under an appropriate open source
+    license and I have the right under that license to submit that
+    work with modifications, whether created in whole or in part
+    by me, under the same open source license (unless I am
+    permitted to submit under a different license), as indicated
+    in the file; or
 
-(c) The contribution was provided directly to me by some other person who certified (a), (b) or (c) and I have not modified it.
+(c) The contribution was provided directly to me by some other
+    person who certified (a), (b) or (c) and I have not modified
+    it.
 
-(d) I understand and agree that this project and the contribution are public and that a record of the contribution (including all personal information I submit with it, including my sign-off) is maintained indefinitely and may be redistributed consistent with this project or the open source license(s) involved.
+(d) I understand and agree that this project and the contribution
+    are public and that a record of the contribution (including all
+    personal information I submit with it, including my sign-off) is
+    maintained indefinitely and may be redistributed consistent with
+    this project or the open source license(s) involved.
 ```
 
 ## Get Started!
@@ -182,6 +194,9 @@ Follow [CODING_GUIDELINES.md](https://github.com/ai-dynamo/aitune/blob/main/CODI
 
 ## Pull Requests
 
+Use the pull request template to explain the problem, the resulting behavior, and relevant
+validation. Link related issues and state any compatibility changes or checks that were not run.
+
 Keep each pull request small and focused:
 
 - Make one logical change per pull request. Do not add unrelated cleanup.
@@ -237,7 +252,8 @@ gh stack merge <pr-number>       # merge this pull request and all unmerged ones
 
 ## Documentation
 
-Add/update docstrings as defined in the [Google Style Guide](https://github.com/google/styleguide/blob/gh-pages/pyguide.md#38-comments-and-docstrings).
+Follow the [docstring guidelines](CODING_GUIDELINES.md#comments-and-docstrings)
+when adding or updating functions and methods.
 
 Keep each documentation topic in one source location. Backend guides live under `docs/guides/backends/`, and runnable example documentation lives in `examples/*/README.md` with `examples/README.md` as the catalog. Do not hand-maintain duplicate copies under `docs/examples/`.
 

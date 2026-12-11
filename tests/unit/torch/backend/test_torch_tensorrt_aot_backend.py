@@ -130,6 +130,7 @@ def test_save_compiled_model_uses_legacy_exporter_when_available(mocker, tmp_pat
     [
         SpecViolationError("direct save failed"),
         RuntimeError("Only Tensors of floating point and complex dtype can require gradients"),
+        AssertionError("Failed to specify persistent flag on BUFFER."),
     ],
 )
 def test_save_compiled_model_retraces_after_direct_save_failure(
@@ -158,7 +159,14 @@ def test_save_compiled_model_retraces_after_direct_save_failure(
     ]
 
 
-@pytest.mark.parametrize("direct_save_error", [OSError("disk full"), RuntimeError("unrelated runtime failure")])
+@pytest.mark.parametrize(
+    "direct_save_error",
+    [
+        OSError("disk full"),
+        RuntimeError("unrelated runtime failure"),
+        AssertionError("unrelated assertion failure"),
+    ],
+)
 def test_save_compiled_model_does_not_retrace_after_unrelated_error(
     mocker, tmp_path: Path, direct_save_error: Exception
 ):
