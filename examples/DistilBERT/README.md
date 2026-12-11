@@ -1,0 +1,106 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+title: "DistilBERT"
+---
+
+# DistilBERT
+
+Benchmark the Apache-2.0-licensed [distilbert/distilbert-base-cased](https://huggingface.co/distilbert/distilbert-base-cased)
+masked language model at revision `6ea81172465e8b0ad3fddeed32b986cdcdcffcf0`. All four backends
+use FP16 weights and return FP16 logits. The model accepts `input_ids` and `attention_mask`,
+without `token_type_ids`, and supports up to 512 positions.
+
+| Backend | Execution path |
+|---|---|
+| `ait-ort-cuda` | PyTorch → ONNX → ONNX Runtime CUDA |
+| `trt-default` | PyTorch → ONNX → TensorRT with one dynamic profile |
+| `trt-linear-4` | PyTorch → ONNX → TensorRT with four linear buckets |
+| `trt-log-4` | PyTorch → ONNX → TensorRT with four logarithmic buckets |
+
+Use an NVIDIA GPU and an active environment with editable AITune, CUDA PyTorch, TensorRT,
+CUDA ONNX Runtime, Transformers 4.57.6, and Matplotlib. If no environment is active, the
+launcher uses the repository's `.venv`. The first run needs access to Hugging Face.
+
+Commit your changes before starting the benchmark so the plot label identifies the code you run.
+From this directory, run:
+
+```sh
+python start.py --name baseline --backend-cfg-name 4_buckets --batch-size 32
+```
+
+The benchmark repeats one [FiQA](../ModernBERT/README.md) passage per batch at batch size 32.
+The bundled dataset contains one passage for every DistilBERT sequence length from 5 through 255,
+including special tokens, so the sweep needs no padding or truncation.
+By default, it measures 12 calls after four warmup calls at each length. Pass `--repeats N`
+to `benchmark.py` to change the count. The launcher measures wall-clock time for all backends.
+For standalone TensorRT measurements, `--trt-timings` measures engine execution or CUDA graph
+replay only, excluding preparation of inputs and outputs.
+
+The bundled passages come from [BEIR's FiQA dataset](https://huggingface.co/datasets/BeIR/fiqa)
+under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). See the
+[metadata](data/fiqa_5_256.meta.json) for source and tokenizer revisions.
+To rebuild the dataset, install `pyarrow` and run `python prepare_dataset.py`.
+
+The launcher benchmarks each backend sequentially in a fresh process and saves the combined
+results in `results.json` next to the individual `<backend>-results.json` files. It also saves
+SVG plots for linear and log sequences per second, tokens per second (`bucket-token-throughput.svg`),
+speedup relative to `trt-default` (`bucket-speedup.svg`), and median batch latency by sequence
+length (`bucket-latency.svg`). It saves the four AITune checkpoints under
+`checkpoints/bench_<name>_<configuration>_<batch size>/`. The summary reports the median latency over the full sweep and
+the total sequences divided by the total measured time.
+
+To benchmark a single backend without rerunning the full sweep, run for example:
+
+```sh
+python benchmark.py --backend trt-default --checkpoints checkpoints/bench_baseline_4_buckets_32 \
+    --backend-cfg-name 4_buckets --batch-size 32 \
+    --output trt-default-results.json --name trt-default --git-sha "$(git rev-parse HEAD)"
+```
+
+A standalone TensorRT run does not need the ONNX Runtime checkpoint and does not report relative speedup.
+
+To plot median batch latency or tokens per second from saved results without rerunning the benchmark:
+
+```sh
+python plot_benchmark.py checkpoints/bench_baseline_4_buckets_32/results.json --latency --output latency.png
+python plot_benchmark.py checkpoints/bench_baseline_4_buckets_32/results.json --tokens-per-second --output tokens.png
+```
+
+Plots are saved next to `results.json` by default. To write a PNG instead, pass `--output plot.png`.
+
+To run the full matrix (4, 8, and 16 profiles; batch sizes 2, 4, 8, 16, and 32) and
+plot throughput against latency for each profile count:
+
+```sh
+bash bench.sh
+for profiles in 4 8 16; do
+    python plot_throughput_latency.py --profiles "$profiles" --seq-len 100
+done
+```
+
+The script saves both an SVG and a PNG next to the checkpoints. Pass `--profiles 8` or `--profiles 16`
+for the other sweeps, and `--output-dir` to write into an existing alternative directory. The script
+never overwrites existing files, so use an empty output folder if plots with the same name already
+exist.
+
+To generate a standalone 3D HTML report from the saved benchmark matrix, run:
+
+```sh
+python generate_3d_report.py --output checkpoints/distilbert-3d-report-new.html
+```
+
+The report reads all five batch sizes for each of the 4-, 8-, and 16-profile sweeps. It embeds
+latency and throughput measurements from the saved results and loads Plotly from a public CDN.
+Pass `--checkpoints` to read a different results directory. If `--output` is omitted, the script
+writes `distilbert-3d-report.html` in the results directory. Existing files are not overwritten.
+Measurements are rounded to two decimal places in the HTML by default. Pass `--full-precision` to keep
+the saved precision.
+
+To create a ZIP of the results, plots, and logs without GPU-specific engines and cache:
+
+```sh
+python -m zipfile -c distilbert-results.zip checkpoints/*.html checkpoints/*.png checkpoints/*.svg \
+    checkpoints/bench_bench_*/*results.json checkpoints/bench_bench_*/*.svg \
+    checkpoints/bench_bench_*/*.log checkpoints/bench_bench_*/note.txt checkpoints/bench_bench_*/log.tgz
+```

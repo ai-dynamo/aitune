@@ -1,0 +1,19 @@
+{
+  "source": {
+    "repo": "BeIR/fiqa",
+    "revision": "979c07a7cb5ccc6ca009792241fa1250b98055dd",
+    "config": "corpus",
+    "split": "corpus",
+    "num_documents": 57638,
+    "num_documents_scanned": 57638,
+    "download": "pinned_parquet"
+  },
+  "tokenizer": {
+    "repo": "distilbert/distilbert-base-cased",
+    "revision": "6ea81172465e8b0ad3fddeed32b986cdcdcffcf0"
+  },
+  "num_passages": 251,
+  "min_tokens": 5,
+  "max_tokens": 255,
+  "sha256": "b7c2a0107f407375f47320ce948c734545f16c847bfd4fc940e0fdf8e3df743e"
+}
