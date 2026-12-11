@@ -436,6 +436,64 @@ def test_tune_with_dict_of_strategies(torch_device):
         module.tune(dry_run=False, device=torch_device)
 
 
+def test_tune_with_list_of_strategies_ignores_extra_strategies(torch_device):
+    model = Identity()
+    strategy1 = Mock()
+    strategy2 = Mock()
+    strategy3 = Mock()
+    module = Module(model, TEST_MODULE_NAME, strategies=[strategy1, strategy2, strategy3])
+
+    module(1, a=1)
+    module(2, b=2)
+    module.tune(dry_run=False, device=torch_device)
+
+    strategy1.tune.assert_called_once()
+    strategy2.tune.assert_called_once()
+    strategy3.tune.assert_not_called()
+    assert module.state == ModuleState.TUNED
+
+
+def test_tune_with_dict_of_strategies_matches_graphs_by_input_spec(torch_device):
+    model = Identity()
+    global_config.strict_mode = True
+    strategy1 = Mock()
+    strategy2 = Mock()
+    graph1 = _identity_metadata(args=(1,), kwargs={}, strict=True)
+    graph2 = _identity_metadata(args=(2,), kwargs={}, strict=True)
+    # Dict order differs from the order in which the graphs are recorded.
+    module = Module(model, TEST_MODULE_NAME, strategies={graph2: strategy2, graph1: strategy1})
+
+    module(1)
+    module(2)
+    module.tune(dry_run=False, device=torch_device)
+
+    strategy1.tune.assert_called_once()
+    strategy2.tune.assert_called_once()
+    assert strategy1.tune.call_args.args[2].input_spec == graph1
+    assert strategy2.tune.call_args.args[2].input_spec == graph2
+
+
+def test_tune_with_dict_of_strategies_ignores_unrecorded_graphs(torch_device):
+    model = Identity()
+    global_config.strict_mode = True
+    strategy1 = Mock()
+    strategy2 = Mock()
+    strategy3 = Mock()
+    graph1 = _identity_metadata(args=(1,), kwargs={}, strict=True)
+    graph2 = _identity_metadata(args=(2,), kwargs={}, strict=True)
+    graph3 = _identity_metadata(args=(3,), kwargs={}, strict=True)
+    module = Module(model, TEST_MODULE_NAME, strategies={graph1: strategy1, graph3: strategy3, graph2: strategy2})
+
+    module(1)
+    module(2)
+    module.tune(dry_run=False, device=torch_device)
+
+    assert strategy1.tune.call_args.args[2].input_spec == graph1
+    assert strategy2.tune.call_args.args[2].input_spec == graph2
+    strategy3.tune.assert_not_called()
+    assert module.state == ModuleState.TUNED
+
+
 def test_tune_with_torch_compile_backend_direct_call(module, torch_device):
     module(torch.tensor(1))
     assert len(module.graph_specs) == 1
