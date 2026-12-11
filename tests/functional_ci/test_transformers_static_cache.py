@@ -12,7 +12,13 @@ from transformers import StaticCache, StaticLayer
 from transformers.models.llama import LlamaConfig
 
 import aitune.torch as ait
-from aitune.torch.backend import Backend, TensorRTBackend, TorchTensorRTAotBackend, TorchTensorRTJitBackend
+from aitune.torch.backend import (
+    Backend,
+    ONNXRuntimeBackend,
+    TensorRTBackend,
+    TorchTensorRTAotBackend,
+    TorchTensorRTJitBackend,
+)
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
@@ -165,7 +171,7 @@ def _record_updates(model: Callable, value: torch.Tensor, cache_state: str) -> d
 
 
 def _cache_tolerance(backend: Backend, default: Tolerance) -> Tolerance:
-    if isinstance(backend, (TensorRTBackend, TorchTensorRTAotBackend, TorchTensorRTJitBackend)):
+    if isinstance(backend, (ONNXRuntimeBackend, TensorRTBackend, TorchTensorRTAotBackend, TorchTensorRTJitBackend)):
         return TENSORRT_CACHE_TOLERANCE
     return default
 
