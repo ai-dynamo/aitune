@@ -13,7 +13,7 @@ from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
-from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.backends import TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL, BackendCase, with_backends
 from tests.functional_ci.lifecycle import assert_matches_eager, pinned_strategy
 from tests.functional_ci.models import make_input, make_mlp
 
@@ -81,7 +81,7 @@ def test_multiple_graphs_aot_tunning(case: BackendCase, device: torch.device, tm
 
 
 @pytest.mark.matrix("jit_tuning.models.multiple-graphs")
-@with_backends("base")
+@with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL})
 def test_multiple_graphs_jit_tunning(case: BackendCase, device: torch.device):
     """JIT tuning records every signature, then tunes one graph per signature."""
     backend = case.factory()
