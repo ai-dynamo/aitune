@@ -116,18 +116,20 @@ class ONNXExporter:
         log_dynamic_shapes(dynamic_shapes)
         input_names = self._input_names(graph_spec)
         output_names = list(graph_spec.output_names())
-        onnx_program = torch.onnx.export(
-            preparation.adapter,
-            args=preparation.flat_inputs,
-            kwargs=None,
-            dynamo=True,
-            opset_version=self.opset_version,
-            input_names=input_names,
-            output_names=output_names,
-            dynamic_shapes=dynamic_shapes,
-            custom_translation_table=merge_dynamo_translations(),
-            verbose=verbose,
-        )
+        # Torch 2.8 rejects mutated inputs while grad mode is enabled; the exported graph is inference-only.
+        with torch.no_grad():
+            onnx_program = torch.onnx.export(
+                preparation.adapter,
+                args=preparation.flat_inputs,
+                kwargs=None,
+                dynamo=True,
+                opset_version=self.opset_version,
+                input_names=input_names,
+                output_names=output_names,
+                dynamic_shapes=dynamic_shapes,
+                custom_translation_table=merge_dynamo_translations(),
+                verbose=verbose,
+            )
         if onnx_program is None:
             raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
         if (
