@@ -18,6 +18,7 @@ from aitune.torch.module.tuned_module import TunedModule
 from tests.functional_ci.backends import (
     TORCH_TENSORRT_2_11,
     TORCH_TENSORRT_SYMINT_COMPILER_ERROR,
+    TORCH_TENSORRT_VERSION,
     BackendCase,
     tensorrt_backend,
     with_backends,
@@ -309,7 +310,8 @@ def test_replacing_mutable_input_lifecycle(case: BackendCase, device: torch.devi
     "base",
     marks={
         "torch-tensorrt-aot": pytest.mark.xfail(
-            reason="Torch-TensorRT AOT produces incorrect outputs after scatter_ (aitune#190)",
+            TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION.release[:2] >= (2, 9),
+            reason="Torch-TensorRT 2.9 and later AOT produces incorrect outputs after scatter_ (aitune#190)",
             raises=AssertionError,
             strict=True,
         ),
