@@ -11,6 +11,7 @@ import onnx
 import torch
 import torch.nn as nn
 from onnx_ir.passes.common import TopologicalSortPass
+from packaging.version import Version
 
 from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes, log_dynamic_shapes
@@ -112,20 +113,36 @@ class ONNXExporter:
         """
         dynamic_shapes = build_dynamic_shapes(graph_spec)
         log_dynamic_shapes(dynamic_shapes)
+        input_names = self._input_names(graph_spec)
+        output_names = list(graph_spec.output_names())
+        name_interface_after_optimization = Version(torch.__version__).release[:2] < (2, 11)
         onnx_program = torch.onnx.export(
             preparation.adapter,
             args=preparation.flat_inputs,
             kwargs=None,
             dynamo=True,
             opset_version=self.opset_version,
-            input_names=self._input_names(graph_spec),
-            output_names=list(graph_spec.output_names()),
+            input_names=None if name_interface_after_optimization else input_names,
+            output_names=None if name_interface_after_optimization else output_names,
             dynamic_shapes=dynamic_shapes,
             custom_translation_table=merge_dynamo_translations(),
             verbose=verbose,
         )
         if onnx_program is None:
             raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
+        if name_interface_after_optimization:
+            # Optimization separates aliased outputs and can rename inputs returned as outputs.
+            graph = onnx_program.model.graph
+            for kind, values, names in (
+                ("inputs", graph.inputs, input_names),
+                ("outputs", graph.outputs, output_names),
+            ):
+                if len(values) != len(names):
+                    raise RuntimeError(
+                        f"Dynamo ONNX export produced {len(values)} graph {kind}; expected {len(names)}."
+                    )
+                for value, name in zip(values, names, strict=True):
+                    value.name = name
         rewrite_onnx_model(onnx_program.model)
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.
         TopologicalSortPass()(onnx_program.model)
