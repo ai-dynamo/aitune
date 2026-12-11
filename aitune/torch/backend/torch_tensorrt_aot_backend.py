@@ -10,6 +10,7 @@ from typing import Any, ClassVar, Self, cast
 
 import torch
 import torch.nn as nn
+from packaging.version import Version
 from torch._export.verifier import SpecViolationError
 from torch.export import ExportedProgram
 from torch.export.graph_signature import ConstantArgument, InputKind
@@ -392,6 +393,22 @@ def _export_compiled_model(module: torch.fx.GraphModule) -> ExportedProgram:
     return program
 
 
+def _save_exported_program(program: ExportedProgram, path: Path, pickle_protocol: int) -> None:
+    if torch_tensorrt is None:
+        raise ImportError(_TORCH_TENSORRT_MISSING)
+    if Version(torch.__version__).release[:2] == (2, 9):
+        # PyTorch 2.9 reloads parameters with requires_grad=True (pytorch/pytorch#164290).
+        for spec in program.graph_signature.input_specs:
+            if spec.kind != InputKind.PARAMETER or spec.target is None:
+                continue
+            tensor = program.state_dict[spec.target]
+            if not (tensor.is_floating_point() or tensor.is_complex()):
+                spec.kind = InputKind.BUFFER
+                spec.persistent = True
+                program.state_dict[spec.target] = tensor.detach()
+    torch_tensorrt.save(program, path.as_posix(), pickle_protocol=pickle_protocol)
+
+
 def _save_compiled_model(
     module: torch.fx.GraphModule,
     path: Path,
@@ -417,7 +434,7 @@ def _save_compiled_model(
     try:
         with torch_tensorrt_errors(torch_tensorrt):
             program = _export_compiled_model(module)
-            torch_tensorrt.save(program, path.as_posix(), pickle_protocol=pickle_protocol)
+            _save_exported_program(program, path, pickle_protocol)
         logger.info("Saved the Torch-TensorRT artifact without retracing.")
     except (SpecViolationError, RuntimeError, AssertionError) as error:
         integer_parameter_error = "Only Tensors of floating point and complex dtype can require gradients"
@@ -436,5 +453,5 @@ def _save_compiled_model(
             program = torch.export.export(
                 module, tuple(args), kwargs or None, dynamic_shapes=dynamic_shapes, strict=False
             )
-            torch_tensorrt.save(program, path.as_posix(), pickle_protocol=pickle_protocol)
+            _save_exported_program(program, path, pickle_protocol)
         logger.info("Saved the Torch-TensorRT artifact using the retracing fallback.")
