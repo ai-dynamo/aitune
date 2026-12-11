@@ -26,6 +26,7 @@ from tests.functional_ci.models import IN_FEATURES, make_image_model, make_input
 from tests.functional_ci.test_jit import JitMLP
 
 TORCH_2_8_TO_2_10 = Version(torch.__version__).release[:2] in ((2, 8), (2, 9), (2, 10))
+TORCH_TENSORRT_VERSION = package_version("torch-tensorrt")
 
 
 class IndexedSequenceCache(nn.Module):
@@ -333,7 +334,7 @@ def test_dynamic_sequence_mutation_lifecycle(case: BackendCase, device: torch.de
     "base",
     marks={
         "torch-tensorrt-jit": pytest.mark.xfail(
-            package_version("torch-tensorrt") == Version("2.13.0+cu130"),
+            TORCH_TENSORRT_VERSION is not None and Version("2.13") <= TORCH_TENSORRT_VERSION < Version("2.14"),
             reason="Torch-TensorRT Python runtime releases shape inputs before infer_shapes (pytorch/TensorRT#4995)",
             raises=RuntimeError,
             strict=True,
