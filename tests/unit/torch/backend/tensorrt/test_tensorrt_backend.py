@@ -1715,7 +1715,8 @@ FALLBACK_MESSAGE = (
 )
 ONE_CALL_MESSAGE = (
     "Calibrating on 1 sample, so the static quantization scales may not fit other inputs. "
-    "Tune on more inputs or raise `max_num_calibration_samples`."
+    "Set `max_num_calibration_samples` above 1 before recording and record more than one call, for example "
+    "with `module.enable_recording(force=True)` and `ait.tune`."
 )
 
 
