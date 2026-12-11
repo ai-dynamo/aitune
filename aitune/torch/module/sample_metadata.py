@@ -232,6 +232,15 @@ class SampleMetadata:
         return self._other_data
 
     @property
+    def ordered_mapping_keys(self) -> tuple[tuple[Locator, tuple[Any, ...]], ...]:
+        """Return the original key order for each recorded ordered mapping.
+
+        Returns:
+            Recorded mapping paths and key orders, or an empty tuple for older checkpoints.
+        """
+        return getattr(self, "_ordered_mapping_keys", ())  # Older pickled samples lack this field.
+
+    @property
     def strict(self) -> bool:
         """Return whether non-tensor leaves are included in this metadata."""
         return self._strict
@@ -283,6 +292,14 @@ class SampleMetadata:
         Containers and non-tensor data are deep-copied to isolate calls; tensor data is not copied.
         This adds Python work on each output restoration, including ordinary tensor outputs.
         The cost depends on the template structure and the number of replacements and preserved paths.
+
+        Args:
+            tensors: Tensor values ordered as recorded in this metadata.
+            template: Structure to rebuild with the supplied tensor values.
+            preserved_values: Objects whose identities should be retained in the copy.
+
+        Returns:
+            The reconstructed value with supplied tensors installed at the recorded paths.
         """
         if len(self._tensor_data) == 1 and isinstance(tensors, torch.Tensor):
             tensors = (tensors,)
@@ -314,7 +331,7 @@ class SampleMetadata:
             current_value = locator.get_value(template)
             if isinstance(current_value, torch.Tensor):
                 tensor_memo[id(current_value)] = current_value
-        result = _copy_preserving_mapping_order(template, tensor_memo, self._ordered_mapping_keys)
+        result = _copy_preserving_mapping_order(template, tensor_memo, self.ordered_mapping_keys)
 
         tensor_replacements = (
             (locator, tensor)
@@ -329,10 +346,17 @@ class SampleMetadata:
         The template retains Python structure without keeping sample tensor storage alive or invoking
         tensor-subclass copy behavior. Preserved objects are supplied from the current call at restoration.
         Ordered-container key sequences come from this metadata rather than from copied template contents.
+
+        Args:
+            value: Recorded structure to copy without tensors.
+            preserved_values: Objects whose identities should be retained in the copy.
+
+        Returns:
+            A copy with recorded tensors replaced by None.
         """
         memo = {id(tensor): None for tensor in self.flatten_tensors(value)}
         memo.update({id(preserved): None for preserved in preserved_values})
-        return _copy_preserving_mapping_order(value, memo, self._ordered_mapping_keys)
+        return _copy_preserving_mapping_order(value, memo, self.ordered_mapping_keys)
 
     @staticmethod
     def from_inputs(inputs: dict[str, Any], strict: bool = False, batch_size: int | None = None) -> "SampleMetadata":
@@ -413,7 +437,7 @@ class SampleMetadata:
             "other_data": pickle.dumps(self._other_data),
             "strict": self._strict,
             "llm_phase": self._llm_phase,
-            "ordered_mapping_keys": pickle.dumps(self._ordered_mapping_keys),
+            "ordered_mapping_keys": pickle.dumps(self.ordered_mapping_keys),
         }
 
     def to_json_dict(self) -> dict:
@@ -447,7 +471,7 @@ class SampleMetadata:
             "llm_phase": self._llm_phase,
             "ordered_mapping_keys": [
                 {"access_path": locator.display_path, "semantic_path": locator.path, "keys": keys}
-                for locator, keys in self._ordered_mapping_keys
+                for locator, keys in self.ordered_mapping_keys
             ],
         })
 
