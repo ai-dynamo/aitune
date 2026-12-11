@@ -20,7 +20,7 @@ from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.libs.exporting import torch_exporter
 from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.tuned_module import TunedModule
-from tests.functional_ci.backends import BACKENDS, BackendCase, with_backends
+from tests.functional_ci.backends import BACKENDS, BackendCase, package_version, with_backends
 from tests.functional_ci.lifecycle import TENSORRT_FP32, assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import IN_FEATURES, make_image_model, make_input, make_mlp, seeded
 from tests.functional_ci.test_jit import JitMLP
@@ -329,7 +329,17 @@ def test_dynamic_sequence_mutation_lifecycle(case: BackendCase, device: torch.de
 
 
 @pytest.mark.matrix("aot_tuning.models.dynamic-non-batch")
-@with_backends("base")
+@with_backends(
+    "base",
+    marks={
+        "torch-tensorrt-jit": pytest.mark.xfail(
+            package_version("torch-tensorrt") == Version("2.13.0+cu130"),
+            reason="Torch-TensorRT Python runtime releases shape inputs before infer_shapes (pytorch/TensorRT#4995)",
+            raises=RuntimeError,
+            strict=True,
+        ),
+    },
+)
 def test_independent_sequence_lengths_lifecycle(case: BackendCase, device: torch.device, tmp_path):
     """Equal sequence bounds do not force query and memory lengths to match after compilation or reload."""
     backend = case.factory()
