@@ -4,23 +4,41 @@ name: Compatibility
 
 on:
   workflow_dispatch:
-    inputs: &inputs
-      run_nvcr_container:
+    inputs:
+      run_nvcr_container: &run_nvcr_container
         description: Run NVCR container
         type: boolean
         default: true
-      run_cuda_matrix:
+      run_cuda_matrix: &run_cuda_matrix
         description: Run CUDA Python matrix
         type: boolean
         default: true
-      run_functional_ci_matrix:
+      run_functional_ci_matrix: &run_functional_ci_matrix
         description: Also run functional_ci in the CUDA Python matrix
         type: boolean
         default: true
+      cuda:
+        description: CUDA backend for the CUDA Python matrix (None = all)
+        type: choice
+        default: "None"
+        options: ["None", cu128, cu130, cu132]
+      torch:
+        description: Torch version for the CUDA Python matrix (None = all)
+        type: choice
+        default: "None"
+        options: ["None", "2.8", "2.9", "2.10", "2.11", "2.12", "2.13", "2.14", "2.15"]
+      nvcr:
+        description: Image tag for the NVCR container matrix (None = all)
+        type: choice
+        default: "None"
+        options: ["None", "25.08", "25.10", "26.01", "26.03", "26.05", "26.06", "26.08", "26.10"]
   merge_group:
     branches: [main]
   workflow_call:
-    inputs: *inputs
+    inputs:
+      run_nvcr_container: *run_nvcr_container
+      run_cuda_matrix: *run_cuda_matrix
+      run_functional_ci_matrix: *run_functional_ci_matrix
 permissions:
   contents: read
   packages: read
@@ -49,18 +67,39 @@ defaults:
     shell: bash
 
 jobs:
+  prepare-matrix:
+    name: Prepare matrix
+    if: inputs.run_cuda_matrix || inputs.run_nvcr_container
+    runs-on: linux-amd64-cpu4
+    outputs:
+      cuda: ${{ steps.filter.outputs.cuda }}
+      nvcr: ${{ steps.filter.outputs.nvcr }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          python-version: ${{ env.UV_PYTHON }}
+          version: ${{ env.UV_VERSION }}
+      - name: Filter matrices
+        id: filter
+        env:
+          CUDA: ${{ inputs.cuda || 'None' }}
+          TORCH: ${{ inputs.torch || 'None' }}
+          NVCR: ${{ inputs.nvcr || 'None' }}
+        run: uv run --no-project python .github/scripts/compatibility_matrix.py "$CUDA" "$TORCH" "$NVCR" >> "$GITHUB_OUTPUT"
+
   pytorch-gpu-nvcr-container:
     name: PyTorch GPU on nvcr ${{ matrix.nvcr }}
     runs-on: prod-aitune-tester-rtx-pro-4500-v1
     timeout-minutes: 45
-    if: inputs.run_nvcr_container == true
+    needs: prepare-matrix
+    if: inputs.run_nvcr_container && needs.prepare-matrix.outputs.nvcr != '[]'
     strategy:
       fail-fast: false
       matrix:
-        nvcr: ["25.08", "25.10", "26.01", "26.03", "26.05", "26.06", "26.08", "26.10"]
-        include:
-          - nvcr: "25.08"
-            extra_packages: "numpy<2.0 pyarrow<26"
+        include: ${{ fromJSON(needs.prepare-matrix.outputs.nvcr) }}
     container:
       image: ghcr.io/ai-dynamo/aitune/nvcr-torch-${{ matrix.nvcr }}-py3:latest
       options: -u 1000
@@ -86,50 +125,14 @@ jobs:
     name: ${{ matrix.cuda.uv_torch_backend }} py${{ matrix.python_version }} ${{ matrix.torch }}
     runs-on: prod-aitune-tester-rtx-pro-4500-v1
     timeout-minutes: 45
-    if: inputs.run_cuda_matrix == true
+    needs: prepare-matrix
+    if: inputs.run_cuda_matrix && needs.prepare-matrix.outputs.cuda != '[]'
     env:
       SETUPTOOLS_SCM_PRETEND_VERSION_FOR_AITUNE: 0.0.0a0
     strategy:
       fail-fast: false
       matrix:
-        python_version: ["3.12"]
-        torch: [torch29, torch210, torch211, torch212, torch213]
-        cuda:
-          - &cu128
-            uv_torch_backend: cu128
-            cuda_image: 12.9.2-devel-ubuntu24.04
-            cuda_major: 12
-            uv_extra_args: nvidia-cuda-runtime-cu13==0.0.0a0 cupy-cuda12x tensorrt-cu12 --excludes ./cu12-excludes.txt --reinstall-package tensorrt-cu12 --reinstall-package tensorrt-cu12-bindings --reinstall-package tensorrt-cu12-libs
-          - &cu130
-            uv_torch_backend: cu130
-            cuda_image: 13.0.3-devel-ubuntu24.04
-            cuda_major: 13
-            uv_extra_args: ""
-        exclude:
-          # no torch-tensorrt==2.10 in pypi
-          - torch: torch210
-            cuda: *cu128
-          - torch: torch212
-            cuda: *cu128
-          # no torch-tensorrt==2.13+cu12 in pypi/torch
-          - torch: torch213
-            cuda: *cu128
-        include:
-          - python_version: "3.12"
-            torch: torch28
-            cuda: *cu128
-
-          - python_version: "3.14"
-            torch: torch214
-            cuda: *cu130
-
-          - python_version: "3.14"
-            torch: torch215
-            cuda:
-              uv_torch_backend: cu132
-              cuda_image: 13.0.3-devel-ubuntu24.04
-              cuda_major: 13
-              uv_extra_args: ""
+        include: ${{ fromJSON(needs.prepare-matrix.outputs.cuda) }}
 
     container:
       image: ghcr.io/ai-dynamo/aitune/cuda-${{ matrix.cuda.cuda_image }}:latest
