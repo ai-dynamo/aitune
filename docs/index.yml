@@ -36,6 +36,9 @@ navigation:
           - page: Tune during inference
             slug: tune
             path: ../docs/guides/jit_tuning.md
+          - page: FlexTensor Integration
+            slug: flextensor
+            path: ../docs/guides/flextensor.md
           - page: Inspect during inference
             slug: inspect
             path: ../docs/guides/jit_inspect.md

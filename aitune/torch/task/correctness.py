@@ -281,16 +281,13 @@ def _resize_sample_to_shape(
     args, kwargs = copy.deepcopy(sample)
     call_layout = graph_spec.forward_signature.capture_call_layout(args, kwargs)
     forward_inputs = graph_spec.forward_signature.normalize(args, kwargs)
+    replacements = []
     for locator, tensor_spec in graph_spec.input_spec.tensor_data:
-        target_shape = getattr(tensor_spec, shape_attr)
-        forward_inputs.arguments = cast(
-            dict[str, Any],
-            locator.set_value(
-                forward_inputs.arguments,
-                _resize_tensor(cast(torch.Tensor, locator.get_value(forward_inputs.arguments)), target_shape),
-            ),
-        )
-    return call_layout.restore(forward_inputs.arguments)
+        tensor = cast(torch.Tensor, locator.get_value(forward_inputs.arguments))
+        resized = _resize_tensor(tensor, getattr(tensor_spec, shape_attr))
+        if resized is not tensor:
+            replacements.append((locator, resized))
+    return call_layout.restore(cast(dict[str, Any], Locator.set_values(forward_inputs.arguments, replacements)))
 
 
 def _resize_tensor(tensor: torch.Tensor, target_shape: list[int]) -> torch.Tensor:
