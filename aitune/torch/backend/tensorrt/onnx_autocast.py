@@ -23,13 +23,6 @@ logger = logging.getLogger(__name__)
 MixedPrecision = Literal["fp16", "bf16"]
 
 
-def autocast_uses_calibration_data() -> bool:
-    """Return whether the installed ModelOpt passes calibration data to ONNX autocast."""
-    # ModelOpt 0.42.0 accepts calibration data for inputs with unknown dimensions
-    # (https://github.com/NVIDIA/Model-Optimizer/pull/859).
-    return Version(modelopt.__version__) >= Version("0.42.0")
-
-
 def _validate_autocast_precision(precision: str) -> None:
     """Validate that precision is a supported value for autocast."""
     if precision not in get_args(MixedPrecision):
@@ -89,7 +82,10 @@ class ONNXAutoCast:
             ValueError: If unsupported precision is specified
             RuntimeError: If autocast fails
         """
-        use_calibration = autocast_uses_calibration_data() and samples is not None and graph_spec is not None
+        # Should be fixed in ModelOpt 0.43.0 or later (https://github.com/NVIDIA/Model-Optimizer/pull/815)
+        use_calibration = (
+            Version(modelopt.__version__) > Version("0.42.0") and samples is not None and graph_spec is not None
+        )
         if use_calibration:
             calibration_data = prepare_calibration_data(samples, graph_spec)
         else:
