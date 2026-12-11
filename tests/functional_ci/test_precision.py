@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cross-backend input dtypes and TensorRT precision and CUDA-graph lifecycles."""
 
-import importlib.metadata
 from functools import partial
 
 import pytest
@@ -10,7 +9,7 @@ import torch
 from packaging.version import Version
 
 from aitune.torch.backend import ONNXAutoCastConfig, ONNXQuantizationConfig, TorchQuantizationConfig
-from tests.functional_ci.backends import BackendCase, tensorrt_backend, with_backends
+from tests.functional_ci.backends import BackendCase, package_version, tensorrt_backend, with_backends
 from tests.functional_ci.lifecycle import TENSORRT_FP32, Tolerance, assert_matches_eager, run_lifecycle
 from tests.functional_ci.models import make_input, make_mlp, seeded
 
@@ -28,16 +27,8 @@ PRECISION_CASES = {
 }
 
 
-def _package_version(distribution: str) -> Version | None:
-    """Return the installed version of `distribution`, or None if it is not installed."""
-    try:
-        return Version(importlib.metadata.version(distribution))
-    except importlib.metadata.PackageNotFoundError:
-        return None
-
-
 TORCH_2_15_OR_NEWER = Version(torch.__version__).release[:2] >= (2, 15)
-MODELOPT_VERSION = _package_version("nvidia-modelopt")
+MODELOPT_VERSION = package_version("nvidia-modelopt")
 MODELOPT_0_48_OR_NEWER = MODELOPT_VERSION is not None and MODELOPT_VERSION >= Version("0.48")
 MODELOPT_TORCH_EXPORT_XFAIL = pytest.mark.xfail(
     TORCH_2_15_OR_NEWER,

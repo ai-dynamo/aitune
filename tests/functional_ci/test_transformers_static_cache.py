@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from packaging.version import Version
 from torch import nn
 from transformers import StaticCache, StaticLayer
 from transformers.models.llama import LlamaConfig
@@ -25,7 +26,7 @@ from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.task.correctness import CorrectnessTensorShapeError
-from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.backends import BackendCase, package_version, with_backends
 from tests.functional_ci.lifecycle import Tolerance, pinned_strategy
 from tests.functional_ci.models import seeded
 
@@ -40,7 +41,9 @@ TORCH_TENSORRT_JIT_XFAIL = pytest.mark.xfail(
     raises=(AssertionError, CorrectnessTensorShapeError),
     strict=True,
 )
+TORCH_TENSORRT_VERSION = package_version("torch-tensorrt")
 TORCH_TENSORRT_AOT_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION < Version("2.15.0"),
     reason="Torch-TensorRT AOT fails scalar StaticCache cumulative_length execution or serialization (aitune#188)",
     raises=(RuntimeError, IndexError, AssertionError),
     strict=True,

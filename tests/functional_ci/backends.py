@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Backend table for cross-backend cases: factory, tolerance, and the features each backend is tested on."""
 
+import importlib.metadata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import pytest
+from packaging.version import Version
 
 from aitune.torch.backend import (
     Backend,
@@ -45,6 +47,14 @@ class BackendCase:
     def __post_init__(self):
         """Keep the `export` tags and `artifact_format` in step."""
         assert ("export" in self.tags) == (self.artifact_format is not None), "set both or neither"
+
+
+def package_version(distribution: str) -> Version | None:
+    """Return the installed version of `distribution`, or None if it is not installed."""
+    try:
+        return Version(importlib.metadata.version(distribution))
+    except importlib.metadata.PackageNotFoundError:
+        return None
 
 
 def tensorrt_backend(**overrides) -> Backend:
