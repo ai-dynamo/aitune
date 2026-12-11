@@ -29,7 +29,8 @@ Find your model in the [recipe catalog](examples/README.md), or follow the
 - **Select using measurements.** Check output shapes and finite values, and measure performance on representative inputs. Choose
   strategies for throughput, latency, or a latency budget to guide selection.
 - **Prepare for deployment.** Reuse tuned modules in Python, generate Triton model repositories, or serve through
-  Dynamo workers, as supported by the recipe.
+  Dynamo workers, as supported by the recipe. Load a checkpoint into a pipeline built on the meta device, so the
+  weights load only once.
 
 ## How it works
 

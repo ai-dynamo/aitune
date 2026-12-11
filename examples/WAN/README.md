@@ -94,6 +94,8 @@ Run inference with the same world size, context-parallel mode, model, and genera
 AITUNE_OUTPUT_DIR=output uv run --module wan.inference
 ```
 
+The inference command builds a fresh pipeline on the meta device and loads all weights from the AITune checkpoint.
+
 For a multi-GPU checkpoint, launch inference with the same distributed configuration used for tuning:
 
 ```bash
