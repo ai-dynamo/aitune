@@ -361,6 +361,10 @@ performance-validation measurements. Without detected batch axes, validation use
 
 Tries all backends, profiles throughput and latency across the configured batch sizes, filters out results above the latency budget, and selects the backend/batch-size pair with the highest remaining throughput. The tuning report records `throughput`, `latency`, and `selected_batch_size` for each successful backend. If no user-provided backend satisfies the budget, tuning raises.
 
+Each batch must meet the latency budget at both input shape boundaries on every rank. Eligible batches use the same
+aggregate throughput and latency as `MaxThroughputStrategy` for selection, reports, and speedup. A geometric mean
+below the budget cannot make a batch eligible when either boundary exceeds the budget.
+
 ### Usage
 
 ```python
