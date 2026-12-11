@@ -16,7 +16,15 @@ from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
-from tests.functional_ci.backends import BACKENDS, BackendCase, with_backends
+from aitune.torch.task.correctness import CorrectnessDynamicShapeError
+from tests.functional_ci.backends import (
+    BACKENDS,
+    TORCH_TENSORRT_2_11,
+    TORCH_TENSORRT_SYMINT_ERROR,
+    TORCH_TENSORRT_SYMINT_REASON,
+    BackendCase,
+    with_backends,
+)
 from tests.functional_ci.lifecycle import assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import IN_FEATURES, make_input, make_mlp
 
@@ -247,7 +255,17 @@ def test_nested_tensor_inputs(batch_sizes: list[int], device: torch.device):
 
 
 @pytest.mark.matrix("aot_tuning.models.keyword-call-layout", "modes.aot-save-load")
-@with_backends("base")
+@with_backends(
+    "base",
+    marks={
+        "torch-tensorrt-jit": pytest.mark.xfail(
+            TORCH_TENSORRT_2_11,
+            reason=TORCH_TENSORRT_SYMINT_REASON,
+            raises=pytest.RaisesExc(CorrectnessDynamicShapeError, match=TORCH_TENSORRT_SYMINT_ERROR),
+            strict=True,
+        ),
+    },
+)
 def test_keyword_call_layout_lifecycle(case: BackendCase, device: torch.device, tmp_path):
     """A decorated keyword-only call survives compilation, dynamic batch execution, and checkpoint reload."""
     backend = case.factory()

@@ -2,14 +2,37 @@
 # SPDX-License-Identifier: Apache-2.0
 """Deterministic toy models shared by functional cases."""
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 
 import torch
 from torch import nn
 
+import aitune.torch as ait
+
 IN_FEATURES = 128
 OUT_FEATURES = 64
+
+
+class DoubledBatchPipeline(nn.Module):
+    def __init__(self, projection: nn.Module | ait.Module):
+        super().__init__()
+        self.projection = projection
+
+    def forward(self, value: torch.Tensor) -> torch.Tensor:
+        # Process two distinct inputs in one child call, then combine the paired results.
+        positive, negative = self.projection(torch.cat((value, -value), dim=0)).chunk(2, dim=0)
+        return positive - negative
+
+
+class MixedBatchProjection(nn.Module):
+    def __init__(self, device: torch.device):
+        super().__init__()
+        self.projection = make_mlp(device)
+
+    def forward(self, doubled: torch.Tensor, conditioning: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        # Keep the axes independent in the child. The pipeline combines the corresponding rows.
+        return self.projection(doubled), self.projection(conditioning)
 
 
 @contextmanager
@@ -43,3 +66,11 @@ def make_input(device: torch.device, batch_size: int = 2, seed: int = 1) -> torc
     """Return a seeded `(batch_size, IN_FEATURES)` input batch."""
     generator = torch.Generator(device=device).manual_seed(seed)
     return torch.randn(batch_size, IN_FEATURES, device=device, generator=generator)
+
+
+def run_mixed_batch_pipeline(
+    projection: Callable[..., tuple[torch.Tensor, torch.Tensor]], value: torch.Tensor
+) -> torch.Tensor:
+    doubled, conditioning = projection(torch.cat((value, -value), dim=0), value * 0.5)
+    positive, negative = doubled.chunk(2, dim=0)
+    return positive - negative + conditioning

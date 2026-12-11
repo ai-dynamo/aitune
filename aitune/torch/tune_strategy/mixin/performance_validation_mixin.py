@@ -42,7 +42,7 @@ class PerformanceValidationMixin(TuneStrategy):
     """TuneStrategy mixin that validates each backend against a TorchEager throughput baseline.
 
     Unless performance validation is disabled, profiles TorchEager during _pre_tune with the strategy profiling
-    config narrowed to the resolved batch size (from graph_spec.get_max_batch_size()) to establish a baseline.
+    config narrowed to the largest shared logical input batch size to establish a baseline.
     For every candidate backend, profiles with the same task-local profiling config and appends a
     PerformanceValidationMixinResult. In enabled mode, backends with speedup below the configured threshold
     are rejected. Diagnostic mode records the same results without affecting backend selection.
@@ -122,7 +122,7 @@ class PerformanceValidationMixin(TuneStrategy):
 
         log("🔄 Profiling eager baseline...please wait", sink=self._sink)
 
-        self._resolved_batch_size = graph_spec.get_max_batch_size(normalized=True)
+        _, self._resolved_batch_size = graph_spec.batch_size_range() or (1, 1)
 
         profiling_cfg = self._profiling_config_for_batch_size(self._resolved_batch_size, batching=True)
 

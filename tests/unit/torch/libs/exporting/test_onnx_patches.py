@@ -43,7 +43,7 @@ def _export(tmp_path, model, use_dynamo):
 
 
 def test_registered_patch_replaces_the_built_in_translation_of_an_operator(tmp_path):
-    register_onnx_export_patch(ONNXExportPatch("neg_rms_norm", symbolics={"aten::rms_norm": (_neg_symbolic, 18)}))
+    register_onnx_export_patch(ONNXExportPatch("neg_rms_norm", symbolics={"aten::rms_norm": (_neg_symbolic, 15)}))
 
     model = _export(tmp_path, torch.nn.RMSNorm([16]).eval(), use_dynamo=False)
 

@@ -166,7 +166,7 @@ def test_get_profiling_config_wraps_existing_stop_strategy(mock_backend):
         profiling_config=profiling_config,
     )
 
-    result = strategy._get_profiling_config(batching=True, max_batch_size=4)
+    result = strategy._get_profiling_config(batching=True, min_batch_size=1, max_batch_size=4)
 
     assert isinstance(result.profiling_stop_strategy, _LatencyBudgetProfilingStopStrategy)
     assert result.profiling_stop_strategy.base_strategy is profiling_config.profiling_stop_strategy
