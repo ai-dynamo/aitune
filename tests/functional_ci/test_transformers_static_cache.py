@@ -43,14 +43,14 @@ DECODE_STEPS = 3
 TENSORRT_CACHE_TOLERANCE = Tolerance(rtol=3e-3, atol=3e-3)
 TORCH_TENSORRT_JIT_XFAIL = pytest.mark.xfail(
     reason="Torch-TensorRT JIT loses consecutive StaticCache updates (pytorch/TensorRT#4894) "
-    "or fails index_put broadcasting in 2.9–2.11 (pytorch/TensorRT#4142)",
+    "or fails index_put broadcasting in 2.8–2.11 (pytorch/TensorRT#4142)",
     raises=TORCH_TENSORRT_CACHE_JIT_RAISES,
     strict=True,
 )
 TORCH_TENSORRT_AOT_XFAIL = pytest.mark.xfail(
     TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION < Version("2.15.0"),
     reason="Torch-TensorRT AOT fails scalar StaticCache cumulative_length execution or serialization (aitune#188) "
-    "or index_put broadcasting in 2.9–2.11 (pytorch/TensorRT#4142)",
+    "or index_put broadcasting in 2.8–2.11 (pytorch/TensorRT#4142)",
     raises=TORCH_TENSORRT_CACHE_AOT_RAISES,
     strict=True,
 )
