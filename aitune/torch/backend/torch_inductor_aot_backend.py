@@ -15,6 +15,7 @@ import torch.nn as nn
 from torch.nn.utils.stateless import _reparametrize_module
 from torchao.utils import TorchAOBaseTensor
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.records import DeploymentArtifact, ModelFiles, RuntimeConfig, TensorSample
 from aitune.torch.artifact import artifact_input_sample, bounded_tensor_specs
 from aitune.torch.backend.backend import (
@@ -29,6 +30,10 @@ from aitune.torch.checkpoint.artifact import ArtifactPath
 from aitune.torch.libs.exporting import TorchExporter
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample, SampleStore
+from aitune.torch.utils.aot_input_shapes import (
+    StaticInputShapes,
+    check_static_input_shapes,
+)
 from aitune.torch.utils.module import move_module_to_device, offload
 from aitune.torch.utils.pt2_artifact import PT2CallContract, PT2CallContractState
 
@@ -63,8 +68,8 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
 
     Performs Ahead-of-Time compilation to a portable ``.pt2`` artifact saved to disk.
     Dynamic batch shapes are inferred automatically from ``graph_spec`` when a batch axis is
-    detected. At inference time the artifact is loaded via ``torch._inductor.aoti_load_package``,
-    enabling deployment without Python-interpreter overhead.
+    detected. At inference time the artifact is loaded via ``torch._inductor.aoti_load_package``;
+    Python-side static input shape checks precede the compiled runner.
 
     Workflow::
 
@@ -85,6 +90,7 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
     STATE_GRAPH_SPEC = "graph_spec"
     STATE_PT2_CALL_CONTRACT = "pt2_call_contract"
     STATE_SAMPLES = "samples"
+    STATE_STATIC_INPUT_SHAPES = "static_input_shapes"
 
     def __init__(self, config: TorchInductorAotBackendConfig | None = None):
         """Initialize TorchInductorAotBackend.
@@ -99,6 +105,7 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
         self._pt2_call_contract: PT2CallContract | None = None
         self._pt2_call_contract_error: str | None = None
         self._samples: Sequence[Sample] | None = None
+        self._static_input_shapes: StaticInputShapes | None = None
 
     def key(self) -> str:
         """Returns the key of the backend."""
@@ -134,7 +141,8 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
                 if weights
                 else nullcontext()
             ):
-                exported = TorchExporter().export(module, samples[0], graph_spec, device=self.device).exported_program
+                export_result = TorchExporter().export(module, samples[0], graph_spec, device=self.device)
+            self._static_input_shapes = export_result.static_input_shapes
 
         # FIXME: This extra forward pass can mutate model state. Replace it with the shared export contract once the
         # exporter exposes the recorded output structure and tensor ordering.
@@ -144,7 +152,7 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
             self._compiled_model_artifact = ArtifactPath(cache_dir, "model.pt2")
             logger.info("Compiling model with AOT Inductor to %s.", self._compiled_model_artifact)
             torch._inductor.aoti_compile_and_package(
-                exported,
+                export_result.exported_program,
                 package_path=str(self._compiled_model_artifact.path),
                 inductor_configs=self._config.inductor_configs or {},
             )
@@ -153,7 +161,7 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
 
         # The compiled artifact is self-contained; offload the original module
         # before loading the runner to reduce peak GPU memory.
-        del exported, weights
+        del export_result, weights
         offload(module, device="cpu")
 
         self._activate()
@@ -253,12 +261,18 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
         Returns:
             Any: The result of the inference.
         """
-        graph_spec = cast(GraphSpec, self._graph_spec)
+        if self._static_input_shapes is None or self._graph_spec is None:
+            raise RuntimeError("Compiled AOT input shape metadata is missing. Rebuild or re-tune this backend.")
+        graph_spec = self._graph_spec
         with torch.no_grad():
             # Internal lifecycle invariant: activation loads the runner before inference.
             assert self._runner is not None, "Active AOT Inductor backend must have a loaded runner."  # noqa: S101
             forward_inputs = graph_spec.forward_signature.normalize(args, kwargs)
-            flat_inputs = graph_spec.input_spec.flatten_tensors(forward_inputs.arguments)
+            try:
+                flat_inputs = graph_spec.input_spec.flatten_tensors(forward_inputs.arguments)
+            except (AttributeError, IndexError, KeyError, TypeError) as error:
+                raise AITuneUserInputError(f"Cannot read the compiled AOT tensor inputs: {error}") from error
+            check_static_input_shapes(self._static_input_shapes, graph_spec, flat_inputs)
             flat_outputs = self._runner(*flat_inputs)
             return graph_spec.restore_outputs(flat_outputs, forward_inputs.arguments)
 
@@ -283,6 +297,7 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
                 self._pt2_call_contract.to_dict() if self._pt2_call_contract is not None else None
             ),
             self.STATE_SAMPLES: (self._samples.to_dict() if isinstance(self._samples, SampleStore) else self._samples),
+            self.STATE_STATIC_INPUT_SHAPES: self._static_input_shapes,
         }
 
     @classmethod
@@ -299,5 +314,7 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
         backend._pt2_call_contract = PT2CallContract.from_dict(contract) if contract is not None else None
         samples_state = state_dict.get(cls.STATE_SAMPLES)
         backend._samples = SampleStore.from_dict(samples_state) if isinstance(samples_state, dict) else samples_state
+        shapes = state_dict.get(cls.STATE_STATIC_INPUT_SHAPES)
+        backend._static_input_shapes = tuple(tuple(shape) for shape in shapes) if shapes is not None else None
         backend.state = BackendState.CHECKPOINT_LOADED
         return backend

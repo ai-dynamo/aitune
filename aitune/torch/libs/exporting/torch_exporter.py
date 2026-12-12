@@ -22,6 +22,7 @@ from aitune.torch.libs.exporting.dynamic_shapes import (
 from aitune.torch.libs.exporting.preparation import prepare_tensor_export
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
+from aitune.torch.utils.aot_input_shapes import StaticInputShapes, capture_static_input_shapes
 
 logger = logging.getLogger(__name__)
 
@@ -33,11 +34,13 @@ class TorchExportResult:
     Attributes:
         exported_program: Program accepting flat tensors and returning user tensor results followed by
             any additional tensors required to restore input mutations.
+        static_input_shapes: Final user tensor shapes in flat input order. None marks a symbolic axis.
         dynamic_shapes: Input constraints used for export, or None when all input dimensions are static.
     """
 
     exported_program: torch.export.ExportedProgram
     dynamic_shapes: TorchDynamicShapes | None
+    static_input_shapes: StaticInputShapes
 
 
 class TorchExporter:
@@ -121,7 +124,11 @@ class TorchExporter:
                     logger.warning("Strict Torch Export failed; retrying with non-strict tracing: %s", error)
                     break
                 else:
-                    return TorchExportResult(exported_program=exported_program, dynamic_shapes=attempt_shapes)
+                    return TorchExportResult(
+                        exported_program=exported_program,
+                        dynamic_shapes=attempt_shapes,
+                        static_input_shapes=capture_static_input_shapes(exported_program, graph_spec),
+                    )
 
         raise AssertionError("Torch Export tracing modes must not be empty")
 

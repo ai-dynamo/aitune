@@ -12,6 +12,8 @@ from torch import nn
 from torch._dynamo.exc import BackendCompilerFailed
 
 import aitune.torch as ait
+from aitune.exceptions import AITuneUserInputError
+from aitune.torch.backend.torch_inductor_aot_backend import TorchInductorAotBackend
 from aitune.torch.dynamic_shapes import DynamicShapes
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
@@ -38,6 +40,7 @@ from tests.functional_ci.known_failures import (
 from tests.functional_ci.lifecycle import TENSORRT_FP32, assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import IN_FEATURES, make_image_model, make_input, make_mlp, seeded
 from tests.functional_ci.test_jit import JitMLP
+from tests.toy_models.export_models import CodesModel
 
 TORCH_2_8_TO_2_10 = Version(torch.__version__).release[:2] in ((2, 8), (2, 9), (2, 10))
 
@@ -101,6 +104,30 @@ def check_query_memory_shapes(model, case, device, backend_type, inputs):
             actual = model(query, memory)
             assert actual.shape == query.shape
             case.tolerance.assert_close(actual, reference(query, memory))
+
+
+@pytest.mark.matrix("aot_tuning.models.static-shapes/inductor-aot", "modes.aot-save-load/inductor-aot")
+def test_inductor_aot_checks_static_code_shape_after_tune_and_load(device, tmp_path):
+    """Reject a shorter sequence before native execution, including after reload."""
+    codes = torch.arange(16 * 55, device=device).reshape(1, 16, 55)
+    reference = CodesModel().to(device)
+    tuned = ait.Module(CodesModel().to(device), "codes", strategy=pinned_strategy(TorchInductorAotBackend()))
+    ait.tune(tuned, [codes[0]], batch_sizes=[1], device=device)
+
+    def check_inputs(module):
+        backend = selected_backend(module, TorchInductorAotBackend)
+        torch.testing.assert_close(module(codes + 7), reference(codes + 7), rtol=0, atol=0)
+        # Keep incompatible inputs out of native code even if the guard regresses.
+        with patch.object(backend, "_runner") as runner:
+            with pytest.raises(AITuneUserInputError, match="exported graph requires"):
+                module(codes[:, :, :49].contiguous())
+            runner.assert_not_called()
+
+    check_inputs(tuned)
+    checkpoint = tmp_path / "codes.ait"
+    ait.save(tuned, checkpoint)
+    tuned.deactivate()
+    check_inputs(ait.load(CodesModel().to(device), checkpoint))
 
 
 @pytest.mark.matrix("aot_tuning.models.dynamic-batch-recorded")

@@ -6,7 +6,8 @@ title: "Torch Inductor AOT Backend Guide"
 
 The Torch Inductor AOT backend compiles models Ahead-of-Time using PyTorch's AOT Inductor
 (`torch._inductor.aoti_compile_and_package`). The result is a self-contained `.pt2` artifact
-that can be saved, loaded, and executed without Python-interpreter overhead.
+that can be saved, loaded, and executed without Python graph tracing. AITune performs
+Python-side static input shape checks before invoking the compiled runner.
 
 Requires **PyTorch ≥ 2.6**.
 
@@ -15,7 +16,7 @@ Requires **PyTorch ≥ 2.6**.
 - **AOT Compilation**: Model compiled once, loaded as a native artifact at inference time
 - **Portable Artifact**: `.pt2` file contains everything needed to run inference
 - **Dynamic Shapes**: Batch and spatial dimensions automatically detected and marked dynamic
-- **No Python Overhead**: Inference runs through a compiled runner with no Python graph tracing
+- **No Python Graph Tracing**: Static input shape checks precede the compiled runner
 - **Save / Load**: Artifact persists across sessions via `ait.save` / `ait.load`
 
 ## Quick Start
@@ -116,6 +117,27 @@ When recorded samples do not cover the full production range, provide explicit b
 See [User-provided dynamic shapes](../aot_tuning.md#user-provided-dynamic-shapes) and the runnable
 [ResNet dynamic-shapes example](../../../examples/ResNet/README.md#user-provided-dynamic-shapes).
 
+## Static input shape safety
+
+`TorchExporter` records the rank and **static** dimensions of each tensor input from the successful export.
+The AOT backend checks the flat tensors against these shapes immediately before calling its compiled runner. A different size on a static axis raises a
+`AITuneUserInputError` before compiled kernels execute, including when the tuned module
+uses `check_graph=False`. Requested dynamic dimensions that export specializes
+are checked as static. Symbolic axes are left symbolic; this check does **not**
+validate their bounds, relationships, dtype, or strides. Export and inference share
+the recorded flat tensor input order, including tensors inside structured arguments.
+Input mutation and structured output restoration are unchanged.
+
+The check never switches to eager/JIT execution, recompiles on demand, or makes
+an incompatible variable-length input supported. Tune with representative samples
+or explicit dynamic shapes when variable dimensions are required. Their successful
+export and compilation must still be validated for the model.
+
+Shape metadata persists in AITune checkpoints. Older checkpoints without this
+metadata must be rebuilt/re-tuned before inference. Optional deployment metadata
+is independent of these checks. Calling an exported `.pt2` package directly,
+outside this AITune backend, does not invoke the Python shape check.
+
 ## Save and Load
 
 ```python
@@ -163,7 +185,7 @@ requesting the record; this does not prevent tuning or inference.
 |--------------------------|---------------------------------|------------------------------|
 | **Compilation time**     | At `tune()` call                | At first inference call      |
 | **Artifact persistence** | Yes (`.pt2` file)               | No                           |
-| **Python overhead**      | None at inference               | Minimal (compiled graph)     |
+| **Python overhead**      | Input/output adaptation and static shape checks | Minimal (compiled graph)     |
 | **Dynamic shapes**       | Inferred or explicitly configured | Configurable via `dynamic=`  |
 | **Save / Load**          | Supported                       | Supported (recompiles)       |
 | **Requires PyTorch**     | ≥ 2.6                           | Any                          |
