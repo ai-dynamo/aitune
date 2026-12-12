@@ -108,10 +108,49 @@ or similar non-tensor values outside the compiled module.
 
 An autoregressive language model uses a similar pattern: its KV cache stores attention keys and values from earlier
 tokens and is updated as generation proceeds. For Transformers, AITune tracks tensors and selected initialization
-fields in `StaticCache`. The compiled path
-must preserve updates across consecutive decode calls. `DynamicCache` is excluded from this traversal, and
-the LLM recipe uses Torch eager for that configuration. See the [LLM recipe](../../../examples/LLM/README.md)
+fields in `StaticCache`. Plain Transformers 5 `DynamicCache` uses the input adapter described below.
+The LLM recipe still uses Torch eager for its dynamic-cache configuration. See the [LLM recipe](../../../examples/LLM/README.md)
 for cache configurations and [Known Issues](../../known_issues.md) for backend-specific limitations.
+
+### Design the cache boundary
+
+Start with the model's state, not the data structure used to manage it. Keep stream ownership, allocation,
+eviction, and request scheduling in application code. Pass the compiled graph tensors and tensor-valued
+indices or masks. A Python cache object can organize these tensors at the AITune boundary; the compiled
+interface does not need a Python cache manager.
+
+Classify the cache along two independent axes:
+
+1. **Shape behavior:** fixed storage, growth along a tensor axis, growth in the number of entries, or indexing
+   into a preallocated pool.
+2. **Update behavior:** in-place write, tensor replacement, tensor-based reorder, or read-only reuse.
+
+| Cache mechanism | Shape and update behavior | Non-LLM example |
+| --- | --- | --- |
+| Fixed recurrent state | Fixed tensors; overwrite or replace each step. | Speech enhancement, streaming RNNs, and state-space models. |
+| Compute-once reuse | Fixed for a given input; read-only after preparation. | Audio encoder context or image embeddings. |
+| Ring buffer | Fixed capacity; write at tensor-selected slots and read in logical order. | Causal audio convolutions and sliding-window video features. |
+| Growing memory bank | Grow a tensor axis or add entries; replace tensors or create entries. | Online tracking, event history, and long audio context. |
+| Diffusion feature reuse | Usually fixed per resolution; refresh or reuse features. | Reuse image or video denoiser features across selected steps. |
+| Reordered state | Shape can stay fixed; gather or permute state with tensor indices. | Beam search in ASR and reassignment of tracked objects. |
+| Quantized or offloaded state | Additional scale tensors or device transfers; shape and updates depend on the representation. | Large video or audio memory banks. Validate each backend separately. |
+
+This table describes design patterns, not a backend support matrix. A ring buffer is a fixed-size indexed
+store for one stream. Shared paged pools and radix or prefix caches add allocation, indirection, and ownership
+rules. **Paged and radix caches are out of scope.**
+
+Use a low-cardinality dispatch key only when calls need distinct compiled graphs. Readiness or a small
+shape bucket can be useful. Do not use a raw sequence length, write offset, request identifier, or host tree
+shape. Pass values that vary within one graph as tensors. Record representative lengths and transitions
+instead of expecting a tuned graph to infer unobserved behavior.
+
+### Choose a registration method
+
+Use ordinary traversal for dicts, lists, and dataclasses. For a custom class with stable tensor paths, use
+`Locator.register_user_type` as with `StaticCache`. Register `mutation_fields` only for Python fields whose
+recorded value must be restored, such as an initialization flag. This does not make Python counters dynamic.
+Use an `InputAdapter` if the cache needs a custom dispatch key, shared shape rules, or structural replay.
+Do not add an adapter just because the contents change on every call.
 
 ### Application-defined objects and caches
 
@@ -193,14 +232,206 @@ follow the same rule as ordinary non-tensor arguments.
 
 You can replace `FeatureCache` with a dataclass containing the same fields without registering it. Registration
 also applies to JIT tuning and must be repeated in a new process before loading a checkpoint and using the custom
-type. An AITune checkpoint stores the tuned model, not the live cache of an active stream; the application supplies
-the cache when calling the restored model.
+type. The application supplies the live cache when calling the restored model. Some backends, including Inductor
+AOT, also save copies of recorded tuning inputs. Those copies can contain cache tensors from tuning.
 
 Use `only_tensors=False` when Python field values must participate in graph matching. For types intentionally
 registered with `only_tensors=True`, `mutation_fields=("initialized",)` can expose selected Python fields for
 mutation restoration, but does not add those fields to ordinary graph matching. Restored Python values are the
 constants recorded for that graph; AITune does not recompute Python counters or other input-dependent updates.
 Registration exposes state to AITune; the operations in `forward` still need support from the selected backend.
+
+### Worked example: a ring buffer for streaming audio
+
+This model processes two frames per call. Five physical slots hold the latest frames, but the convolution only
+needs the three most recent past frames. The next write offset points at the oldest slot. Read the last three
+frames in logical order before overwriting the two oldest slots. Zero initialization supplies causal padding at
+the beginning of a stream.
+
+```python
+import torch
+from torch import nn
+
+from aitune.torch.module.locator import Locator
+
+CAPACITY = 5
+CHANNELS = 4
+CHUNK_SIZE = 2
+
+
+class RingBuffer:
+    """Hold the audio history for one stream."""
+
+    def __init__(self, device):
+        """Allocate zero-padded history.
+
+        Args:
+            device: Device for the buffer tensor.
+        """
+        self.frames = torch.zeros(1, CHANNELS, CAPACITY, device=device)
+
+
+Locator.register_user_type(RingBuffer, only_tensors=True)
+
+
+class StreamingConv(nn.Module):
+    """Convolve each chunk with its cached history."""
+
+    def __init__(self, device):
+        """Create the convolution for the stream.
+
+        Args:
+            device: Device for the convolution weights.
+        """
+        super().__init__()
+        self.conv = nn.Conv1d(CHANNELS, CHANNELS, CAPACITY - CHUNK_SIZE + 1, device=device)
+
+    def forward(self, chunk, offset, cache):
+        """Read history, convolve the chunk, and advance the buffer contents.
+
+        Args:
+            chunk: Current audio frames.
+            offset: Tensor containing the next write slot.
+            cache: Caller-owned ring buffer.
+
+        Returns:
+            Convolution output and the original cache object.
+        """
+        history_slots = (offset + torch.arange(CHUNK_SIZE, CAPACITY, device=chunk.device)) % CAPACITY
+        history = cache.frames.index_select(2, history_slots)
+        result = self.conv(torch.cat((history, chunk), dim=2))
+        write_slots = (offset + torch.arange(CHUNK_SIZE, device=chunk.device)) % CAPACITY
+        cache.frames.scatter_(2, write_slots.view(1, 1, -1).expand_as(chunk), chunk)
+        return result, cache
+
+
+def run_stream(model, chunks):
+    """Run one complete stream with new cache state.
+
+    Args:
+        model: Streaming module or its tuned wrapper.
+        chunks: Nonempty sequence of audio chunks.
+
+    Returns:
+        The model output for each chunk.
+    """
+    device = chunks[0].device
+    cache = RingBuffer(device)
+    outputs = []
+    for step, chunk in enumerate(chunks):
+        offset = torch.tensor([(step * CHUNK_SIZE) % CAPACITY], device=device)
+        output, returned = model(chunk, offset, cache)
+        assert returned is cache
+        outputs.append(output)
+    return outputs
+```
+
+The offset sequence is `0, 2, 4, 1, 3, 0`. At offset 4, one update writes slots 4 and 0. The buffer shape and
+offset tensor shape never change, so all offsets can use one graph. The offset is a tensor input even if the
+application computes it on the host. Do not call `.item()` on it inside `forward` to pick a Python branch or
+slice.
+
+Wrap the module with `aitune.torch.Module` and record a complete stream with a fresh buffer per sample.
+Each sample below contains six chunks, so tuning observes the write that crosses the end of the buffer.
+
+```python
+import aitune.torch as ait
+
+device = torch.device("cuda")
+model = ait.Module(StreamingConv(device).eval())
+samples = [torch.randn(6, CHANNELS, CHUNK_SIZE, device=device)]
+
+
+def record(stream):
+    """Replay the chunks in one batched stream.
+
+    Args:
+        stream: Tensor with batch, chunk, channel, and frame dimensions.
+
+    Returns:
+        The model output for each chunk.
+    """
+    return run_stream(model, stream.unbind(dim=1))
+
+
+with torch.no_grad():
+    ait.tune(record, samples, batch_sizes=[1], device=device)
+    outputs = record(samples[0].unsqueeze(0))
+```
+
+For validation, run an independent eager stream with the same weights and chunks. Compare outputs and the full
+buffer after each call. Interleave another stream to check that the first stream's state is not overwritten.
+
+The eager module writes in place. A tuned backend may copy the result back or replace a tensor leaf, depending
+on its restoration policy. The caller keeps the same `RingBuffer` object; read the current `cache.frames` from
+it instead of retaining a separate tensor reference. This does not guarantee zero-copy buffer updates.
+After saving and loading the tuned model, register the custom type in the new process and provide a fresh
+buffer for a new stream. A model checkpoint does not resume a live stream.
+
+The GPU test in `tests/functional_ci/test_ring_buffer_cache.py` exercises this boundary with AOT tuning,
+checkpoint reload, and JIT tuning. It checks that the same selected backend handles every offset. The test
+marks Torch-TensorRT JIT as an expected failure because it drops the in-place buffer write.
+
+### Caches that grow new entries
+
+Add an `InputAdapter` when ordinary traversal cannot describe a cache that grows between calls. For example, this
+feature history starts with no streams. Its producer appends one tensor per stream on the first call, then
+concatenates along axis 1 of each stream on later calls.
+
+```python
+from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, TensorInputRule
+
+
+class FeatureHistory:
+    """Hold streams that grow along their sequence axes."""
+
+    def __init__(self):
+        """Start without any initialized streams."""
+        self.streams = []
+
+
+def describe(path, history):
+    """Tie the sequence axes of the recorded streams.
+
+    Args:
+        path: Absolute path to the history input.
+        history: History object to describe.
+
+    Returns:
+        Stream count and the layout rule for each stream.
+    """
+    parent = (*path.path_iter(), ("streams", ObjectType.USER_TYPE))
+    rules = tuple(
+        TensorInputRule(Locator((*parent, (i, ObjectType.SEQUENCE))), axis=1, group=0)
+        for i in range(len(history.streams))
+    )
+    return len(history.streams), rules
+
+
+Locator.register_user_type(
+    FeatureHistory,
+    only_tensors=True,
+    input_adapter=InputAdapter(
+        "example.feature-history.v1",
+        describe=describe,
+        snapshot=lambda history: len(history.streams),
+        effect=lambda history, before: len(history.streams) - before or None,
+        replay=lambda history, count: history.streams.extend([None] * count),
+    ),
+)
+```
+
+The key returned by `describe` distinguishes empty and initialized calls without recording exact sequence lengths.
+Rules in the same group within one object share their axis size, independent of batch size. Record multiple
+lengths to infer bounds. Use `contiguous=True` on a rule only when the compiled input requires that layout.
+
+The effect callback returns `None` when nothing changes. Replay creates slots before AITune writes the compiled
+tensor results, preserving the caller's history object. Return only scalars or tuples of such data in keys,
+snapshots, and effects. Register the same adapter name and contract before using a saved graph in a new process.
+All calls matched to one graph must have the same structural effect.
+
+The [Transformers DynamicCache adapter](../../../aitune/torch/integrations/dynamic_cache.py) uses the same API.
+It records layer readiness, groups populated tensors by shared length, and creates missing layers on replay.
 
 The functional tests in `tests/functional_ci/test_custom_cache.py` cover both dataclass and registered-class
 caches, initialization and reuse, independent callers, AOT checkpoint reload, and JIT tuning. Run those tests
@@ -222,8 +453,9 @@ For a complete overview of the tuning process, see [Tuning Workflow](tuning_work
 
 Modules may update inputs during inference, such as writing tensors into a cache and returning that same cache.
 Each `GraphSpec` stores a `ForwardEffectsSpec` that describes the recorded output structure, input leaf changes,
-and outputs that are the same objects as inputs. Exporters use a flat tensor interface; backends use the contract
-to restore the structured output and apply recorded input changes.
+and outputs that are the same objects as inputs. For the flat Torch export interface, `GraphSpec.prepare_inputs`
+flattens normalized arguments and applies tensor layout rules such as contiguity. `GraphSpec.restore_outputs`
+applies recorded input changes and rebuilds structured outputs from flat backend results.
 
 The supported restoration operations are:
 
