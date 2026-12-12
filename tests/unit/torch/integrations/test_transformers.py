@@ -4,6 +4,7 @@
 
 from collections import OrderedDict
 from copy import deepcopy
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -12,7 +13,10 @@ import torch.nn as nn
 
 from aitune.torch.backend.backend import Backend
 from aitune.torch.config import AITuneConfig, config
+from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting import TorchExporter
+from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
+from aitune.torch.module.forward_effects_spec import InputMutationKind
 from aitune.torch.module.forward_signature import ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.recording_module import RecordingModule
@@ -21,12 +25,139 @@ from aitune.torch.module.tuned_module import TunedModule
 from tests.utilities.helpers import make_graph_spec, make_recorded_graph_spec, update_input_spec
 
 transformers = pytest.importorskip("transformers")
-from transformers import EncoderDecoderCache, StaticCache, StaticLayer  # noqa: E402
+from transformers import DynamicCache, EncoderDecoderCache, StaticCache, StaticLayer  # noqa: E402
 from transformers.models.llama import LlamaConfig  # noqa: E402
 from transformers.models.whisper import WhisperConfig  # noqa: E402
 
 
+class _AppendDynamicCache(nn.Module):
+    def forward(self, value, cache, cache_position=None):
+        """Append keys and values to the first cache layer.
+
+        Args:
+            value: Token features to append.
+            cache: Caller-owned cache to update.
+            cache_position: Optional position used by graph phase detection.
+
+        Returns:
+            Updated keys, updated values, and the cache object.
+        """
+        keys, values = cache.update(value, value * 2, 0)
+        return keys, values, cache
+
+
+@pytest.fixture
+def dynamic_cache_5():
+    """Require the Transformers 5 cache integration for these tests."""
+    if not transformers.__version__.startswith("5.") or not config.enable_transformers_integration:
+        pytest.skip("Requires the Transformers 5 dynamic cache integration")
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
+def test_dynamic_cache_exports_layer_append_and_preserves_identity():
+    """Verify export replays a new layer on the original cache object."""
+    model = _AppendDynamicCache()
+    value = torch.ones(1, 2, 2, 4)
+    sample = ((value, DynamicCache()), {})
+    graph = make_recorded_graph_spec(model, sample)
+    exported = TorchExporter().export(model, sample, graph).exported_program.module()
+    graph = GraphSpec.from_dict(graph.to_dict())
+
+    assert [(locator.path, name, count) for locator, name, count in graph.forward_effects_spec.structure_effects] == [
+        ("cache", "transformers.dynamic_cache.v1", 1)
+    ]
+    assert {
+        mutation.locator.leaf_name
+        for mutation in graph.forward_effects_spec.input_mutations
+        if mutation.kind is InputMutationKind.REPLACE_TENSOR
+    } == {"keys", "values"}
+    cache = DynamicCache()
+    keys, values, returned_cache = graph.restore_outputs(exported(value), {"value": value, "cache": cache})
+    assert returned_cache is cache
+    assert cache.layers[0].keys is keys
+    assert cache.layers[0].values is values
+    torch.testing.assert_close(keys, value)
+    torch.testing.assert_close(values, value * 2)
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
+def test_dynamic_cache_layout_handles_same_phase_and_shared_sequence():
+    """Verify that phase matching retains cache layout and ties the key and value axes."""
+    llama = LlamaConfig(num_hidden_layers=1)
+    lazy = DynamicCache(config=llama)
+    empty = DynamicCache(config=llama)
+    empty.early_initialization(1, 2, 4, torch.float32, torch.device("cpu"))
+    first, second = DynamicCache(), DynamicCache()
+    for cache, batch, length in ((first, 1, 2), (second, 2, 4)):
+        value = torch.ones(batch, 2, length, 4)
+        cache.update(value, value, 0)
+
+    def arguments(cache):
+        """Build forward inputs for a decode call.
+
+        Args:
+            cache: Cache presented to the model.
+
+        Returns:
+            Normalized arguments with a decode position.
+        """
+        return {"cache": cache, "cache_position": torch.tensor([1])}
+
+    metadata = [
+        SampleMetadata.from_inputs(arguments(cache), batch_size=batch)
+        for cache, batch in ((DynamicCache(), 1), (lazy, 1), (empty, 1), (first, 1), (second, 2))
+    ]
+    assert {item.llm_phase for item in metadata} == {"decode"}
+    assert len(set(metadata)) == 4
+    assert metadata[-2] == SampleMetadata.from_dict(metadata[-1].to_dict())
+
+    graph = make_graph_spec(_AppendDynamicCache().forward, ((torch.ones(1), first), {}), batch_size=1)
+    layer = first.layers[0]
+    layer.keys = torch.randn(1, 2, 4, 2).transpose(2, 3)
+    _, flattened_keys, _ = graph.prepare_inputs({"value": torch.ones(1), "cache": first})
+    assert flattened_keys.is_contiguous()
+    torch.testing.assert_close(flattened_keys, layer.keys)
+    update_input_spec(graph, ((torch.ones(1), second), {}), batch_size=2)
+    for use_dynamic in (True, False):
+        assert (shapes := build_dynamic_shapes(graph, use_dynamic=use_dynamic)) is not None
+        _, key_axes, value_axes = shapes["flat_inputs"]
+        assert key_axes[2] is value_axes[2]
+        assert (key_axes[2].min, key_axes[2].max) == (2, 4)
+        assert key_axes[0] is not key_axes[2]
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
+def test_dynamic_cache_recording_applies_explicit_bounds_to_both_kv_inputs(tmp_path: Path):
+    """Verify explicit sequence bounds apply to both key and value tensors.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+    """
+    sequence = DynamicDim("cache_length", min=1, opt=3, max=6)
+    model = _AppendDynamicCache()
+    recorder = RecordingModule(
+        model,
+        "dynamic-cache",
+        dynamic_shapes={("cache", "layers", 0, "keys"): (1, 2, sequence, 4)},
+        cache_dir_resolver=lambda: tmp_path,
+    )
+    cache = DynamicCache()
+    value = torch.ones(1, 2, 2, 4)
+    recorder(value, cache)
+    recorder(value, cache)
+    prefill, decode = recorder.graph_specs
+    assert prefill.dynamic_shapes == {}
+    for locator, spec in decode.input_spec.tensor_data[1:]:
+        assert decode.get_effective_input_shapes(locator, spec) == ([1, 2, 1, 4], [1, 2, 3, 4], [1, 2, 6, 4])
+    recorder.validate_dynamic_shape_paths_recorded()
+
+
 def _make_cache() -> StaticCache:
+    """Build a cache in the state required by the test case.
+
+    Returns:
+        A new cache in the requested state.
+    """
     config = LlamaConfig(
         num_hidden_layers=1,
         num_attention_heads=2,

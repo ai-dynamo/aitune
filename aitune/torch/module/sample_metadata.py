@@ -5,21 +5,21 @@
 import copy
 import pickle
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import cached_property
 from operator import itemgetter
-from typing import Any, Literal, cast
+from typing import Any, ClassVar, Literal, cast
 
 import torch
 from tabulate import tabulate
 
 from aitune.global_context import BATCH_SIZE_KEY, global_context
-from aitune.torch.config import config
 from aitune.torch.module.locator import Locator, ObjectType, StructureData, TensorInputRule
 from aitune.torch.module.tensor_spec import InfoLevel, TensorSpec
 from aitune.utils.serialization import json_serialize
 
 InputStructures = tuple[tuple[Locator, str, StructureData, tuple[TensorInputRule, ...]], ...]
+InputPhase = Literal["prefill", "decode"]
 
 
 def _hash_value(value: Any) -> int:
@@ -141,14 +141,9 @@ class SampleMetadata:
         - for inputs - use SampleMetadata.from_inputs(bound_arguments)
         - for outputs - use SampleMetadata.from_outputs(output)
 
-    2. In order to support Hugging Face integrations with kv cache the following behavior is changed:
-        - equality and hashing ignore tensor metadata and use the LLM phase, either "prefill" or "decode",
-        together with non-tensor values captured in strict mode. The phase is deduced from cache_position. It cannot be
-        done otherwise because even though kv cache is lazily initialized, it can be cached on subsequent generate
-        calls i.e. it can always have tensors irrespective of the phase.
-        - strict mode still distinguishes values such as encoder-decoder cache readiness flags, which select
-        different Python branches within a phase. Non-strict mode continues to match only the phase.
-        - Inputs with an adapter also match its structure and tensor layout.
+    2. When a registered phase detector returns a phase, equality and hashing use that phase and
+       strict non-tensor values instead of tensor metadata. Inputs with an adapter also match its
+       structure and tensor layout.
 
 
     See Also:
@@ -157,12 +152,14 @@ class SampleMetadata:
         - sample_metadata_walkthrough.ipynb: Comprehensive tutorial on using SampleMetadata
     """
 
+    _phase_detector: ClassVar[Callable[[dict[str, Any]], InputPhase | None] | None] = None
+
     def __init__(
         self,
         tensor_data: tuple[tuple[Locator, TensorSpec], ...],
         other_data: tuple[tuple[Locator, Any], ...],
         strict: bool = False,
-        llm_phase: Literal["prefill", "decode"] | None = None,
+        llm_phase: InputPhase | None = None,
         ordered_mapping_keys: tuple[tuple[Locator, tuple[Any, ...]], ...] = (),
         input_structures: InputStructures = (),
     ) -> None:
@@ -174,7 +171,7 @@ class SampleMetadata:
             tensor_data: Recorded tensor paths and specifications, in flat backend order.
             other_data: Recorded non-tensor leaves used for strict matching.
             strict: Whether non-tensor leaves participate in matching.
-            llm_phase: Optional prefill or decode identity for Transformers cache matching.
+            llm_phase: Optional phase for legacy graph matching.
             ordered_mapping_keys: Ordered-container paths and key sequences from the original sample.
                 Used for reconstruction without changing existing graph equality or hashing rules.
             input_structures: Structure keys and tensor rules supplied by registered adapters.
@@ -185,6 +182,15 @@ class SampleMetadata:
         self._llm_phase = llm_phase
         self._ordered_mapping_keys = ordered_mapping_keys
         self._input_structures = input_structures
+
+    @classmethod
+    def register_phase_detector(cls, detector: Callable[[dict[str, Any]], InputPhase | None]) -> None:
+        """Register the optional integration's phase detection policy.
+
+        Args:
+            detector: Function mapping normalized inputs to a phase or None.
+        """
+        cls._phase_detector = detector
 
     def __str__(self) -> str:
         """Convert sample metadata to string."""
@@ -424,20 +430,16 @@ class SampleMetadata:
         axes = {}
         for _, _, _, rules in structures:
             axes.update({rule.locator: rule.axis for rule in rules})
-        tensor_data, other_data, cache_position = [], [], None
+        tensor_data, other_data = [], []
         for locator, value in Locator.find_leaves(inputs):
             if torch.is_tensor(value):
                 spec = TensorSpec.from_tensor(value, effective_batch_size, non_batch_axis=axes.get(locator))
                 tensor_data.append((locator, spec))
             elif strict:
                 other_data.append((locator, value))
-            if config.enable_transformers_integration and locator.root_name == "cache_position":
-                cache_position = value
 
-        if cache_position is None:
-            llm_phase = None
-        else:
-            llm_phase = "prefill" if cast(Any, cache_position)[0].item() == 0 else "decode"
+        detector = SampleMetadata._phase_detector
+        llm_phase = detector(inputs) if detector is not None else None
 
         return SampleMetadata(
             tuple(tensor_data),

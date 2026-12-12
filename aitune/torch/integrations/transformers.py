@@ -11,7 +11,7 @@ For example, a fresh layer can change from keys=None and is_initialized=False to
 and is_initialized=True. The compiled graph supplies the tensor; restoration assigns the recorded
 initialization fields to the caller's layer. These non-tensor fields stay out of ordinary SampleMetadata
 traversal so they do not become tensor inputs or ordinary graph-matching data. They are recorded values,
-not dynamic updates to arbitrary Python state. DynamicCache remains excluded from this traversal.
+not dynamic updates to arbitrary Python state. Plain DynamicCache uses the same traversal pattern.
 
 EncoderDecoderCache needs a different registration: its is_updated flags select whether cross-attention
 initializes or reuses its cache, so ordinary strict metadata must see those flags as well as both nested
@@ -21,10 +21,34 @@ activates LLM phase matching. Phase matching ignores tensor metadata but retains
 so cross-attention initialization and reuse can select different graphs within the same decode phase.
 """
 
+import torch
+
+from aitune.torch.config import config
+from aitune.torch.module.locator import Locator
+from aitune.torch.module.sample_metadata import InputPhase, SampleMetadata
+
+
+def _detect_generation_phase(inputs: dict[str, object]) -> InputPhase | None:
+    """Identify the generation phase from the first cache position.
+
+    Args:
+        inputs: Normalized forward arguments.
+
+    Returns:
+        Prefill or decode, or None when phase matching does not apply.
+    """
+    if not config.enable_transformers_integration:
+        return None
+    position = inputs.get("cache_position")
+    if not isinstance(position, torch.Tensor) or position.ndim == 0 or position.numel() == 0:
+        return None
+    return "prefill" if position[0].item() == 0 else "decode"
+
+
+SampleMetadata.register_phase_detector(_detect_generation_phase)
+
 try:
     from transformers import DynamicCache, EncoderDecoderCache, StaticCache, StaticLayer, StaticSlidingWindowLayer
-
-    from aitune.torch.module.locator import Locator
 
     # Lazy initialization sets device/dtype and tensor dimensions as well as the readiness flag.
     # Capture this explicit set so the next call sees a usable layer without observing unrelated Python fields.
@@ -59,12 +83,19 @@ try:
     # cross-attention initializes its cache or reuses it. Strict metadata separates these
     # states even within the same LLM phase selected by cache_position. Nested StaticCache
     # objects retain tensor-only inspection.
-    # Cache selection remains the caller's responsibility; nested DynamicCache
-    # objects remain unsupported and ignored below.
+    # Cache selection remains the caller's responsibility.
     Locator.register_user_type(EncoderDecoderCache)
-    # disable inspection of dynamic cache as it is not supported by neither jit nor aot backends
-    # the only exception is TorchEagerBackend as it is basically passthrough with some dtype casts
     Locator.ignore_type(DynamicCache)
+except ImportError:
+    pass
+
+try:
+    from transformers import DynamicCache, DynamicLayer, __version__
+
+    from aitune.torch.integrations.dynamic_cache import register_dynamic_cache
+
+    if __version__.split(".", 1)[0] == "5":
+        register_dynamic_cache(DynamicCache, DynamicLayer)
 except ImportError:
     pass
 
@@ -73,8 +104,6 @@ try:
         VoxtralRealtimeConv1dCacheLayer,
         VoxtralRealtimeConv1dPaddingCache,
     )
-
-    from aitune.torch.module.locator import Locator
 
     # Voxtral Realtime passes a convolution padding cache between generation steps and updates its tensors in place.
     # The cache does not define equality, so as an opaque input it would be compared by object identity: each
