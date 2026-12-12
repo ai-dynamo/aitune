@@ -85,7 +85,7 @@ def _fixed_arity_adapter(arity: int) -> type[TensorExportAdapter]:
             return super().forward(*flat_inputs)
 
     names = ("self", *(f"flat_input_{index}" for index in range(arity)))
-    FixedArityTensorExportAdapter.forward.__dict__["__signature__"] = inspect.Signature(
+    FixedArityTensorExportAdapter.forward.__dict__["__signature__"] = inspect.Signature([
         inspect.Parameter(name, inspect.Parameter.POSITIONAL_OR_KEYWORD) for name in names
-    )
+    ])
     return FixedArityTensorExportAdapter
