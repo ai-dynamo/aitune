@@ -249,7 +249,7 @@ def test_save_compiled_model_round_trips_integer_parameters(mocker, tmp_path: Pa
     mock_torch_tensorrt.save.side_effect = torch.export.save
     path = tmp_path / "model.pt2"
 
-    _save_compiled_model(module, path, sample, dynamic_shapes=None, pickle_protocol=5)
+    _save_compiled_model(module, path, sample, dynamic_shapes=None, pickle_protocol=2)
 
     loaded = torch.export.load(path).module()
     torch.testing.assert_close(loaded(*sample[0]), module(*sample[0]))
