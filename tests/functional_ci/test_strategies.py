@@ -58,7 +58,7 @@ TORCH_TENSORRT_SYMINT_PROFILING_XFAIL = pytest.mark.xfail(
     strict=True,
 )
 TORCH_TENSORRT_UNBOUNDED_RANGE_PROFILING_XFAIL = pytest.mark.xfail(
-    TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION.release[:2] == (2, 10),
+    TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION.release[:2] in ((2, 8), (2, 10)),
     reason=TORCH_TENSORRT_UNBOUNDED_RANGE_REASON,
     raises=pytest.RaisesExc(AssertionError, match=r"^assert \[\]"),
     strict=True,

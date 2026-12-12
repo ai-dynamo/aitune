@@ -60,13 +60,13 @@ def package_version(distribution: str) -> Version | None:
 
 
 TORCH_TENSORRT_VERSION = package_version("torch-tensorrt")
-TORCH_TENSORRT_2_9_TO_2_10 = TORCH_TENSORRT_VERSION is not None and (2, 9) <= TORCH_TENSORRT_VERSION.release[:2] < (
+TORCH_TENSORRT_2_8_TO_2_10 = TORCH_TENSORRT_VERSION is not None and (2, 8) <= TORCH_TENSORRT_VERSION.release[:2] < (
     2,
     11,
 )
-TORCH_TENSORRT_UNBOUNDED_RANGE_REASON = "Torch-TensorRT 2.9–2.10 converts an unbounded SymInt upper bound to int"
+TORCH_TENSORRT_UNBOUNDED_RANGE_REASON = "Torch-TensorRT 2.8–2.10 converts an unbounded SymInt upper bound to int"
 TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL = pytest.mark.xfail(
-    TORCH_TENSORRT_2_9_TO_2_10,
+    TORCH_TENSORRT_2_8_TO_2_10,
     reason=TORCH_TENSORRT_UNBOUNDED_RANGE_REASON,
     raises=pytest.RaisesExc(
         (BackendCompilerFailed, CorrectnessDynamicShapeError),
@@ -75,14 +75,14 @@ TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL = pytest.mark.xfail(
     strict=True,
 )
 TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL = pytest.mark.xfail(
-    TORCH_TENSORRT_2_9_TO_2_10,
+    TORCH_TENSORRT_2_8_TO_2_10,
     reason=TORCH_TENSORRT_UNBOUNDED_RANGE_REASON,
     raises=AssertionError,
     strict=True,
 )
 TORCH_TENSORRT_SYMINT_CLONE_FALLBACK_XFAIL = pytest.mark.xfail(
-    TORCH_TENSORRT_2_9_TO_2_10,
-    reason="Torch-TensorRT 2.9–2.10 passes a SymInt to aten.clone during AOT tracing",
+    TORCH_TENSORRT_2_8_TO_2_10,
+    reason="Torch-TensorRT 2.8–2.10 passes a SymInt to aten.clone during AOT tracing",
     raises=AssertionError,
     strict=True,
 )
