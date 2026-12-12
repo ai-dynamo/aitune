@@ -199,7 +199,8 @@ def test_export_supports_different_batch_axis_multipliers():
     tuple(int(component) for component in torch.__version__.split(".")[:2]) != (2, 9),
     reason="Regression in PyTorch 2.9 guard generation",
 )
-def test_export_preserves_shared_spatial_dimension_guard():
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "non-strict"])
+def test_export_preserves_shared_spatial_dimension_guard(strict):
     model = torch.nn.ReLU()
     x = torch.randn(4, 4)
     sample = ((x,), {})
@@ -207,7 +208,7 @@ def test_export_preserves_shared_spatial_dimension_guard():
     spatial = DynamicDim("spatial", min=2, opt=4, max=8)
     graph_spec.dynamic_shapes = {"input": (spatial, spatial)}
 
-    program = TorchExporter(use_dynamic=False, strict=False).export(model, sample, graph_spec).exported_program
+    program = TorchExporter(use_dynamic=False, strict=strict).export(model, sample, graph_spec).exported_program
     exported_module = program.run_decompositions().module()
     value = torch.randn(6, 6)
     torch.testing.assert_close(exported_module(value), (model(value),))

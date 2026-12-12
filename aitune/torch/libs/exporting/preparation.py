@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Prepare flat tensor inputs shared by AITune exporters."""
 
+import inspect
 from dataclasses import dataclass
 from functools import cache
-from typing import Any
 
 import torch
 import torch.nn as nn
@@ -80,7 +80,12 @@ def needs_fixed_arity_export() -> bool:
 @cache
 def _fixed_arity_adapter(arity: int) -> type[TensorExportAdapter]:
     # PyTorch 2.9 cannot resolve variadic input names in guards after decomposition (pytorch#162599).
-    parameters = "".join(f", flat_input_{index}" for index in range(arity))
-    namespace: dict[str, Any] = {"TensorExportAdapter": TensorExportAdapter}
-    exec(f"def forward(self{parameters}):\n    return TensorExportAdapter.forward(self{parameters})", namespace)
-    return type("FixedArityTensorExportAdapter", (TensorExportAdapter,), {"forward": namespace["forward"]})
+    class FixedArityTensorExportAdapter(TensorExportAdapter):
+        def forward(self, *flat_inputs: torch.Tensor) -> tuple[torch.Tensor, ...]:
+            return super().forward(*flat_inputs)
+
+    names = ("self", *(f"flat_input_{index}" for index in range(arity)))
+    FixedArityTensorExportAdapter.forward.__dict__["__signature__"] = inspect.Signature(
+        inspect.Parameter(name, inspect.Parameter.POSITIONAL_OR_KEYWORD) for name in names
+    )
+    return FixedArityTensorExportAdapter
