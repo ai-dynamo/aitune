@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Prepare flat tensor inputs shared by AITune exporters."""
 
+import inspect
 from dataclasses import dataclass
+from functools import cache
 
 import torch
 import torch.nn as nn
+from packaging.version import Version
 
 from aitune.torch.libs.exporting.dynamic_shapes import prepare_export_sample
 from aitune.torch.libs.exporting.tensor_export_adapter import TensorExportAdapter
@@ -37,6 +40,7 @@ def prepare_tensor_export(
     graph_spec: GraphSpec,
     *,
     device: torch.device | str | None = None,
+    fixed_arity: bool = False,
 ) -> TensorExportPreparation:
     """Prepare a structured module call for a tensor-only exporter.
 
@@ -52,6 +56,7 @@ def prepare_tensor_export(
         sample: Representative positional and keyword inputs.
         graph_spec: Recorded input and output metadata.
         device: Optional destination for ordinary tensor leaves.
+        fixed_arity: Use named positional parameters instead of variadic inputs.
 
     Returns:
         The module adapter and its flat example inputs.
@@ -62,5 +67,25 @@ def prepare_tensor_export(
 
     forward_inputs = graph_spec.forward_signature.normalize(*prepared_sample)
     flat_inputs = graph_spec.input_spec.flatten_tensors(forward_inputs.arguments)
-    adapter = TensorExportAdapter(module, prepared_sample, graph_spec)
+    adapter_type = _fixed_arity_adapter(len(flat_inputs)) if fixed_arity else TensorExportAdapter
+    adapter = adapter_type(module, prepared_sample, graph_spec)
     return TensorExportPreparation(adapter=adapter, flat_inputs=flat_inputs)
+
+
+def needs_fixed_arity_export() -> bool:
+    """Return whether Torch Export needs named parameters to retain input guards."""
+    return Version(torch.__version__).release[:2] == (2, 9)
+
+
+@cache
+def _fixed_arity_adapter(arity: int) -> type[TensorExportAdapter]:
+    # PyTorch 2.9 cannot resolve variadic input names in guards after decomposition (pytorch#162599).
+    class FixedArityTensorExportAdapter(TensorExportAdapter):
+        def forward(self, *flat_inputs: torch.Tensor) -> tuple[torch.Tensor, ...]:
+            return super().forward(*flat_inputs)
+
+    names = ("self", *(f"flat_input_{index}" for index in range(arity)))
+    FixedArityTensorExportAdapter.forward.__dict__["__signature__"] = inspect.Signature([
+        inspect.Parameter(name, inspect.Parameter.POSITIONAL_OR_KEYWORD) for name in names
+    ])
+    return FixedArityTensorExportAdapter

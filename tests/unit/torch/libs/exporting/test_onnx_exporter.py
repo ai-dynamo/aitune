@@ -99,8 +99,8 @@ def test_dynamo_export_rejects_incomplete_graph_interface(missing, mocker, tmp_p
 
 
 @pytest.mark.skipif(
-    tuple(int(component) for component in torch.__version__.split(".")[:2]) < (2, 10),
-    reason="Requires PyTorch 2.10 or newer; PyTorch 2.9 generates invalid export guards referencing 'L'",
+    tuple(int(component) for component in torch.__version__.split(".")[:2]) < (2, 9),
+    reason="Requires PyTorch 2.9 or newer",
 )
 def test_dynamo_export_preserves_nested_dynamic_shapes(tmp_path):
     model = ToyNestedInputModel().eval()

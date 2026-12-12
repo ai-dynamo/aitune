@@ -431,8 +431,9 @@ def test_mock_build_exports_bounded_dynamic_shapes(
     )
 
     dynamic_shapes = export_mock.call_args.kwargs["dynamic_shapes"]
+    positional_shapes = dynamic_shapes["flat_inputs"] if isinstance(dynamic_shapes, dict) else dynamic_shapes
     assert save_compiled.call_args.args[2] is export_mock.spy_return.example_inputs
-    assert save_compiled.call_args.args[3] is dynamic_shapes["flat_inputs"]
+    assert save_compiled.call_args.args[3] is positional_shapes
     reexported = torch.export.export(
         export_mock.spy_return.module(),
         export_mock.spy_return.example_inputs[0],
@@ -444,7 +445,7 @@ def test_mock_build_exports_bounded_dynamic_shapes(
     loaded = torch.export.load(path).module()
     value = torch.randn(3, 10)
     torch.testing.assert_close(loaded(value)[0], model(value))
-    dim = dynamic_shapes["flat_inputs"][0][0]
+    dim = positional_shapes[0][0]
     assert dim is not torch.export.Dim.AUTO
     assert dim.min == 1
     assert dim.max == expected_max

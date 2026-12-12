@@ -4,6 +4,7 @@
 
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -18,7 +19,7 @@ from aitune.torch.libs.exporting.dynamic_shapes import (
     build_dynamic_shapes,
     log_dynamic_shapes,
 )
-from aitune.torch.libs.exporting.preparation import prepare_tensor_export
+from aitune.torch.libs.exporting.preparation import needs_fixed_arity_export, prepare_tensor_export
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
 from aitune.torch.utils.module import is_distributed_module
@@ -86,25 +87,31 @@ class TorchExporter:
         if dynamic_shapes is None and is_distributed_module(module):
             _register_dtensor_spec_as_constant()
 
+        fixed_arity = dynamic_shapes is not None and needs_fixed_arity_export()
         strict_modes = (True, False) if self.strict is None else (self.strict,)
         strict_error: Exception | None = None
         for strict in strict_modes:
+            # Dynamo still uses the variadic bytecode names in strict-mode guards on PyTorch 2.9.
+            export_options = {"prefer_deferred_runtime_asserts_over_guards": True} if fixed_arity and strict else {}
             dynamic_hints = _as_dynamic_hints(dynamic_shapes)
             can_fallback_to_hints = self.fallback_to_dynamic_hints and dynamic_hints is not dynamic_shapes
             shape_attempts = (dynamic_shapes, dynamic_hints) if can_fallback_to_hints else (dynamic_shapes,)
             for attempt, attempt_shapes in enumerate(shape_attempts):
                 # A failed trace may mutate temporary Python state, so each attempt gets a fresh adapter.
-                preparation = prepare_tensor_export(module, sample, graph_spec, device=device)
+                preparation = prepare_tensor_export(module, sample, graph_spec, device=device, fixed_arity=fixed_arity)
                 log_dynamic_shapes(attempt_shapes)
                 logger.info("Exporting model with torch.export.export (strict=%s).", strict)
                 try:
                     with torch.no_grad():
-                        exported_program = torch.export.export(
+                        exported_program = _export_program(
                             preparation.adapter,
                             preparation.flat_inputs,
                             kwargs=None,
-                            dynamic_shapes=attempt_shapes,
+                            dynamic_shapes=attempt_shapes["flat_inputs"]
+                            if fixed_arity and attempt_shapes
+                            else attempt_shapes,
                             strict=strict,
+                            **export_options,
                         )
                 except Exception as error:
                     if attempt == 0 and can_fallback_to_hints and _is_constraint_violation(error):
@@ -124,6 +131,17 @@ class TorchExporter:
                     return TorchExportResult(exported_program=exported_program, dynamic_shapes=attempt_shapes)
 
         raise AssertionError("Torch Export tracing modes must not be empty")
+
+
+def _export_program(*args: Any, **kwargs: Any) -> torch.export.ExportedProgram:
+    try:
+        return torch.export.export(*args, **kwargs)
+    except ValueError as error:
+        if kwargs.get("prefer_deferred_runtime_asserts_over_guards") and str(error).startswith(
+            "Found the following conflicts between user-specified ranges and inferred ranges"
+        ):
+            raise ConstraintViolationError(str(error)) from error
+        raise
 
 
 def _register_dtensor_spec_as_constant() -> None:
