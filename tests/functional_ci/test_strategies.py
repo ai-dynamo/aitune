@@ -31,11 +31,11 @@ from aitune.torch.tune_strategy.performance_validation import PerformanceValidat
 from aitune.torch.tune_strategy.profiling_tune_strategy import ProfilingTuneStrategy
 from tests.functional_ci.backends import (
     BACKENDS,
+    TORCH_TENSORRT_2_8_TO_2_10,
     TORCH_TENSORRT_2_11,
     TORCH_TENSORRT_SYMINT_REASON,
     TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL,
     TORCH_TENSORRT_UNBOUNDED_RANGE_REASON,
-    TORCH_TENSORRT_VERSION,
     BackendCase,
     with_backends,
 )
@@ -58,7 +58,7 @@ TORCH_TENSORRT_SYMINT_PROFILING_XFAIL = pytest.mark.xfail(
     strict=True,
 )
 TORCH_TENSORRT_UNBOUNDED_RANGE_PROFILING_XFAIL = pytest.mark.xfail(
-    TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION.release[:2] in ((2, 8), (2, 10)),
+    TORCH_TENSORRT_2_8_TO_2_10,
     reason=TORCH_TENSORRT_UNBOUNDED_RANGE_REASON,
     raises=pytest.RaisesExc(AssertionError, match=r"^assert \[\]"),
     strict=True,
