@@ -108,13 +108,23 @@ def check_query_memory_shapes(model, case, device, backend_type, inputs):
 
 @pytest.mark.matrix("aot_tuning.models.static-shapes/inductor-aot", "modes.aot-save-load/inductor-aot")
 def test_inductor_aot_checks_static_code_shape_after_tune_and_load(device, tmp_path):
-    """Reject a shorter sequence before native execution, including after reload."""
+    """Reject a shorter sequence before native execution, including after reload.
+
+    Args:
+        device: CUDA device used for tuning and inference.
+        tmp_path: Temporary directory for the saved AITune checkpoint.
+    """
     codes = torch.arange(16 * 55, device=device).reshape(1, 16, 55)
     reference = CodesModel().to(device)
     tuned = ait.Module(CodesModel().to(device), "codes", strategy=pinned_strategy(TorchInductorAotBackend()))
     ait.tune(tuned, [codes[0]], batch_sizes=[1], device=device)
 
     def check_inputs(module):
+        """Check eager parity for 55 frames and rejection for 49 frames.
+
+        Args:
+            module: Tuned or reloaded module that wraps the compiled runner.
+        """
         backend = selected_backend(module, TorchInductorAotBackend)
         torch.testing.assert_close(module(codes + 7), reference(codes + 7), rtol=0, atol=0)
         # Keep incompatible inputs out of native code even if the guard regresses.
