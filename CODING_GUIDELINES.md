@@ -96,8 +96,10 @@ Run `make lint` before you push. It runs these checks:
 - **SPDX header**: every new file must begin with this header, written as comments for its file
   type. If the file starts with a shebang (`#!`) or a Dockerfile `# syntax=` line, put the header
   after it, because that line must stay first. In Markdown, put the header in the front matter, as
-  in `AGENTS.md`. Files without comment syntax, such as JSON, do not need it. ruff (`CPY`) checks
-  Python files. The "License headers" job in `.github/workflows/ci.yml` checks the other file types,
+  in `AGENTS.md`. In GitHub pull request templates, wrap the header in an HTML comment because
+  GitHub copies the template into the PR description. Files without comment syntax, such as JSON,
+  do not need it. Ruff (`CPY`) checks Python files. The "License headers" job in
+  `.github/workflows/ci.yml` checks the other file types,
   for example shell, Markdown, YAML, TOML, HTML, CSS, and `Makefile`. `make lint` does not run that
   job.
 
