@@ -60,3 +60,14 @@ TORCH_TENSORRT_SYMINT_REMOVAL_FALLBACK_XFAIL = pytest.mark.xfail(
     raises=AssertionError,
     strict=True,
 )
+
+# Torch-TensorRT 2.9–2.10 calls aot_export_joint_simple in _pretraced_backend. AOT tracing
+# passes a SymInt to an operator that requires a Tensor, and AITune falls back to eager.
+# RuntimeError: aten::clone() Expected a value of type 'Tensor' for argument 'self' but instead found type 'SymInt'
+# https://github.com/pytorch/TensorRT/blob/v2.10.0/py/torch_tensorrt/dynamo/backend/backends.py#L136-L145
+TORCH_TENSORRT_SYMINT_CLONE_FALLBACK_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_2_9_TO_2_10,
+    reason="Torch-TensorRT 2.9–2.10 passes a SymInt to aten.clone during AOT tracing",
+    raises=AssertionError,
+    strict=True,
+)
