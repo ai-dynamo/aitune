@@ -14,7 +14,7 @@ from time import perf_counter
 
 import onnxruntime as ort
 import torch
-from generator import DATA_PATH, MODEL_ID, REVISION, TOKEN_LENGTHS, TRT_DEFAULT, FiQABatches, pad_batch, pad_trt_default
+from generator import DATA_PATH, MODEL_ID, REVISION, TOKEN_LENGTHS, TRT_DEFAULT, FiQABatches, pad_batch
 from tabulate import tabulate
 from tune import BACKENDS_CONFIG, STATIC_WIDTHS, configure_precision, get_backend
 
@@ -240,8 +240,8 @@ def _replay(
         ]
         cases = []
         for width, batch in batches.items():
-            if name == TRT_DEFAULT:
-                batch = pad_trt_default(batch)
+            if name == TRT_DEFAULT and width_ranges:
+                batch = pad_batch(batch, width_ranges[0][0])
             padded_width = batch["input_ids"].shape[1]
             if width_ranges and not any(low <= padded_width <= high for low, high in width_ranges):
                 unsupported.append(width)

@@ -26,12 +26,23 @@ from aitune.torch.backend import (
     TensorRTProfile,
 )
 from aitune.torch.backend.tensorrt import ONNXAutoCastConfig
+from aitune.torch.backend.tensorrt.tensorrt_profile import compute_bucket_boundaries, get_bucket_optimum
 from aitune.torch.config import config as global_config
 from aitune.torch.dataloader import DynamicShapeDataset
 from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module_registry import MODULE_REGISTRY
 
+EXPERIMENT_CONFIG = "aligned_buckets"
+EXPERIMENT_DEFAULT = (1, 64, 256)
+MANUAL_BACKEND = "trt-fixed-manual-profile"
+MANUAL_BUCKETS = ((1, 1), (2, 3), (4, 7), (8, 15), (16, 31), (32, 63), (64, 127), (128, 255), (256, 256))
 BACKENDS_CONFIG = {
+    EXPERIMENT_CONFIG: {
+        TRT_DEFAULT: None,
+        MANUAL_BACKEND: None,
+        "trt-linear-8": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LINEAR, num_buckets=8),
+        "trt-log-8": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=8),
+    },
     "4_buckets": {
         "ait-ort-cuda": None,
         TRT_DEFAULT: None,
@@ -69,12 +80,32 @@ class DistilBERT(nn.Module):
         return self.encoder(input_ids=input_ids, attention_mask=attention_mask)[0]
 
 
-def explicit_profile(batch_size: int, widths: tuple[int, int, int]) -> list[TensorRTProfile]:
+def explicit_profile(batch_size: int, widths: tuple[int, int, int]) -> TensorRTProfile:
     minimum, optimum, maximum = ((batch_size, width) for width in widths)
     profile = TensorRTProfile()
     for input_name in ("input_ids", "attention_mask"):
         profile.add_input_shape(input_name, minimum, optimum, maximum)
-    return [profile]
+    return profile
+
+
+def select_profiles(
+    name: str, batch_size: int, settings: DynamicTensorRTProfiles | None, is_experiment: bool
+) -> DynamicTensorRTProfiles | list[TensorRTProfile] | None:
+    if (width := STATIC_WIDTHS.get(name)) is not None:
+        return [explicit_profile(batch_size, (width, width, width))]
+    if name == TRT_DEFAULT:
+        return [explicit_profile(batch_size, EXPERIMENT_DEFAULT if is_experiment else TRT_DEFAULT_LENGTHS)]
+    if not is_experiment:
+        return settings
+    bounds = (
+        MANUAL_BUCKETS
+        if settings is None
+        else compute_bucket_boundaries(TOKEN_LENGTHS.start, TOKEN_LENGTHS[-1], settings.num_buckets, settings.strategy)
+    )
+    return [
+        explicit_profile(batch_size, (low, get_bucket_optimum(low, high, alignments=(8, 4, 2)), high))
+        for low, high in bounds
+    ]
 
 
 @torch.no_grad()
@@ -109,12 +140,9 @@ def main() -> None:
 
     configure_precision()
     generator = FiQABatches()
-    sweep_edges = (
-        (TRT_DEFAULT_LENGTHS[0], TOKEN_LENGTHS.stop - 1)
-        if name == TRT_DEFAULT
-        else (TOKEN_LENGTHS.start, TOKEN_LENGTHS.stop - 1)
-    )
-    widths = (static_width,) if static_width is not None else sweep_edges
+    is_experiment = args.backend_cfg_name == EXPERIMENT_CONFIG
+    low = TRT_DEFAULT_LENGTHS[0] if name == TRT_DEFAULT and not is_experiment else TOKEN_LENGTHS.start
+    widths = (static_width,) if static_width is not None else (low, TOKEN_LENGTHS[-1])
     samples = DynamicShapeDataset([
         {key: value[0] for key, value in generator.fixed_batch(1, width).items()} for width in widths
     ])
@@ -124,10 +152,7 @@ def main() -> None:
     eager = DistilBERT().eval().to("cuda")
     storage = LocalTorchStorage(base_folder=args.output, remove_checkpoint_after_tune=True)
     if name in available_backends or static_width is not None:
-        profiles = available_backends.get(name)
-        if name == TRT_DEFAULT or static_width is not None:
-            profile_widths = TRT_DEFAULT_LENGTHS if static_width is None else (static_width, static_width, static_width)
-            profiles = explicit_profile(batch_size, profile_widths)
+        profiles = select_profiles(name, batch_size, available_backends.get(name), is_experiment)
         if profiles is None:
             backend = ONNXRuntimeBackend(
                 ONNXRuntimeBackendConfig(

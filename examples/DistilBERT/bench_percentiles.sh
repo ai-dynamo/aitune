@@ -27,6 +27,7 @@ for backend in trt-default trt-linear-8 trt-log-8; do
     report="$output/$backend-results.json"
     python "$example_dir/benchmark.py" --checkpoints "$1" --backend "$backend" \
         --backend-cfg-name 8_buckets --batch-size 2 --warmup 10 --repeats 200 --pad-multiple "$pad_multiple" \
+        --sequence-lengths {1..255} \
         --name trt-percentiles --git-sha "$git_sha" --output "$report"
     reports+=("$report")
 done

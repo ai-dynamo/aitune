@@ -191,9 +191,20 @@ def compute_bucket_boundaries(
     return buckets
 
 
-def get_bucket_optimum(start: int, end: int) -> int:
-    """Return the floor midpoint, preferring the lower adjacent even size within the bucket."""
+def get_bucket_optimum(start: int, end: int, *, alignments: tuple[int, ...] = ()) -> int:
+    """Choose the closest in-bucket multiple of the first available alignment.
+
+    Ties prefer the lower multiple. With no alignments, keep the legacy even floor-midpoint rule.
+    """
     midpoint = (start + end) // 2
+    if alignments:
+        for alignment in alignments:
+            first = -(-start // alignment)
+            last = end // alignment
+            if first <= last:
+                nearest = (start + end + alignment - 1) // (2 * alignment)
+                return min(max(nearest, first), last) * alignment
+        return midpoint
     if midpoint % 2:
         if midpoint > start:
             return midpoint - 1

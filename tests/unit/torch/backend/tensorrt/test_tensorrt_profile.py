@@ -11,8 +11,17 @@ from aitune.torch.backend.tensorrt.tensorrt_profile import (
     TensorRTBucketStrategy,
     TensorRTProfile,
     compute_bucket_boundaries,
+    get_bucket_optimum,
 )
 from aitune.torch.utils.tensor import format_tensor_name
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [(1, 1, 1), (2, 3, 2), (4, 7, 4), (7, 11, 8), (8, 16, 8), (11, 22, 16), (9, 16, 16)],
+)
+def test_get_bucket_optimum_with_alignments(start, end, expected):
+    assert get_bucket_optimum(start, end, alignments=(8, 4, 2)) == expected
 
 
 @pytest.fixture

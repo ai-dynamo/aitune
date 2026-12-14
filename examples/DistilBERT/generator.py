@@ -12,7 +12,7 @@ from tokenizers import Tokenizer
 DATA_PATH = Path(__file__).resolve().parent / "data" / "fiqa_5_256.jsonl"
 MODEL_ID = "distilbert/distilbert-base-cased"
 REVISION = "6ea81172465e8b0ad3fddeed32b986cdcdcffcf0"
-TOKEN_LENGTHS = range(1, 256)
+TOKEN_LENGTHS = range(1, 257)
 TRT_DEFAULT = "trt-default"
 TRT_DEFAULT_LENGTHS = (32, 64, 256)
 

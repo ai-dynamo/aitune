@@ -12,8 +12,8 @@
     "repo": "distilbert/distilbert-base-cased",
     "revision": "6ea81172465e8b0ad3fddeed32b986cdcdcffcf0"
   },
-  "num_passages": 251,
+  "num_passages": 252,
   "min_tokens": 5,
-  "max_tokens": 255,
-  "sha256": "b7c2a0107f407375f47320ce948c734545f16c847bfd4fc940e0fdf8e3df743e"
+  "max_tokens": 256,
+  "sha256": "4c169d6351c60aa22681e0b5ef3299a4d5f6438df31f1d981b0d4789b847e969"
 }

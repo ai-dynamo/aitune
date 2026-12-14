@@ -30,8 +30,8 @@ python start.py --name baseline --backend-cfg-name 4_buckets --batch-size 32
 ```
 
 The benchmark repeats one [FiQA](../ModernBERT/README.md) passage per batch at batch size 32.
-The benchmark covers 1 through 255 tokens, including special tokens. The bundled corpus keeps one
-passage for every length from 5 through 255. For lengths 1–4 the generator truncates the shortest
+The benchmark covers 1 through 256 tokens, including special tokens. The bundled corpus keeps one
+passage for every length from 5 through 256. For lengths 1–4 the generator truncates the shortest
 passage and keeps its final `[SEP]`; length 1 is `[SEP]` alone. Only `trt-default` pads shorter
 inputs to 32 tokens with zero token IDs and a zero attention mask. Padding is prepared before timing;
 reported sequence lengths and token throughput count only unpadded tokens.
@@ -93,6 +93,20 @@ It measures each engine and `trt-default` at the matching lengths with 10 warm-u
 batches. The new `static-profiles/` directory contains the checkpoints, results JSON, and
 `bucket-speedup-p90-static.svg`. The markers use the fresh default baseline; the curves keep
 the default baseline from `p-percentiles-200/results.json`.
+
+To tune new engines and compare P90 at batch size two for every length from 1 through 256, run:
+
+```sh
+bash bench_aligned_profiles.sh checkpoints/bench_aligned_8_buckets_2 \
+  checkpoints/bench_bench_8_buckets_2/p-percentiles-200/results.json
+```
+
+The new default uses one min/opt/max profile of `1/64/256` and does not pad short inputs.
+The other engines use nine manual buckets, eight linear buckets, or eight log buckets.
+Each bucket finds the closest optimum to its midpoint divisible by 8, then 4, then 2.
+If no alignment fits, it uses the floor midpoint. Ties go to the lower optimum.
+Each length uses 10 warm-up calls and 200 timed calls. The output directory must not exist.
+The optional v2 results file adds the historical linear P90 curve over 5–255 against the new default.
 
 To plot median batch latency or tokens per second from saved results without rerunning the benchmark:
 
