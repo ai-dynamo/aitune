@@ -20,7 +20,7 @@ from aitune.torch.libs.exporting.dynamic_shapes import (
     build_dynamic_shapes,
     log_dynamic_shapes,
 )
-from aitune.torch.libs.exporting.preparation import needs_fixed_arity_export, prepare_tensor_export
+from aitune.torch.libs.exporting.preparation import export_needs_named_inputs, prepare_tensor_export
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
 
@@ -87,18 +87,22 @@ class TorchExporter:
         if dynamic_shapes is None and is_distributed_module(module):
             _register_dtensor_spec_as_constant()
 
-        fixed_arity = dynamic_shapes is not None and needs_fixed_arity_export()
+        use_named_inputs = dynamic_shapes is not None and export_needs_named_inputs()
         strict_modes = (True, False) if self.strict is None else (self.strict,)
         strict_error: Exception | None = None
         for strict in strict_modes:
             # Dynamo still uses the variadic bytecode names in strict-mode guards on PyTorch 2.9.
-            export_options = {"prefer_deferred_runtime_asserts_over_guards": True} if fixed_arity and strict else {}
+            export_options = (
+                {"prefer_deferred_runtime_asserts_over_guards": True} if use_named_inputs and strict else {}
+            )
             dynamic_hints = _as_dynamic_hints(dynamic_shapes)
             can_fallback_to_hints = self.fallback_to_dynamic_hints and dynamic_hints is not dynamic_shapes
             shape_attempts = (dynamic_shapes, dynamic_hints) if can_fallback_to_hints else (dynamic_shapes,)
             for attempt, attempt_shapes in enumerate(shape_attempts):
                 # A failed trace may mutate temporary Python state, so each attempt gets a fresh adapter.
-                preparation = prepare_tensor_export(module, sample, graph_spec, device=device, fixed_arity=fixed_arity)
+                preparation = prepare_tensor_export(
+                    module, sample, graph_spec, device=device, use_named_inputs=use_named_inputs
+                )
                 log_dynamic_shapes(attempt_shapes)
                 logger.info("Exporting model with torch.export.export (strict=%s).", strict)
                 try:
@@ -108,7 +112,7 @@ class TorchExporter:
                             preparation.flat_inputs,
                             kwargs=None,
                             dynamic_shapes=attempt_shapes["flat_inputs"]
-                            if fixed_arity and attempt_shapes
+                            if use_named_inputs and attempt_shapes
                             else attempt_shapes,
                             strict=strict,
                             **export_options,
