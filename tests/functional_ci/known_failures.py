@@ -128,3 +128,12 @@ ENCODER_DECODER_BACKEND_MARKS = {
         strict=True,
     ),
 }
+
+# The AOT lifecycle comparison against eager raises AssertionError after scatter_.
+# https://github.com/ai-dynamo/aitune/pull/190
+TORCH_TENSORRT_SCATTER_AOT_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION.release[:2] >= (2, 9),
+    reason="Torch-TensorRT 2.9 and later AOT produces incorrect outputs after scatter_ (aitune#190)",
+    raises=AssertionError,
+    strict=True,
+)

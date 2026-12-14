@@ -18,11 +18,11 @@ from aitune.torch.module.tuned_module import TunedModule
 from tests.functional_ci.backends import (
     TORCH_TENSORRT_2_11,
     TORCH_TENSORRT_SYMINT_COMPILER_ERROR,
-    TORCH_TENSORRT_VERSION,
     BackendCase,
     tensorrt_backend,
     with_backends,
 )
+from tests.functional_ci.known_failures import TORCH_TENSORRT_SCATTER_AOT_XFAIL
 from tests.functional_ci.lifecycle import TENSORRT_FP32, pinned_strategy, selected_backend
 from tests.functional_ci.models import seeded
 from tests.toy_models.stateful import update_tensor
@@ -309,12 +309,7 @@ def test_replacing_mutable_input_lifecycle(case: BackendCase, device: torch.devi
 @with_backends(
     "base",
     marks={
-        "torch-tensorrt-aot": pytest.mark.xfail(
-            TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION.release[:2] >= (2, 9),
-            reason="Torch-TensorRT 2.9 and later AOT produces incorrect outputs after scatter_ (aitune#190)",
-            raises=AssertionError,
-            strict=True,
-        ),
+        "torch-tensorrt-aot": TORCH_TENSORRT_SCATTER_AOT_XFAIL,
         "torch-tensorrt-jit": pytest.mark.xfail(
             reason="Torch-TensorRT JIT drops in-place input writes; related upstream fix: pytorch/TensorRT#4894",
             raises=AssertionError,
