@@ -10,7 +10,6 @@ from typing import Any, ClassVar, Self, cast
 
 import torch
 import torch.nn as nn
-from packaging.version import Version
 from torch._export.verifier import SpecViolationError
 from torch.export import ExportedProgram
 from torch.export.graph_signature import ConstantArgument, InputKind
@@ -33,6 +32,7 @@ from aitune.torch.utils.cuda_utils import assert_is_available as assert_cuda_is_
 from aitune.torch.utils.cuda_utils import get_device as get_cuda_device
 from aitune.torch.utils.module import move_module_to_device
 from aitune.torch.utils.tensor import format_tensor_name
+from aitune.torch.utils.version import is_torch_version
 
 try:
     import torch_tensorrt
@@ -394,7 +394,7 @@ def _export_compiled_model(module: torch.fx.GraphModule) -> ExportedProgram:
 
 
 def _save_exported_program(program: ExportedProgram, path: Path, pickle_protocol: int) -> None:
-    if Version(torch.__version__).release[:2] == (2, 9):
+    if is_torch_version(2, 9):
         # PyTorch 2.9 reloads parameters with requires_grad=True (pytorch/pytorch#164290).
         for spec in program.graph_signature.input_specs:
             if spec.kind != InputKind.PARAMETER or spec.target is None:
