@@ -384,7 +384,7 @@ def test_performance_validation_uses_shared_scaled_batch_range(
 
 @pytest.mark.matrix("jit_tuning.models.scaled-batch-axis")
 @with_backends("base")
-def test_jit_profiles_recorded_sample_without_logical_batch_metadata(
+def test_jit_profiles_shape_boundaries_without_logical_batch_metadata(
     case: BackendCase, device: torch.device, monkeypatch: pytest.MonkeyPatch
 ):
     measurements: list[tuple[object, int, int]] = []
@@ -434,13 +434,18 @@ def test_jit_profiles_recorded_sample_without_logical_batch_metadata(
         # Live JIT calls have no AOT batch-size context. The varying axis is not a known logical batch axis.
         assert tensor_spec.get_batch_axis_multipliers() == {}
         assert (tensor_spec.min_shape[0], tensor_spec.max_shape[0]) == (4, 6)
-        assert {(batch, rows) for _, batch, rows in measurements} == {(1, 4)}
-        # JIT clones the configured strategy, so check the backends that actually ran measurements.
-        assert any(measured_backend is selected for measured_backend, _, _ in measurements)
-        assert any(
-            isinstance(measured_backend, TorchEagerBackend) and measured_backend is not selected
-            for measured_backend, _, _ in measurements
-        )
+        # JIT clones the strategy. Check both shapes on the selected backend and the eager baseline.
+        expected_measurements = {(1, 4), (1, 6)}
+        candidate_measurements = {
+            (batch, rows) for measured_backend, batch, rows in measurements if measured_backend is selected
+        }
+        eager_measurements = {
+            (batch, rows)
+            for measured_backend, batch, rows in measurements
+            if isinstance(measured_backend, TorchEagerBackend) and measured_backend is not selected
+        }
+        assert candidate_measurements == expected_measurements
+        assert eager_measurements == expected_measurements
         assert_matches_eager(pipeline, reference, device, case.tolerance, batch_sizes=(2, 3), seeds=(5, 7))
     finally:
         selected.deactivate()

@@ -338,8 +338,9 @@ For example, recording batches 3 and 5 gives a minimum of 3 unless explicit inpu
 
 All three profiling strategies intersect the input batch ranges after dividing physical axis sizes by their
 recorded multipliers. Throughput and latency-budget strategies filter their configured candidates against both
-ends of this shared logical range. If no candidate fits, they profile its maximum. Inputs without detected batch
-axes keep their recorded sample shapes. Maximum-batch discovery, when enabled, is a separate step that can extend
+ends of this shared logical range. If no candidate fits, they profile its maximum. Without detected batch axes,
+profiling uses a logical batch size of 1. Strategies that profile shape boundaries can still vary dynamic axes
+across their recorded bounds. Maximum-batch discovery, when enabled, is a separate step that can extend
 the upper bound before profiling. Torch Export selects its example batch from the same shared range, so a scaled
 input stays within its physical bounds during both export and profiling.
 `OneBackendStrategy` and `FirstWinsStrategy` use the upper bound of that same range for their eager and candidate
