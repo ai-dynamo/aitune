@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import time
+from itertools import count
 
 import pytest
 
@@ -46,6 +47,27 @@ def test_profiling_config_materializes_batch_size_generator():
     profiling_config = ProfilingConfig(batch_sizes=batch_sizes)
 
     assert profiling_config.batch_sizes == [1, 2, 4]
+
+
+def test_profiling_config_does_not_exhaust_unbounded_batch_sizes():
+    """Detect eager consumption of an unbounded iterator without hanging pytest."""
+
+    def limit_validation_reads(batch_size: int) -> int:
+        """Allow the first size and fail if construction tries to read further.
+
+        Args:
+            batch_size: Next logical batch size from the unbounded iterator.
+
+        Returns:
+            The first logical batch size.
+
+        Raises:
+            AssertionError: If construction reads past the first batch size.
+        """
+        assert batch_size == 1, "ProfilingConfig consumed a batch size beyond the first"
+        return batch_size
+
+    ProfilingConfig(batch_sizes=map(limit_validation_reads, count(1)))
 
 
 def test_get_throughput_batch_size_1():
