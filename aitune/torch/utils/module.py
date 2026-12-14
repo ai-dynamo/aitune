@@ -9,9 +9,8 @@ from typing import TYPE_CHECKING, Any, Optional
 import torch
 import torch.nn as nn
 from torch.distributed.tensor import DTensor
-from torch.nn.parallel import DistributedDataParallel
 
-from aitune.torch.integrations import is_integration_distributed_module
+from aitune.torch.distributed import has_distributed_placement
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.utils.memory import cleanup_memory
@@ -80,39 +79,6 @@ def get_module_device(module: nn.Module) -> Optional["torch.device"]:
         return next(module.parameters()).device
     except StopIteration:
         return None
-
-
-def has_distributed_placement(module: nn.Module) -> bool:
-    """Return whether a module holds state whose placement the application owns.
-
-    DistributedDataParallel wrappers, DTensor parameters or buffers, and modules
-    implemented by ``torch.distributed`` must not be moved by AITune. Modules that
-    are only recognized by an integration (for example Diffusers context
-    parallelism) replicate ordinary tensors on every rank and can be moved between
-    the rank device, host memory, and ``meta``.
-    """
-    if isinstance(module, DistributedDataParallel):
-        return True
-
-    tensors = (*module.parameters(recurse=True), *module.buffers(recurse=True))
-    if any(
-        isinstance(tensor, DTensor) or type(tensor).__module__.startswith("torch.distributed") for tensor in tensors
-    ):
-        return True
-
-    return any(
-        isinstance(child, DistributedDataParallel) or type(child).__module__.startswith("torch.distributed")
-        for child in module.modules()
-    )
-
-
-def is_distributed_module(module: nn.Module) -> bool:
-    """Return whether a module requires distributed backend execution.
-
-    DTensor state, modules implemented by ``torch.distributed``, and structures
-    recognized by enabled integrations are detected automatically.
-    """
-    return has_distributed_placement(module) or is_integration_distributed_module(module)
 
 
 def move_module_to_device(module: nn.Module, device: str | torch.device) -> None:
