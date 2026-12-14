@@ -563,10 +563,11 @@ aitune.torch.backend.torch_tensorrt_aot_backend._save_compiled_model(
 Save a compiled graph and retry known direct-export failures with retracing.
 
 Prefer direct export to retain the compiled graph without another trace. Retry only specification
-violations and the known error about enabling gradients on non-floating/non-complex tensors;
-unrelated RuntimeError and filesystem failures propagate. The fallback uses explicit torch.export
-with the supplied sample and dynamic_shapes, preserving keyword values and shape rules that
-torch_tensorrt.save(retrace=True) cannot reliably handle on supported versions.
+violations, the known error about enabling gradients on non-floating/non-complex tensors, and the
+Torch-TensorRT &lt;= 2.13 ``lift`` bug that omits ``persistent`` on ``InputKind.BUFFER`` specs;
+unrelated RuntimeError, AssertionError, and filesystem failures propagate. The fallback uses
+explicit torch.export with the supplied sample and dynamic_shapes, preserving keyword values and
+shape rules that torch_tensorrt.save(retrace=True) cannot reliably handle on supported versions.
 
 sample contains real flat example tensors, not torch_tensorrt.Input profile descriptors.
 dynamic_shapes must describe this compiled graph's positional arguments, without the adapter's
