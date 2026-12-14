@@ -666,7 +666,14 @@ def test_create_output_allocator_uses_supplied_context(mocker, reject_allocator)
     assert backend._output_allocator is base_allocator
 
 
-def test_alias_binding_uses_input_address_instead_of_output_allocator(mocker):
+@pytest.mark.parametrize("size", [0, 2])
+def test_alias_binding_uses_input_address_instead_of_output_allocator(mocker, size):
+    """Keep the original cache tensor even when TensorRT needs a separate binding buffer.
+
+    Args:
+        mocker: Pytest mock fixture.
+        size: Number of elements in the cache.
+    """
     backend = TensorRTBackend()
     backend._engine_info = mocker.Mock(output_input_aliases={"cache_output": "cache_input"})
     backend._output_names = ["value", "cache_output"]
@@ -675,22 +682,25 @@ def test_alias_binding_uses_input_address_instead_of_output_allocator(mocker):
     backend._context.set_input_shape.return_value = True
     backend._context.set_tensor_address.return_value = True
     backend._output_allocator = mocker.Mock()
-    backend._io_tensors = {"cache_input": {"shape": (2,)}}
+    backend._io_tensors = {"cache_input": {"shape": (size,)}}
     cache = mocker.MagicMock()
     cache.is_contiguous.return_value = True
     cache.is_cuda = True
-    cache.shape = (2,)
+    cache.shape = (size,)
     cache.dtype = torch.float32
-    cache.data_ptr.return_value = 123
+    cache.data_ptr.return_value = 123 if size else 0
+    cache.new_empty.return_value.data_ptr.return_value = 456
 
     backend._configure_output_bindings(backend._context, backend._output_allocator)
     backend._set_input_tensors({"cache_input": cache})
 
     backend._context.set_output_allocator.assert_called_once_with("value", backend._output_allocator)
+    address = 123 if size else 456
     assert backend._context.set_tensor_address.call_args_list == [
-        mocker.call("cache_input", 123),
-        mocker.call("cache_output", 123),
+        mocker.call("cache_input", address),
+        mocker.call("cache_output", address),
     ]
+    assert cache.new_empty.call_count == (0 if size else 1)
     assert backend._aliased_outputs == {"cache_output": cache}
 
 
