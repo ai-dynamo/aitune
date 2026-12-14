@@ -3,9 +3,10 @@
 """Expected failures for known compatibility issues in functional CI."""
 
 import pytest
+from packaging.version import Version
 from torch._dynamo.exc import BackendCompilerFailed
 
-from aitune.torch.task.correctness import CorrectnessDynamicShapeError
+from aitune.torch.task.correctness import CorrectnessDynamicShapeError, CorrectnessTensorShapeError
 from tests.functional_ci.backends import TORCH_TENSORRT_VERSION
 
 TORCH_TENSORRT_2_9_TO_2_10 = TORCH_TENSORRT_VERSION is not None and (2, 9) <= TORCH_TENSORRT_VERSION.release[:2] < (
@@ -71,3 +72,59 @@ TORCH_TENSORRT_SYMINT_CLONE_FALLBACK_XFAIL = pytest.mark.xfail(
     raises=AssertionError,
     strict=True,
 )
+
+# Transformers cache updates use index_copy_, which export decomposes to aten.index_put.
+# Torch-TensorRT 2.8–2.11 cannot broadcast the value in its index_put converter.
+# 2.8 prints the source shape as a list; 2.9–2.11 print a tuple.
+# https://github.com/pytorch/TensorRT/issues/4142
+_2_8_TO_2_11 = TORCH_TENSORRT_VERSION is not None and (2, 8) <= TORCH_TENSORRT_VERSION.release[:2] < (
+    2,
+    12,
+)
+_CACHE_BROADCAST_ERROR = pytest.RaisesExc(
+    ValueError, match=r"^Cannot broadcast [(\[]1, 2, 1, 32[)\]] to \(1, 1, 2, 32\)(?:\n|$)"
+)
+_CACHE_AOT_RAISES = pytest.RaisesExc(
+    check=lambda error: (
+        isinstance(error, (RuntimeError, IndexError, AssertionError))
+        or (_2_8_TO_2_11 and _CACHE_BROADCAST_ERROR.matches(error))
+    ),
+)
+_CACHE_JIT_RAISES = pytest.RaisesExc(
+    check=lambda error: (
+        isinstance(error, (CorrectnessTensorShapeError, AssertionError))
+        or (
+            _2_8_TO_2_11
+            and isinstance(error, BackendCompilerFailed)
+            and _CACHE_BROADCAST_ERROR.matches(error.inner_exception)
+        )
+    ),
+)
+
+TORCH_TENSORRT_STATIC_CACHE_JIT_XFAIL = pytest.mark.xfail(
+    reason="Torch-TensorRT JIT loses consecutive StaticCache updates (pytorch/TensorRT#4894) "
+    "or fails index_put broadcasting in 2.8–2.11 (pytorch/TensorRT#4142)",
+    raises=_CACHE_JIT_RAISES,
+    strict=True,
+)
+TORCH_TENSORRT_STATIC_CACHE_AOT_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION < Version("2.15.0"),
+    reason="Torch-TensorRT AOT fails scalar StaticCache cumulative_length execution or serialization (aitune#188) "
+    "or index_put broadcasting in 2.8–2.11 (pytorch/TensorRT#4142)",
+    raises=_CACHE_AOT_RAISES,
+    strict=True,
+)
+ENCODER_DECODER_BACKEND_MARKS = {
+    "torch-tensorrt-aot": pytest.mark.xfail(
+        reason="Torch-TensorRT AOT fails scalar cache execution or serialization (aitune#190) "
+        "or index_put broadcasting in 2.8–2.11 (pytorch/TensorRT#4142)",
+        raises=_CACHE_AOT_RAISES,
+        strict=True,
+    ),
+    "torch-tensorrt-jit": pytest.mark.xfail(
+        reason="Torch-TensorRT JIT changes scalar cache output shapes or loses cache updates (aitune#190) "
+        "or fails index_put broadcasting in 2.8–2.11 (pytorch/TensorRT#4142)",
+        raises=_CACHE_JIT_RAISES,
+        strict=True,
+    ),
+}
