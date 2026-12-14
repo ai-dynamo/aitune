@@ -465,7 +465,7 @@ def test_budget_checks_both_shapes_before_score_and_stops_scan(tmp_path, violati
         {1: (8, 8), 2: violating_latencies, 4: (1, 1)},
     )
     strategy = LatencyBudgetStrategy(latency_budget_ms=15, backends=[backend], profiling_config=config)
-    config = strategy._get_profiling_config(True, 4)
+    config = strategy._get_graph_profiling_config(graph)
     result = strategy._measure(backend, "model", graph, samples, config)
 
     assert result.selected_batch_size == 1
@@ -622,7 +622,8 @@ def _latency_budget_stop_worker(rank, result_dir, violating_rank):
             budget = 15
         backend, graph, samples, config, timings = setup_profile(rank_path, latencies, stop=stop)
         strategy = LatencyBudgetStrategy(latency_budget_ms=budget, backends=[backend], profiling_config=config)
-        result = strategy._measure(backend, "model", graph, samples, strategy._get_profiling_config(True, 4))
+        profiling_config = strategy._get_graph_profiling_config(graph)
+        result = strategy._measure(backend, "model", graph, samples, profiling_config)
         (result_path / f"rank-{rank}.json").write_text(
             json.dumps({
                 "selected_batch_size": result.selected_batch_size,
