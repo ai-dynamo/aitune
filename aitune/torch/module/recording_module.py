@@ -30,26 +30,6 @@ OUTPUT_METADATA_PREFIX = "output"
 logger = logging.getLogger(__name__)
 
 
-class _CalibrationReservoir:
-    """Keep a uniform random sample of a graph's calls with a fixed seed (reservoir sampling)."""
-
-    def __init__(self, store: SampleStore, capacity: int | float) -> None:
-        self._store = store
-        self._capacity = capacity
-        self._calls_seen = 0
-        self._random = random.Random(0)
-
-    def offer(self, sample: Sample) -> None:
-        """Record ``sample`` with the probability that keeps every call equally likely."""
-        if self._calls_seen < self._capacity:
-            self._store.append(sample)
-        else:
-            index = self._random.randrange(self._calls_seen + 1)
-            if index < self._capacity:
-                self._store.replace(index, sample)
-        self._calls_seen += 1
-
-
 class RecordingModule:
     """Module that records samples for tuning."""
 
@@ -304,3 +284,23 @@ class RecordingModule:
                 "Cannot copy model inputs. Model is not in no_grad mode. "
                 "Tip: you can use \n---\nwith torch.no_grad():\n    model()\n---\ncontext manager to fix this."
             ) from e
+
+
+class _CalibrationReservoir:
+    """Keep a uniform random sample of a graph's calls with a fixed seed (reservoir sampling)."""
+
+    def __init__(self, store: SampleStore, capacity: int | float) -> None:
+        self._store = store
+        self._capacity = capacity
+        self._calls_seen = 0
+        self._random = random.Random(0)
+
+    def offer(self, sample: Sample) -> None:
+        """Record ``sample`` with the probability that keeps every call equally likely."""
+        if self._calls_seen < self._capacity:
+            self._store.append(sample)
+        else:
+            index = self._random.randrange(self._calls_seen + 1)
+            if index < self._capacity:
+                self._store.replace(index, sample)
+        self._calls_seen += 1
