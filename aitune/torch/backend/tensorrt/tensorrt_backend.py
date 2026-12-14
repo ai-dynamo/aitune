@@ -368,7 +368,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             # A previous graph or backend candidate may have offloaded this shared module to CPU.
             move_module_to_device(module, self.device)
 
-        calibration_samples = samples.calibration if samples.calibration is not None else samples
+        calibration_samples = samples.calibration if self.calibrates() and samples.calibration is not None else samples
         self._warn_single_sample_calibration(samples)
         quantization_config = self._config.quantization_config
         if isinstance(quantization_config, TorchQuantizationConfig):

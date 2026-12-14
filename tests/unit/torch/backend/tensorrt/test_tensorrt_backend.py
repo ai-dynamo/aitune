@@ -1720,9 +1720,17 @@ ONE_CALL_MESSAGE = (
 )
 
 
-def test_build_uses_calibration_store_for_quantization_and_warmup_for_profiles(
-    mock_tensorrt_components, mocker, tmp_path, caplog
+@pytest.mark.parametrize(
+    ("quantization_config", "uses_calibration"),
+    [
+        pytest.param(ONNXQuantizationConfig(precision="int8", calibration_method="max"), True, id="max"),
+        pytest.param(ONNXQuantizationConfig(precision="int4", calibration_method="rtn_dq"), False, id="rtn_dq"),
+    ],
+)
+def test_build_selects_samples_for_onnx_quantization_and_profiles(
+    mock_tensorrt_components, mocker, tmp_path, caplog, quantization_config, uses_calibration
 ):
+    """A mixed strategy can attach a calibration store even when this candidate uses only weights."""
     mock_quantizer = mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.ONNXQuantizer")
     engine_path, onnx_path = _stub_ptq_engine(tmp_path)
     quantized_onnx_path = tmp_path / "quantized.onnx"
@@ -1747,19 +1755,16 @@ def test_build_uses_calibration_store_for_quantization_and_warmup_for_profiles(
         model.samples(batch_sizes=[2], device="cpu"), tmp_path, "calibration_samples"
     )
     warmup_samples.calibration = calibration_samples
-    backend = TensorRTBackend(
-        config=TensorRTBackendConfig(
-            quantization_config=ONNXQuantizationConfig(precision="int8", calibration_method="max")
-        )
-    )
+    backend = TensorRTBackend(config=TensorRTBackendConfig(quantization_config=quantization_config))
     backend._device = torch.device("cuda")
 
     with caplog.at_level("WARNING", logger="aitune.torch.backend.tensorrt.tensorrt_backend"):
         backend._build(model, graph_spec, warmup_samples, tmp_path)
 
-    assert mock_quantizer.return_value.quantize.call_args.kwargs["samples"] is calibration_samples
+    expected_samples = calibration_samples if uses_calibration else warmup_samples
+    assert mock_quantizer.return_value.quantize.call_args.kwargs["samples"] is expected_samples
     get_profiles.assert_called_once_with(graph_spec=graph_spec, samples=warmup_samples)
-    assert caplog.messages.count(ONE_CALL_MESSAGE) == 1
+    assert caplog.messages.count(ONE_CALL_MESSAGE) == int(uses_calibration)
 
 
 def test_build_autocast_uses_stored_samples_when_calibration_store_exists(mock_tensorrt_components, mocker, tmp_path):
