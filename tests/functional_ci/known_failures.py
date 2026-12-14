@@ -41,3 +41,22 @@ TORCH_TENSORRT_UNBOUNDED_RANGE_PROFILING_XFAIL = pytest.mark.xfail(
     raises=pytest.RaisesExc(AssertionError, match=r"^assert \[\]"),
     strict=True,
 )
+
+# Torch-TensorRT 2.9–2.10 pops SymInt inputs in ascending index order. Each pop shifts the later indices.
+# 2.11 pops in reverse order so earlier indices stay valid.
+# https://github.com/pytorch/TensorRT/blob/v2.10.0/py/torch_tensorrt/dynamo/lowering/passes/remove_sym_nodes.py#L19-L32
+# https://github.com/pytorch/TensorRT/blob/v2.11.0/py/torch_tensorrt/dynamo/lowering/passes/remove_sym_nodes.py#L32-L34
+_SYMINT_REMOVAL_REASON = "Torch-TensorRT 2.9–2.10 removes SymInt input indices in ascending order"
+TORCH_TENSORRT_SYMINT_REMOVAL_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_2_9_TO_2_10,
+    reason=_SYMINT_REMOVAL_REASON,
+    raises=pytest.RaisesExc(BackendCompilerFailed, match=r"IndexError: pop index out of range"),
+    strict=True,
+)
+# When JIT catches the compiler error, the test sees eager fallback instead.
+TORCH_TENSORRT_SYMINT_REMOVAL_FALLBACK_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_2_9_TO_2_10,
+    reason=_SYMINT_REMOVAL_REASON,
+    raises=AssertionError,
+    strict=True,
+)
