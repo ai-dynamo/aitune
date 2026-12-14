@@ -34,6 +34,8 @@ from aitune.torch.tune_strategy.performance_validation import PerformanceValidat
 from aitune.torch.utils.module import get_default_backend_for_module
 from aitune.utils.logging import log
 
+_MIN_BOUNDARY_SPEEDUP = 0.95
+
 
 @dataclass
 class _TuneCandidate:
@@ -123,6 +125,8 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
         Args:
             mode: ``ENABLED`` applies the eager comparison as a selection gate, ``DIAGNOSTIC`` records the
                 comparison without affecting selection, and ``DISABLED`` skips eager-baseline profiling.
+                If eager baseline profiling fails in ``ENABLED`` mode, the strategy logs the failure
+                and selects among successful user backends without the eager comparison.
                 For compatibility, ``True`` maps to ``ENABLED`` and ``False`` maps to ``DISABLED``.
         """
         if isinstance(mode, bool):
@@ -196,7 +200,7 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
                 candidate_batch_size=batch_size,
                 eager_batch_size=baseline.selected_batch_size,
             )
-            >= 0.95
+            >= _MIN_BOUNDARY_SPEEDUP
             for candidate_latency, eager_latency in (
                 (latencies.min_shape, eager.min_shape),
                 (latencies.max_shape, eager.max_shape),
