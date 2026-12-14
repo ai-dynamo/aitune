@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import time
+from collections.abc import Sequence
 from itertools import count
 
 import pytest
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch import Module
 from aitune.torch.backend import TorchEagerBackend
 from aitune.torch.task.profiling.config import ProfilingConfig
@@ -41,33 +43,36 @@ def new_event(
     )
 
 
-def test_profiling_config_materializes_batch_size_generator():
-    batch_sizes = (2**n for n in range(3))
+@pytest.mark.parametrize("batch_sizes", [[1, 2, 3], (1, 2, 3), range(1, 4)])
+def test_profiling_config_copies_batch_size_sequence(batch_sizes: Sequence[int]):
+    """Store candidate sizes in order as an independent list.
 
+    Args:
+        batch_sizes: Finite sequence accepted by the configuration API.
+    """
     profiling_config = ProfilingConfig(batch_sizes=batch_sizes)
 
-    assert profiling_config.batch_sizes == [1, 2, 4]
+    assert profiling_config.batch_sizes == [1, 2, 3]
+    assert profiling_config.batch_sizes is not batch_sizes
 
 
-def test_profiling_config_does_not_exhaust_unbounded_batch_sizes():
-    """Detect eager consumption of an unbounded iterator without hanging pytest."""
+def test_profiling_config_rejects_unbounded_batch_sizes_without_consuming_them():
+    """Reject an unbounded batch-size iterator before reading its first size."""
 
-    def limit_validation_reads(batch_size: int) -> int:
-        """Allow the first size and fail if construction tries to read further.
+    def reject_read(batch_size: int) -> int:
+        """Fail immediately if construction tries to read a candidate.
 
         Args:
             batch_size: Next logical batch size from the unbounded iterator.
 
-        Returns:
-            The first logical batch size.
-
         Raises:
-            AssertionError: If construction reads past the first batch size.
+            AssertionError: Always, because construction must reject the iterator before reading it.
         """
-        assert batch_size == 1, "ProfilingConfig consumed a batch size beyond the first"
-        return batch_size
+        raise AssertionError(f"ProfilingConfig consumed batch size {batch_size}")
 
-    ProfilingConfig(batch_sizes=map(limit_validation_reads, count(1)))
+    with pytest.raises(AITuneUserInputError, match="batch_sizes must be a finite sequence"):
+        # Exercise runtime validation for callers that bypass the type checker.
+        ProfilingConfig(batch_sizes=map(reject_read, count(1)))  # pyrefly: ignore[bad-argument-type]
 
 
 def test_get_throughput_batch_size_1():
