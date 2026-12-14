@@ -24,9 +24,10 @@ Remove this section if it adds no context. -->
 
 <!-- List the checks that fit the change and their results. Examples include a unit test,
 docs build or link check, package build or install, and a CI workflow check.
-For bugs, include reproduction steps or a link when relevant and describe the behavior before and after.
-Link CI results when available. For GPU checks, include the backend and hardware.
-State which relevant checks were not run and why. -->
+For bugs, include the smallest reproduction or a link, the expected and observed behavior, and where
+the failure occurs if known.
+For GPU checks, include the tuning workflow, backend, and GPU. Link CI results when available.
+If a check is pending, name the command or CI job and explain what is needed to run it. -->
 
 ## Compatibility and documentation
 

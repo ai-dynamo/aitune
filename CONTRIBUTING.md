@@ -142,24 +142,12 @@ $ make lint  # pre-commit, pyrefly, and functional-test metadata validation
 $ make test  # unit tests and doctests in the active virtual environment
 ```
 
-Unit tests and `tests/functional_ci/` share the `test` dependency group, including
-Transformers 5. The `functional_ci` suite requires CUDA and runs against real
-backends with small local models.
+Unit tests and [`tests/functional_ci/`](tests/functional_ci/AGENTS.md) share the `test` dependency group,
+including Transformers 5. Add small-model GPU coverage to `tests/functional_ci/`, which requires CUDA
+and runs against real backends.
 
-The legacy `tests/functional/` catalog uses the independent `functional-test`
-dependency group, with Transformers 4 by default. Scripts that require newer
-versions declare them in their own dependency metadata. Install the two groups in
-separate environments; they cannot be selected together. Add new small-model GPU
-coverage to `tests/functional_ci/` as the legacy catalog is retired.
-
-Functional tests under `tests/functional/` run separately and require an NVIDIA
-GPU, Docker, and the NVIDIA Container Toolkit. Build the test image, then select
-a functional test with the current Makefile targets:
-
-```shell
-$ make build-functional-image
-$ make run-functional-test TEST=tests/functional/pytorch/002_aitune_torch_wrap_module_resnet_test.py
-```
+For runnable examples, follow the README in the [example catalog](examples/README.md) and use the
+[example integration workflow](.github/workflows/dispatch.integration.yml) for CI coverage.
 
 6. Commit your changes and push your branch to GitHub:
 
@@ -191,6 +179,18 @@ Use `$aitune-docs-update` for full documentation refreshes so docs changes follo
 ## Code Style
 
 Follow [CODING_GUIDELINES.md](https://github.com/ai-dynamo/aitune/blob/main/CODING_GUIDELINES.md). `make lint` checks the rules that tools can enforce.
+
+## Validation and CI
+
+Use the [pull request template](.github/pull_request_template.md) to record the test command or CI job and
+its result. For a fix, include the smallest reproducible case and the expected and observed behavior.
+For a GPU check, include the tuning workflow, backend, and GPU. Include dependency versions when they affect
+the result, and link to CI logs or reports when available.
+
+Maintainers can approve project CI runs for external pull requests. If a check needs project infrastructure,
+list it as pending in the pull request and name the job that can verify it. Use the
+[Functional CI GPU job](.github/workflows/ci.yml) for small-model backend checks and the
+[example integration workflow](.github/workflows/dispatch.integration.yml) for runnable examples.
 
 ## Pull Requests
 
@@ -254,6 +254,9 @@ gh stack merge <pr-number>       # merge this pull request and all unmerged ones
 
 Follow the [docstring guidelines](CODING_GUIDELINES.md#comments-and-docstrings)
 when adding or updating functions and methods.
+
+For backend and tuning strategy changes, see [Extending AITune](docs/guides/advanced/extending_aitune.md)
+for implementation and validation guidance.
 
 Keep each documentation topic in one source location. Backend guides live under `docs/guides/backends/`, and runnable example documentation lives in `examples/*/README.md` with `examples/README.md` as the catalog. Do not hand-maintain duplicate copies under `docs/examples/`.
 
