@@ -15,6 +15,7 @@ CORPUS_REVISION = "979c07a7cb5ccc6ca009792241fa1250b98055dd"
 CORPUS_CONFIG = "corpus"
 CORPUS_SPLIT = "corpus"
 CORPUS_SIZE = 57_638
+CORPUS_TOKEN_LENGTHS = range(5, TOKEN_LENGTHS.stop)
 
 
 def prepare_dataset() -> None:
@@ -34,7 +35,7 @@ def _write_dataset(
         encodings = tokenizer.encode_batch(passages)
         for row, passage, encoding in zip(rows, passages, encodings, strict=True):
             length = len(encoding.ids)
-            if length not in TOKEN_LENGTHS:
+            if length not in CORPUS_TOKEN_LENGTHS:
                 continue
             doc_id = int(row["_id"])
             if length not in selected or doc_id < selected[length][0]:
@@ -42,7 +43,7 @@ def _write_dataset(
 
     if not ascending_id_prefix and num_documents != CORPUS_SIZE:
         raise ValueError(f"Expected {CORPUS_SIZE} FiQA documents; got {num_documents}.")
-    if missing := sorted(set(TOKEN_LENGTHS) - selected.keys()):
+    if missing := sorted(set(CORPUS_TOKEN_LENGTHS) - selected.keys()):
         raise ValueError(f"FiQA has no passages for these token lengths: {missing}.")
     dataset = "".join(
         json.dumps({"id": str(doc_id), "text": text, "num_tokens": length}, ensure_ascii=False) + "\n"
@@ -60,8 +61,8 @@ def _write_dataset(
         },
         "tokenizer": {"repo": MODEL_ID, "revision": REVISION},
         "num_passages": len(selected),
-        "min_tokens": TOKEN_LENGTHS.start,
-        "max_tokens": TOKEN_LENGTHS.stop - 1,
+        "min_tokens": CORPUS_TOKEN_LENGTHS.start,
+        "max_tokens": CORPUS_TOKEN_LENGTHS.stop - 1,
         "sha256": hashlib.sha256(dataset).hexdigest(),
     }
     if ascending_id_prefix:

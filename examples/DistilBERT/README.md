@@ -30,9 +30,10 @@ python start.py --name baseline --backend-cfg-name 4_buckets --batch-size 32
 ```
 
 The benchmark repeats one [FiQA](../ModernBERT/README.md) passage per batch at batch size 32.
-The bundled dataset contains one passage for every DistilBERT sequence length from 5 through 255,
-including special tokens. Only `trt-default` pads shorter inputs to 32 tokens with zero
-token IDs and a zero attention mask on padded positions. Padding is prepared before timing;
+The benchmark covers 1 through 255 tokens, including special tokens. The bundled corpus keeps one
+passage for every length from 5 through 255. For lengths 1–4 the generator truncates the shortest
+passage and keeps its final `[SEP]`; length 1 is `[SEP]` alone. Only `trt-default` pads shorter
+inputs to 32 tokens with zero token IDs and a zero attention mask. Padding is prepared before timing;
 reported sequence lengths and token throughput count only unpadded tokens.
 By default, it measures 12 calls after four warmup calls at each length. Pass `--repeats N`
 to `benchmark.py` to change the count. The launcher measures wall-clock time for all backends.
@@ -72,11 +73,13 @@ The script runs 10 warm-up batches and measures 200 batches per sequence length 
 It does not tune or run ONNX Runtime. It writes raw timings and separate P90, P95, and P50
 speedup plots to the new `p-percentiles-200/` subdirectory. Each plot divides the latency
 of `trt-default` (opt=64) by the backend latency at the same percentile and sequence length.
+The saved v2 linear and log checkpoints start at width 5. When replaying those engines, the
+benchmark leaves unsupported widths blank and lists the excluded lengths in the results.
 
 Pass `2` or `4` after the checkpoint path to round each input width up to that multiple and
 plot P90 speedup only. Padding uses zero token IDs and a zero attention mask; `trt-default`
 still pads to at least 32 tokens. Results record the padded width and exclude unsupported
-lengths from the combined summaries. The plots keep the original 5–255 token axis and leave
+lengths from the combined summaries. The plots keep the original 1–255 token axis and leave
 unsupported points blank. Output goes to `p-percentiles-200-pad2/` or `p-percentiles-200-pad4/`.
 
 To tune single-shape TensorRT engines and overlay their P90 speedup on the unpadded curves, run:

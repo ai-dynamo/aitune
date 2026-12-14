@@ -82,7 +82,7 @@ def main() -> None:
     title, ylabel, filename = _plot_labels(title, args)
     excluded = report.get("excluded_sequence_lengths", [])
     ax.set(
-        xlim=(lengths[0], lengths[-1]) if excluded else None,
+        xlim=(lengths[0], lengths[-1]) if is_sweep and len(lengths) > 1 else None,
         xlabel=_xlabel(is_sweep, has_midpoints),
         ylabel=ylabel,
         title=_plot_title(title, args.note, excluded),
@@ -178,11 +178,9 @@ def _set_sequence_ticks(ax: Axes, lengths: list[int], is_sweep: bool, marker_len
         ax.set_xticks(range(len(lengths)), [str(length) for length in lengths])
         return
     low, high = lengths[0], lengths[-1]
-    preferred = marker_lengths | {2**exponent for exponent in range(high.bit_length()) if low <= 2**exponent <= high}
-    if not preferred:
-        return
-    # Prefer power-of-two labels when a regular tick would crowd them.
     minimum_gap = (high - low) * 0.04
+    powers = {2**exponent for exponent in range(high.bit_length()) if low + minimum_gap < 2**exponent <= high}
+    preferred = marker_lengths | powers | {low}
     regular = [
         tick
         for tick in ax.get_xticks()

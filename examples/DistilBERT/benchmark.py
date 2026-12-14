@@ -93,7 +93,6 @@ def main() -> None:
         storage,
         batch_size,
         args.trt_timings,
-        allow_unsupported_widths=args.pad_multiple > 1,
     )
     report = {
         "name": args.name,
@@ -182,7 +181,7 @@ def _write_report(output: Path, report: dict, batch_size: int) -> None:
         for length in metadata.get("unsupported_sequence_lengths", [])
     }
     summary_lengths = [length for length in report["sequence_lengths"] if length not in excluded]
-    if report.get("pad_multiple", 1) > 1:
+    if excluded or report.get("pad_multiple", 1) > 1:
         report["excluded_sequence_lengths"] = sorted(excluded)
     if report["baseline"] is not None:
         rates = {case["sequence_length"]: case["samples_per_second"] for case in cases if case["backend"] == BASELINE}
@@ -215,8 +214,6 @@ def _replay(
     storage: LocalTorchStorage,
     batch_size: int,
     trt_timings: bool = False,
-    *,
-    allow_unsupported_widths: bool = False,
 ) -> tuple[list[dict], dict]:
     start = perf_counter()
     module = None
@@ -246,11 +243,7 @@ def _replay(
             if name == TRT_DEFAULT:
                 batch = pad_trt_default(batch)
             padded_width = batch["input_ids"].shape[1]
-            if (
-                allow_unsupported_widths
-                and width_ranges
-                and not any(low <= padded_width <= high for low, high in width_ranges)
-            ):
+            if width_ranges and not any(low <= padded_width <= high for low, high in width_ranges):
                 unsupported.append(width)
                 continue
             case = _benchmark(name, module, batch, width, repeats, warmup, batch_size, backend, trt_timings)
