@@ -265,6 +265,7 @@ The two `batch_sizes` settings control different steps:
 - `ait.tune(..., batch_sizes=[2, 4])` runs the application at batches 2 and 4 to record module inputs.
 - `ProfilingConfig(batch_sizes=[1, 2, 4, 8])` configures the sizes to explore during discovery and later backend profiling.
   Discovery can therefore explore batch 8 even though it was not supplied to `tune()`.
+  Pass a finite sequence such as a list, tuple, or range. If you have a finite generator, convert it to a list first.
 
 For an existing `model`, `dataset`, and list of `backends`:
 
