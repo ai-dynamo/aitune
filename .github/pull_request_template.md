@@ -1,7 +1,8 @@
----
+<!--
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
----
+-->
+
 ## Summary
 
 <!-- Explain what changed and why. For a feature or fix, describe the resulting behavior.
