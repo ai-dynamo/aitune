@@ -18,7 +18,12 @@ TRT_DEFAULT_LENGTHS = (32, 64, 256)
 
 
 def pad_trt_default(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-    padding = TRT_DEFAULT_LENGTHS[0] - batch["input_ids"].shape[1]
+    return pad_batch(batch, TRT_DEFAULT_LENGTHS[0])
+
+
+def pad_batch(batch: dict[str, torch.Tensor], width: int) -> dict[str, torch.Tensor]:
+    """Pad token IDs and the attention mask with zeros to reach the requested width."""
+    padding = width - batch["input_ids"].shape[1]
     if padding <= 0:
         return batch
     return {name: torch.nn.functional.pad(tensor, (0, padding)) for name, tensor in batch.items()}

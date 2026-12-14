@@ -72,10 +72,12 @@ def main() -> None:
     _set_sequence_ticks(ax, lengths, is_sweep)
     title = "DistilBERT throughput across sequence lengths" if is_sweep else "DistilBERT throughput at bucket edges"
     title, ylabel, filename = _plot_labels(title, args)
+    excluded = report.get("excluded_sequence_lengths", [])
     ax.set(
+        xlim=(lengths[0], lengths[-1]) if excluded else None,
         xlabel=_xlabel(is_sweep, has_midpoints),
         ylabel=ylabel,
-        title=f"{title}\n{args.note}" if args.note else title,
+        title=_plot_title(title, args.note, excluded),
         yscale="log" if args.log_y else "linear",
     )
     ax.grid(axis="y", which="both", alpha=0.25)
@@ -166,6 +168,16 @@ def _xlabel(is_sweep: bool, has_midpoints: bool) -> str:
     if has_midpoints:
         xlabel += "\nDashed vertical lines mark TensorRT profile midpoints"
     return xlabel
+
+
+def _plot_title(title: str, note: str | None, excluded: list[int]) -> str:
+    lines = [title]
+    if note:
+        lines.append(note)
+    if excluded:
+        lengths = ", ".join(map(str, excluded))
+        lines.append(f"Lengths not supported by all engines (excluded from summaries): {lengths}")
+    return "\n".join(lines)
 
 
 def _plot_labels(title: str, args: argparse.Namespace) -> tuple[str, str, str]:

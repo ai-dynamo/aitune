@@ -73,6 +73,12 @@ It does not tune or run ONNX Runtime. It writes raw timings and separate P90, P9
 speedup plots to the new `p-percentiles-200/` subdirectory. Each plot divides the latency
 of `trt-default` (opt=64) by the backend latency at the same percentile and sequence length.
 
+Pass `2` or `4` after the checkpoint path to round each input width up to that multiple and
+plot P90 speedup only. Padding uses zero token IDs and a zero attention mask; `trt-default`
+still pads to at least 32 tokens. Results record the padded width and exclude unsupported
+lengths from the combined summaries. The plots keep the original 5–255 token axis and leave
+unsupported points blank. Output goes to `p-percentiles-200-pad2/` or `p-percentiles-200-pad4/`.
+
 To plot median batch latency or tokens per second from saved results without rerunning the benchmark:
 
 ```sh

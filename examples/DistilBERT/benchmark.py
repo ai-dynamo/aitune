@@ -14,7 +14,7 @@ from time import perf_counter
 
 import onnxruntime as ort
 import torch
-from generator import DATA_PATH, MODEL_ID, REVISION, TOKEN_LENGTHS, TRT_DEFAULT, FiQABatches, pad_trt_default
+from generator import DATA_PATH, MODEL_ID, REVISION, TOKEN_LENGTHS, TRT_DEFAULT, FiQABatches, pad_batch, pad_trt_default
 from tabulate import tabulate
 from tune import BACKENDS_CONFIG, configure_precision, get_backend
 
@@ -44,6 +44,7 @@ def main() -> None:
         help=f"Timed calls per sequence length (default: {DEFAULT_REPEATS}).",
     )
     parser.add_argument("--warmup", type=int, default=WARMUP_CALLS, help="Warm-up calls per sequence length.")
+    parser.add_argument("--pad-multiple", type=int, choices=(1, 2, 4), default=1, help="Round input widths up.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--backend", type=str, help="Benchmark one backend.")
     mode.add_argument("--merge", nargs="+", type=Path, metavar="REPORT", help="Combine per-backend benchmark reports.")
@@ -74,7 +75,10 @@ def main() -> None:
 
     configure_precision()
     generator = FiQABatches()
-    batches = {width: generator.fixed_batch(batch_size, width) for width in TEST_TOKEN_LENGTHS}
+    batches = {
+        width: pad_batch(generator.fixed_batch(batch_size, width), width + (-width % args.pad_multiple))
+        for width in TEST_TOKEN_LENGTHS
+    }
     storage = LocalTorchStorage(base_folder=args.checkpoints)
     print(f"START {args.backend} @ {datetime.now(UTC).isoformat()}", flush=True)
     cases, metadata = _replay(
@@ -85,6 +89,7 @@ def main() -> None:
         storage,
         batch_size,
         args.trt_timings,
+        allow_unsupported_widths=args.pad_multiple > 1,
     )
     report = {
         "name": args.name,
@@ -103,6 +108,7 @@ def main() -> None:
         "baseline": BASELINE if args.backend == BASELINE else None,
         "repeats": args.repeats,
         "warmup_per_length": args.warmup,
+        "pad_multiple": args.pad_multiple,
         "timing": {"tensorrt": "cuda_events" if args.trt_timings else "wall_clock", "onnxruntime": "wall_clock"},
         "sequence_lengths": list(TEST_TOKEN_LENGTHS),
         "corpus_sha256": hashlib.sha256(DATA_PATH.read_bytes()).hexdigest(),
@@ -135,7 +141,7 @@ def _merge_reports(paths: list[Path], backend_cfg_name: str) -> dict:
     if not paths:
         raise ValueError("No benchmark reports found")
     reports = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
-    shared = reports[0].keys() - {"created_at", "baseline", "backends", "cases"}
+    shared = reports[0].keys() - {"created_at", "baseline", "backends", "cases", "excluded_sequence_lengths"}
     for path, report in zip(paths, reports, strict=True):
         if report.get("timing") != reports[0].get("timing") or any(report[key] != reports[0][key] for key in shared):
             raise ValueError(f"{path} does not match the first benchmark report")
@@ -152,6 +158,14 @@ def _merge_reports(paths: list[Path], backend_cfg_name: str) -> dict:
 
 def _write_report(output: Path, report: dict, batch_size: int) -> None:
     cases = report["cases"]
+    excluded = {
+        length
+        for metadata in report["backends"].values()
+        for length in metadata.get("unsupported_sequence_lengths", [])
+    }
+    summary_lengths = [length for length in report["sequence_lengths"] if length not in excluded]
+    if report.get("pad_multiple", 1) > 1:
+        report["excluded_sequence_lengths"] = sorted(excluded)
     if report["baseline"] is not None:
         rates = {case["sequence_length"]: case["samples_per_second"] for case in cases if case["backend"] == BASELINE}
         for case in cases:
@@ -160,14 +174,15 @@ def _write_report(output: Path, report: dict, batch_size: int) -> None:
     for name, metadata in report["backends"].items():
         if "actual_profiles" in metadata:
             metadata["buckets"] = _summarize_buckets(
-                name, metadata["actual_profiles"], cases, report["sequence_lengths"], batch_size
+                name, metadata["actual_profiles"], cases, summary_lengths, batch_size
             )
             bucket_rows.extend(metadata["buckets"])
     payload = json.dumps(report, indent=2, allow_nan=False) + "\n"
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as file:
         file.write(payload)
-    print(tabulate(_summarize_backends(cases, batch_size), headers="keys", floatfmt=".2f"))
+    summary_cases = [case for case in cases if case["sequence_length"] not in excluded]
+    print(tabulate(_summarize_backends(summary_cases, batch_size), headers="keys", floatfmt=".2f"))
     if bucket_rows:
         print(tabulate(bucket_rows, headers="keys", floatfmt=".2f"))
     print(f"Results: {output}")
@@ -181,6 +196,8 @@ def _replay(
     storage: LocalTorchStorage,
     batch_size: int,
     trt_timings: bool = False,
+    *,
+    allow_unsupported_widths: bool = False,
 ) -> tuple[list[dict], dict]:
     start = perf_counter()
     module = None
@@ -195,22 +212,36 @@ def _replay(
         if not isinstance(selected, expected):
             raise RuntimeError(f"{name}.ait did not load {expected.__name__}")
         backend = selected if isinstance(selected, TensorRTBackend) else None
-        report: dict = {"load_seconds": perf_counter() - start}
+        unsupported: list[int] = []
+        report: dict = {"load_seconds": perf_counter() - start, "unsupported_sequence_lengths": unsupported}
+        if backend is not None:
+            report["actual_profiles"] = [
+                TensorRTProfile.profile_to_dict(profile) for profile in backend._trt_optimization_profiles
+            ]
+        width_ranges = [
+            (shapes[0][1], shapes[2][1])
+            for shapes in (profile["input_input_ids"] for profile in report.get("actual_profiles", []))
+        ]
         cases = []
         for width, batch in batches.items():
             if name == TRT_DEFAULT:
                 batch = pad_trt_default(batch)
+            padded_width = batch["input_ids"].shape[1]
+            if (
+                allow_unsupported_widths
+                and width_ranges
+                and not any(low <= padded_width <= high for low, high in width_ranges)
+            ):
+                unsupported.append(width)
+                continue
             case = _benchmark(name, module, batch, width, repeats, warmup, batch_size, backend, trt_timings)
+            case["padded_sequence_length"] = padded_width
             if backend is not None:
                 context = backend._context
                 if context is None:
                     raise RuntimeError("TensorRT execution context is inactive")
                 case["profile_usage"] = context.active_optimization_profile
             cases.append(case)
-        if backend is not None:
-            report["actual_profiles"] = [
-                TensorRTProfile.profile_to_dict(profile) for profile in backend._trt_optimization_profiles
-            ]
         return cases, report
     finally:
         if module is not None:
