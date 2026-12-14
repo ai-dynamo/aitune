@@ -62,6 +62,17 @@ python benchmark.py --backend trt-default --checkpoints checkpoints/bench_baseli
 
 A standalone TensorRT run does not need the ONNX Runtime checkpoint and does not report relative speedup.
 
+To replay the existing v2 TensorRT checkpoints for eight buckets and batch size two, run:
+
+```sh
+bash bench_percentiles.sh checkpoints/bench_bench_8_buckets_2
+```
+
+The script runs 10 warm-up batches and measures 200 batches per sequence length and backend.
+It does not tune or run ONNX Runtime. It writes raw timings and separate P90, P95, and P50
+speedup plots to the new `p-percentiles-200/` subdirectory. Each plot divides the latency
+of `trt-default` (opt=64) by the backend latency at the same percentile and sequence length.
+
 To plot median batch latency or tokens per second from saved results without rerunning the benchmark:
 
 ```sh

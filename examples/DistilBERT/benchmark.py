@@ -43,6 +43,7 @@ def main() -> None:
         default=DEFAULT_REPEATS,
         help=f"Timed calls per sequence length (default: {DEFAULT_REPEATS}).",
     )
+    parser.add_argument("--warmup", type=int, default=WARMUP_CALLS, help="Warm-up calls per sequence length.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--backend", type=str, help="Benchmark one backend.")
     mode.add_argument("--merge", nargs="+", type=Path, metavar="REPORT", help="Combine per-backend benchmark reports.")
@@ -80,6 +81,7 @@ def main() -> None:
         args.backend,
         batches,
         args.repeats,
+        args.warmup,
         storage,
         batch_size,
         args.trt_timings,
@@ -100,7 +102,7 @@ def main() -> None:
         "precision": "FP16 weights and logits; integer inputs",
         "baseline": BASELINE if args.backend == BASELINE else None,
         "repeats": args.repeats,
-        "warmup_per_length": WARMUP_CALLS,
+        "warmup_per_length": args.warmup,
         "timing": {"tensorrt": "cuda_events" if args.trt_timings else "wall_clock", "onnxruntime": "wall_clock"},
         "sequence_lengths": list(TEST_TOKEN_LENGTHS),
         "corpus_sha256": hashlib.sha256(DATA_PATH.read_bytes()).hexdigest(),
@@ -120,6 +122,8 @@ def _check_backend_args(args: argparse.Namespace, parser: argparse.ArgumentParse
             parser.error(f"{option} is required with --backend")
     if args.repeats < 1:
         parser.error("--repeats must be positive")
+    if args.warmup < 0:
+        parser.error("--warmup must be non-negative")
     if not (args.checkpoints / f"{args.backend}.ait").is_file():
         parser.error(f"missing {args.backend}.ait in {args.checkpoints}; run tune.py first")
     if not torch.cuda.is_available():
@@ -140,7 +144,7 @@ def _merge_reports(paths: list[Path], backend_cfg_name: str) -> dict:
         raise ValueError(f"Unexpected backend names: {names}")
     return reports[0] | {
         "created_at": datetime.now(UTC).isoformat(),
-        "baseline": BASELINE,
+        "baseline": BASELINE if BASELINE in names else None,
         "backends": {name: metadata for report in reports for name, metadata in report["backends"].items()},
         "cases": [case for report in reports for case in report["cases"]],
     }
@@ -173,6 +177,7 @@ def _replay(
     name: str,
     batches: dict[int, Batch],
     repeats: int,
+    warmup: int,
     storage: LocalTorchStorage,
     batch_size: int,
     trt_timings: bool = False,
@@ -195,7 +200,7 @@ def _replay(
         for width, batch in batches.items():
             if name == TRT_DEFAULT:
                 batch = pad_trt_default(batch)
-            case = _benchmark(name, module, batch, width, repeats, batch_size, backend, trt_timings)
+            case = _benchmark(name, module, batch, width, repeats, warmup, batch_size, backend, trt_timings)
             if backend is not None:
                 context = backend._context
                 if context is None:
@@ -219,11 +224,12 @@ def _benchmark(
     batch: Batch,
     width: int,
     repeats: int,
+    warmup: int,
     batch_size: int,
     backend: TensorRTBackend | None,
     trt_timings: bool = False,
 ) -> dict:
-    for _ in range(WARMUP_CALLS):
+    for _ in range(warmup):
         run(**batch)
 
     @contextmanager
@@ -247,7 +253,7 @@ def _benchmark(
             run(**batch)
 
     milliseconds = torch.tensor(latencies_ms, dtype=torch.float64)
-    p50, p90, p99 = milliseconds.quantile(torch.tensor([0.5, 0.9, 0.99], dtype=torch.float64)).tolist()
+    p50, p90, p95, p99 = milliseconds.quantile(torch.tensor([0.5, 0.9, 0.95, 0.99], dtype=torch.float64)).tolist()
     rate = 1000 * batch_size * repeats / sum(latencies_ms)
     return {
         "backend": name,
@@ -255,6 +261,7 @@ def _benchmark(
         "sequence_length": width,
         "p50_ms": p50,
         "p90_ms": p90,
+        "p95_ms": p95,
         "p99_ms": p99,
         "samples_per_second": rate,
         "tokens_per_second": width * rate,

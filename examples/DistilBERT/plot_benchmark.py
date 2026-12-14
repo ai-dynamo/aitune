@@ -24,20 +24,17 @@ def main() -> None:
     parser.add_argument(
         "--tokens-per-second", action="store_true", help="Plot tokens per second instead of sequences per second."
     )
+    parser.add_argument(
+        "--percentile", type=int, choices=(50, 90, 95), help="Plot latency speedup at this percentile with --baseline."
+    )
     parser.add_argument("--note", help="Text to display below the plot title.")
     args = parser.parse_args()
 
-    if args.latency and args.tokens_per_second:
-        parser.error("--latency cannot be combined with --tokens-per-second.")
-
-    metric_key = "tokens_per_second" if args.tokens_per_second else "samples_per_second"
-    if args.latency:
-        metric_key = "p50_ms"
-    series, report, is_sweep, lengths = _read_series(args, metric_key, parser)
+    series, report, is_sweep, lengths = _read_series(args, _metric_key(args, parser), parser)
     if not series:
         parser.error("No fixed-length results found; run benchmark.py first.")
     if args.baseline:
-        series = _relative_throughput(series, args.baseline, parser)
+        series = _relative_speedup(series, args, parser)
 
     backends = sorted({backend for backend, _ in series})
     batches = sorted({batch for _, batch in series})
@@ -101,6 +98,18 @@ def main() -> None:
     print(f"Saved {output}")
 
 
+def _metric_key(args: argparse.Namespace, parser: argparse.ArgumentParser) -> str:
+    if args.percentile is not None:
+        if not args.baseline or args.tokens_per_second:
+            parser.error("--percentile requires --baseline and cannot be combined with --tokens-per-second.")
+        return f"p{args.percentile}_ms"
+    if args.latency:
+        if args.tokens_per_second:
+            parser.error("--latency cannot be combined with --tokens-per-second.")
+        return "p50_ms"
+    return "tokens_per_second" if args.tokens_per_second else "samples_per_second"
+
+
 def _read_series(
     args: argparse.Namespace, metric_key: str, parser: argparse.ArgumentParser
 ) -> tuple[dict[tuple[str, int], dict[int, float]], dict, bool, list[int]]:
@@ -160,6 +169,13 @@ def _xlabel(is_sweep: bool, has_midpoints: bool) -> str:
 
 
 def _plot_labels(title: str, args: argparse.Namespace) -> tuple[str, str, str]:
+    if args.percentile is not None:
+        percentile = f"P{args.percentile}"
+        return (
+            title.replace("throughput", f"{percentile} latency speedup"),
+            f"Speedup vs {args.baseline} (x)",
+            f"bucket-speedup-{percentile.lower()}.svg",
+        )
     if args.latency:
         return title.replace("throughput", "latency"), "Median batch latency (ms)", "bucket-latency.svg"
     ylabel = "Throughput (tok/s)" if args.tokens_per_second else "Throughput (seq/s)"
@@ -172,15 +188,18 @@ def _plot_labels(title: str, args: argparse.Namespace) -> tuple[str, str, str]:
     return title, ylabel, filename
 
 
-def _relative_throughput(
-    series: dict[tuple[str, int], dict[int, float]], baseline: str, parser: argparse.ArgumentParser
+def _relative_speedup(
+    series: dict[tuple[str, int], dict[int, float]], args: argparse.Namespace, parser: argparse.ArgumentParser
 ) -> dict[tuple[str, int], dict[int, float]]:
     speedups = {}
-    for (backend, batch), rates in series.items():
-        baseline_rates = series.get((baseline, batch), {})
-        if missing := rates.keys() - baseline_rates.keys():
-            parser.error(f"Baseline {baseline!r} has no measurement for batch {batch}, length {min(missing)}.")
-        speedups[backend, batch] = {length: rate / baseline_rates[length] for length, rate in rates.items()}
+    for (backend, batch), measurements in series.items():
+        baseline = series.get((args.baseline, batch), {})
+        if missing := measurements.keys() - baseline.keys():
+            parser.error(f"Baseline {args.baseline!r} has no measurement for batch {batch}, length {min(missing)}.")
+        speedups[backend, batch] = {
+            length: baseline[length] / value if args.percentile is not None else value / baseline[length]
+            for length, value in measurements.items()
+        }
     return speedups
 
 
