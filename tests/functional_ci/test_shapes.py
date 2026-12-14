@@ -25,11 +25,13 @@ from tests.functional_ci.backends import (
     TORCH_TENSORRT_2_11,
     TORCH_TENSORRT_SYMINT_REASON,
     TORCH_TENSORRT_SYMINT_XFAIL,
-    TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL,
-    TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL,
     TORCH_TENSORRT_VERSION,
     BackendCase,
     with_backends,
+)
+from tests.functional_ci.known_failures import (
+    TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL,
+    TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL,
 )
 from tests.functional_ci.lifecycle import TENSORRT_FP32, assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import IN_FEATURES, make_image_model, make_input, make_mlp, seeded

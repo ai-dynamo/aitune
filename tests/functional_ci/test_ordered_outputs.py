@@ -17,11 +17,10 @@ from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
-from tests.functional_ci.backends import (
+from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.known_failures import (
     TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL,
     TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL,
-    BackendCase,
-    with_backends,
 )
 from tests.functional_ci.lifecycle import assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import make_input, make_mlp

@@ -7,12 +7,8 @@ import torch
 from torch import nn
 
 import aitune.torch as ait
-from tests.functional_ci.backends import (
-    TORCH_TENSORRT_SYMINT_XFAIL,
-    TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL,
-    BackendCase,
-    with_backends,
-)
+from tests.functional_ci.backends import TORCH_TENSORRT_SYMINT_XFAIL, BackendCase, with_backends
+from tests.functional_ci.known_failures import TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL
 from tests.functional_ci.lifecycle import pinned_strategy
 from tests.functional_ci.models import OUT_FEATURES, make_input, make_mlp, seeded
 
