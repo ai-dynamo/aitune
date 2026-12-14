@@ -23,12 +23,8 @@ from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
-from tests.functional_ci.backends import (
-    TORCH_TENSORRT_CACHE_AOT_RAISES,
-    TORCH_TENSORRT_CACHE_JIT_RAISES,
-    BackendCase,
-    with_backends,
-)
+from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.known_failures import ENCODER_DECODER_BACKEND_MARKS
 from tests.functional_ci.lifecycle import Tolerance, pinned_strategy
 from tests.functional_ci.models import seeded
 
@@ -37,20 +33,6 @@ HEAD_DIM = 32
 DECODER_LENGTH = 8
 ENCODER_LENGTH = 4
 DECODE_STEPS = 3
-ENCODER_DECODER_BACKEND_MARKS = {
-    "torch-tensorrt-aot": pytest.mark.xfail(
-        reason="Torch-TensorRT AOT fails scalar cache execution or serialization (aitune#190) "
-        "or index_put broadcasting in 2.9–2.11 (pytorch/TensorRT#4142)",
-        raises=TORCH_TENSORRT_CACHE_AOT_RAISES,
-        strict=True,
-    ),
-    "torch-tensorrt-jit": pytest.mark.xfail(
-        reason="Torch-TensorRT JIT changes scalar cache output shapes or loses cache updates (aitune#190) "
-        "or fails index_put broadcasting in 2.9–2.11 (pytorch/TensorRT#4142)",
-        raises=TORCH_TENSORRT_CACHE_JIT_RAISES,
-        strict=True,
-    ),
-}
 LAZY_CACHE_BACKEND_MARKS = {
     **ENCODER_DECODER_BACKEND_MARKS,
     "inductor-aot": pytest.mark.xfail(

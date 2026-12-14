@@ -11,6 +11,7 @@ import numpy as np
 import torch
 
 from aitune.torch.distributed import coordinator
+from aitune.torch.module.forward_effects_spec import identity_mismatch_hint
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.sample_metadata import SampleMetadata
@@ -265,4 +266,5 @@ def _check_post_input_metadata(
         raise CorrectnessInputMutationError(
             f"Input mutations after executing {name} do not match eager execution. "
             f"Expected post-call values {expected_other!r}, got {actual_other!r}."
+            f"{identity_mismatch_hint(expected, actual)}"
         )

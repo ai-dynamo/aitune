@@ -13,6 +13,7 @@ from aitune.torch.artifact import bounded_tensor_specs
 from aitune.torch.dynamic_shapes import DynamicShapes
 from aitune.torch.module.tuned_module import TunedModule
 from tests.functional_ci.backends import TORCH_TENSORRT_SYMINT_XFAIL, BackendCase, with_backends
+from tests.functional_ci.known_failures import TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL
 from tests.functional_ci.lifecycle import assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import (
     IN_FEATURES,
@@ -26,7 +27,9 @@ from tests.functional_ci.models import (
 
 
 @pytest.mark.matrix("aot_tuning.models.scaled-batch-axis", "modes.aot-save-load")
-@with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_SYMINT_XFAIL})
+@with_backends(
+    "base", marks={"torch-tensorrt-jit": (TORCH_TENSORRT_SYMINT_XFAIL, TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL)}
+)
 def test_tune_child_with_doubled_batch_axis(case: BackendCase, device: torch.device, tmp_path: Path):
     backend = case.factory()
     child = ait.Module(make_mlp(device), "projection", strategy=pinned_strategy(backend))

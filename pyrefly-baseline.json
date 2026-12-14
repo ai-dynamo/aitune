@@ -561,27 +561,6 @@
       "severity": "error"
     },
     {
-      "column": 43,
-      "path": "aitune/torch/backend/torchao_backend.py",
-      "name": "bad-assignment",
-      "concise_description": "`Literal['fp8dq', 'fp8wo', 'int8dq', 'int8wo', 'mxfp8dq', 'nvfp4dq'] | None` is not assignable to dict key `quantization` with type `Literal['default', 'max-autotune', 'max-autotune-no-cudagraphs', 'reduce-overhead'] | bool | None`",
-      "severity": "error"
-    },
-    {
-      "column": 50,
-      "path": "aitune/torch/backend/torchao_backend.py",
-      "name": "bad-assignment",
-      "concise_description": "`AOBaseConfig` is not assignable to dict key `quantization_config` with type `Literal['default', 'max-autotune', 'max-autotune-no-cudagraphs', 'reduce-overhead'] | bool | None`",
-      "severity": "error"
-    },
-    {
-      "column": 40,
-      "path": "aitune/torch/backend/torchao_backend.py",
-      "name": "bad-assignment",
-      "concise_description": "`str` is not assignable to dict key `filter_fn` with type `Literal['default', 'max-autotune', 'max-autotune-no-cudagraphs', 'reduce-overhead'] | bool | None`",
-      "severity": "error"
-    },
-    {
       "column": 25,
       "path": "aitune/torch/backend/torchao_backend.py",
       "name": "bad-argument-type",
