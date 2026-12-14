@@ -116,22 +116,21 @@ class ONNXExporter:
         log_dynamic_shapes(dynamic_shapes)
         input_names = self._input_names(graph_spec)
         output_names = list(graph_spec.output_names())
-        name_interface_after_optimization = Version(torch.__version__).release[:2] < (2, 11)
         onnx_program = torch.onnx.export(
             preparation.adapter,
             args=preparation.flat_inputs,
             kwargs=None,
             dynamo=True,
             opset_version=self.opset_version,
-            input_names=None if name_interface_after_optimization else input_names,
-            output_names=None if name_interface_after_optimization else output_names,
+            input_names=input_names,
+            output_names=output_names,
             dynamic_shapes=dynamic_shapes,
             custom_translation_table=merge_dynamo_translations(),
             verbose=verbose,
         )
         if onnx_program is None:
             raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
-        if name_interface_after_optimization:
+        if Version(torch.__version__).release[:2] < (2, 11):
             _name_optimized_graph_interface(onnx_program.model.graph, input_names, output_names)
         rewrite_onnx_model(onnx_program.model)
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.

@@ -55,7 +55,7 @@ def test_export_runs_nested_input_and_output_model(tmp_path, use_dynamo):
     torch.testing.assert_close(torch.from_numpy(actual), x + bias)
 
 
-def test_dynamo_export_preserves_names_for_aliased_outputs(tmp_path):
+def test_dynamo_export_preserves_names_for_aliased_outputs(mocker, tmp_path):
     class AliasedOutputs(torch.nn.Module):
         def forward(self, x):
             hidden = x + 1
@@ -65,12 +65,15 @@ def test_dynamo_export_preserves_names_for_aliased_outputs(tmp_path):
     x = torch.ones(2)
     sample = ((x,), {})
     graph_spec = make_graph_spec(model.forward, sample, model(x))
+    export = mocker.spy(torch.onnx, "export")
 
     path = ONNXExporter(tmp_path / "aliased.onnx", use_dynamo=True).export(model, sample, graph_spec)
 
     session = ort.InferenceSession(path.as_posix(), providers=["CPUExecutionProvider"])
     names = list(graph_spec.output_names())
     input_name = format_tensor_name("x", "input")
+    assert export.call_args.kwargs["input_names"] == [input_name]
+    assert export.call_args.kwargs["output_names"] == names
     assert [input_.name for input_ in session.get_inputs()] == [input_name]
     assert [output.name for output in session.get_outputs()] == names
     hidden, reduced, alias, passthrough = session.run(names, {input_name: x.numpy()})
