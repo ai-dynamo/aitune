@@ -305,9 +305,6 @@ from aitune.torch import config
 # Set cache directory
 config.cache_dir = "/path/to/cache"
 
-# Set minimum samples for tuning
-config.min_num_samples = 5
-
 # Set maximum stored samples per graph
 config.max_num_samples_stored = 100
 

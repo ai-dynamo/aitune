@@ -19,7 +19,6 @@ from tests.toy_models.torch_models import ToyTorchModel
 def recording_module(strict_mode, tmp_path):
     config = AITuneConfig()
     config.max_num_samples_stored = 10
-    config.min_num_samples = 2
     config.strict_mode = strict_mode
 
     module = Mock(spec=torch.nn.Module)
@@ -80,19 +79,6 @@ def test_recording_module_call_multiple_graphs(tmp_path):
     assert rec_module.graph_specs[2].input_spec.tensor_specs[0].max_shape == [1, 3]
     assert rec_module.graph_specs[2].input_spec.tensor_specs[1].min_shape == [2, 1]
     assert rec_module.graph_specs[2].input_spec.tensor_specs[1].max_shape == [2, 3]
-
-
-def test_recording_module_check_is_ready_non_strict(tmp_path):
-    rec_module = recording_module(strict_mode=False, tmp_path=tmp_path)
-    rec_module(torch.tensor(1))  # first graph, one sample
-    assert not rec_module.is_ready_for_optimization
-
-    rec_module(torch.randn(1, 1))  # second graph, one sample
-    assert not rec_module.is_ready_for_optimization
-
-    rec_module(torch.tensor(2))  # first graph, second sample
-    rec_module(torch.randn(1, 1))  # second graph, second sample
-    assert rec_module.is_ready_for_optimization
 
 
 def test_samples_for_graph(tmp_path):
