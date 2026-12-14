@@ -17,6 +17,7 @@ from torch.distributed.tensor import DTensor
 from torch.nn.parallel import DistributedDataParallel
 
 from aitune.torch.integrations import is_integration_distributed_module
+from aitune.torch.utils.device import get_module_device
 
 _RANK_ENVIRONMENT_VARIABLES = ("RANK", "OMPI_COMM_WORLD_RANK")
 _LOCAL_RANK_ENVIRONMENT_VARIABLES = ("LOCAL_RANK", "OMPI_COMM_WORLD_LOCAL_RANK")
@@ -256,9 +257,6 @@ def resolve_tuning_device(
     Raises:
         RuntimeError: If no device is requested or inferred and CUDA is unavailable.
     """
-    # The module utilities import the placement check from this module.
-    from aitune.torch.utils.module import get_module_device
-
     context = context or distributed_context()
     module_device = get_module_device(module) if module is not None else None
 

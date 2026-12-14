@@ -4,7 +4,7 @@
 
 import weakref
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn as nn
@@ -64,21 +64,6 @@ def count_parameters(module: nn.Module) -> int:
     """
     num_params = sum(p.numel() for p in module.parameters())
     return num_params
-
-
-def get_module_device(module: nn.Module) -> Optional["torch.device"]:
-    """Get the device of the given module.
-
-    Args:
-        module: Module to get the device of.
-
-    Returns:
-        The device of module based on parameters. If not parameters, returns None.
-    """
-    try:
-        return next(module.parameters()).device
-    except StopIteration:
-        return None
 
 
 def move_module_to_device(module: nn.Module, device: str | torch.device) -> None:
