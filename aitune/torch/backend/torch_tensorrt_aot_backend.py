@@ -394,8 +394,6 @@ def _export_compiled_model(module: torch.fx.GraphModule) -> ExportedProgram:
 
 
 def _save_exported_program(program: ExportedProgram, path: Path, pickle_protocol: int) -> None:
-    if torch_tensorrt is None:
-        raise ImportError(_TORCH_TENSORRT_MISSING)
     if Version(torch.__version__).release[:2] == (2, 9):
         # PyTorch 2.9 reloads parameters with requires_grad=True (pytorch/pytorch#164290).
         for spec in program.graph_signature.input_specs:
@@ -406,7 +404,8 @@ def _save_exported_program(program: ExportedProgram, path: Path, pickle_protocol
                 spec.kind = InputKind.BUFFER
                 spec.persistent = True
                 program.state_dict[spec.target] = tensor.detach()
-    torch_tensorrt.save(program, path.as_posix(), pickle_protocol=pickle_protocol)
+    # _save_compiled_model checks that Torch-TensorRT is available before calling this helper.
+    torch_tensorrt.save(program, path.as_posix(), pickle_protocol=pickle_protocol)  # pyrefly: ignore[missing-attribute]
 
 
 def _save_compiled_model(
