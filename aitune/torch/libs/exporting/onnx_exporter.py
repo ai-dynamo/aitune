@@ -130,7 +130,11 @@ class ONNXExporter:
         )
         if onnx_program is None:
             raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
-        if Version(torch.__version__).release[:2] < (2, 11):
+        if (
+            Version(torch.__version__).release[:2] < (2, 11)
+            and len(set(input_names)) == len(input_names)
+            and len(set(output_names)) == len(output_names)
+        ):
             _name_optimized_graph_interface(onnx_program.model.graph, input_names, output_names)
         rewrite_onnx_model(onnx_program.model)
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.

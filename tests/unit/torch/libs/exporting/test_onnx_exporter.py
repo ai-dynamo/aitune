@@ -7,6 +7,7 @@ import onnx_ir as ir
 import onnxruntime as ort
 import pytest
 import torch
+from packaging.version import Version
 
 from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
 from aitune.torch.libs.exporting import ONNXExporter
@@ -81,6 +82,29 @@ def test_dynamo_export_preserves_names_for_aliased_outputs(mocker, tmp_path):
     torch.testing.assert_close(torch.from_numpy(reduced), (x + 1) * 0.5)
     torch.testing.assert_close(torch.from_numpy(alias), x + 1)
     torch.testing.assert_close(torch.from_numpy(passthrough), x)
+
+
+@pytest.mark.skipif(
+    Version(torch.__version__).release[:2] >= (2, 11),
+    reason="Torch 2.11 and later reject duplicate names during export",
+)
+def test_dynamo_export_keeps_unique_names_for_colliding_output_paths(tmp_path):
+    """Keep the exporter's distinct output names when two paths format to the same name."""
+
+    class CollidingOutputs(torch.nn.Module):
+        def forward(self, x):
+            """Return distinct tensors under keys that format to the same ONNX name."""
+            return {"a-b": x + 1, "a_b": x + 2}
+
+    model = CollidingOutputs().eval()
+    x = torch.ones(2)
+    sample = ((x,), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(x))
+    assert graph_spec.output_names() == ("output_a_b", "output_a_b")
+
+    path = ONNXExporter(tmp_path / "colliding.onnx", use_dynamo=True).export(model, sample, graph_spec)
+
+    assert len({value.name for value in onnx.load(path).graph.output}) == 2
 
 
 @pytest.mark.parametrize("missing", ["inputs", "outputs"])
