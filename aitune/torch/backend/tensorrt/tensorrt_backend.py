@@ -255,6 +255,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         self._output_allocator = None
         self._output_input_aliases: dict[str, str] = {}
         self._aliased_outputs: dict[str, torch.Tensor] = {}
+        self._empty_input_buffers: dict[str, torch.Tensor] = {}
         self._trt_runtime = None
         self._trt_optimization_profiles: list[Profile] = []
 
@@ -403,12 +404,13 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         """
         try:
+            self._warn_single_sample_calibration(samples)
             step = TensorRTBuildStep.MODELOPT_TORCH_QUANTIZATION
             with annotate(step.annotation), self._track_build_step(step):
                 torch_quantizer = TorchQuantizer()
                 module = torch_quantizer.quantize(
                     module=module,
-                    sample=samples[0],
+                    samples=samples,
                     config=quantization_config,
                 )
 
@@ -445,6 +447,16 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             self._deactivate()
             raise e
 
+    @staticmethod
+    def _warn_single_sample_calibration(samples: Sequence[Sample]) -> None:
+        if len(samples) == 1:
+            logger.warning(
+                "ModelOpt calibrates the static quantization scales on 1 recorded sample. "
+                "Inputs with larger values than this sample are clipped, which can reduce accuracy. "
+                "Set `aitune.torch.config.max_num_samples_stored` to the number of samples to calibrate on, "
+                "for example 100."
+            )
+
     def _build_modelopt_onnx(
         self,
         module: nn.Module,
@@ -471,6 +483,9 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             with annotate("build: Offloading model to cpu device"):
                 offload(module, device="cpu")
 
+            if quantization_config.calibration_method != "rtn_dq":
+                # rtn_dq sets weight scales from the weights alone; it never reads the samples.
+                self._warn_single_sample_calibration(samples)
             step = TensorRTBuildStep.MODELOPT_ONNX_QUANTIZATION
             with annotate(step.annotation), self._track_build_step(step) as result:
                 logger.info("Initializing ONNX quantizer")
@@ -906,6 +921,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             if self._cuda_stream is not None:
                 self._cuda_stream.synchronize()
             self._cuda_graphs.clear()
+            self._empty_input_buffers.clear()
             with contextlib.ExitStack() as stack:
                 if self._context:
                     stack.enter_context(self._context)
@@ -1084,13 +1100,33 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 )
             logger.debug("Set input shape for %s successfully", name)
 
-            success = self._context.set_tensor_address(name, tensor.data_ptr())
+            success = self._context.set_tensor_address(name, self._input_address(name, tensor))
             if not success:
                 raise RuntimeError(f"TensorRT rejected the address for input {name!r}")
             logger.debug("Set tensor address for %s successfully", name)
             bound_inputs[name] = tensor
 
         self._bind_aliased_outputs(bound_inputs)
+
+    def _input_address(self, name: str, tensor: torch.Tensor) -> int:
+        """Return the TensorRT binding address for an input and any output that aliases it.
+
+        Args:
+            name: Engine input name.
+            tensor: Input tensor on the execution device.
+
+        Returns:
+            A non-null device address valid through CUDA graph replay.
+        """
+        address = tensor.data_ptr()
+        if address:
+            return address
+
+        # TensorRT treats a null address as an unbound input even for empty tensors.
+        # Keep a distinct address per input until all captured graphs are released.
+        if name not in self._empty_input_buffers:
+            self._empty_input_buffers[name] = tensor.new_empty((1,))
+        return self._empty_input_buffers[name].data_ptr()
 
     def _bind_aliased_outputs(self, bound_inputs: dict[str, torch.Tensor]) -> None:
         """Bind aliased outputs to the addresses of their corresponding inputs."""
@@ -1099,7 +1135,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             tensor = bound_inputs.get(input_name)
             if tensor is None:
                 raise RuntimeError(f"Aliased TensorRT output {output_name!r} refers to missing input {input_name!r}")
-            success = self._context.set_tensor_address(output_name, tensor.data_ptr())
+            success = self._context.set_tensor_address(output_name, self._input_address(input_name, tensor))
             if not success:
                 raise RuntimeError(
                     f"TensorRT rejected aliased address for output {output_name!r} and input {input_name!r}"

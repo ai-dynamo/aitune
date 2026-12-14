@@ -265,6 +265,16 @@ config = TensorRTBackendConfig(
 
 For current ModelOpt preset names and version-specific support, use the Model Optimizer [documentation](https://github.com/NVIDIA/Model-Optimizer) for the installed version instead of copying preset lists into AITune docs.
 
+ModelOpt calibrates the static quantization scales on the samples AITune stores for each graph. AITune stores 1 sample per graph by default, so set `max_num_samples_stored` higher to calibrate on more inputs:
+
+```python
+import aitune.torch as ait
+
+ait.config.max_num_samples_stored = 100
+```
+
+This applies to `TorchQuantizationConfig` and `ONNXQuantizationConfig`.
+
 ### enable_tf32
 
 Enable TF32 tensor cores on Ampere+ GPUs.

@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+name: Bug report
+description: Report unexpected behavior with steps to reproduce it.
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Model or application use case
+      description: |
+        If applicable, describe the model or application and how it uses AITune. Public links and
+        details about the relevant module structure, inputs, outputs, or cache behavior are helpful.
+        If you prefer not to share model details, you can provide a small, runnable toy model that
+        reproduces the behavior with the relevant module structure, inputs, outputs, or cache updates.
+  - type: textarea
+    id: actual-behavior
+    attributes:
+      label: What happened?
+      description: Describe the unexpected behavior and how it affects your application.
+    validations:
+      required: true
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: What did you expect?
+      description: Describe the expected result.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: |
+        Include a minimal code example, the command you ran, and any required configuration.
+        For tuning issues, include the AOT or JIT workflow, backend, strategy, and input shapes.
+        A small example preserving the relevant model or cache behavior is helpful.
+        If the concern came from code inspection, describe what led you to it.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the versions and hardware relevant to the problem. Mark unavailable details as unknown.
+      placeholder: |
+        AITune version or commit:
+        Installation method or container image:
+        Operating system:
+        Python version:
+        PyTorch version:
+        Backend and version:
+        GPU model:
+        NVIDIA driver and CUDA versions:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Include the full traceback or relevant tuning output, if available.
+      render: text

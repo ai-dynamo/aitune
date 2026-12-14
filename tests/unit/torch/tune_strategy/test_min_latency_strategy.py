@@ -93,8 +93,8 @@ def test_min_latency_strategy_selects_faster_backend(torch_device, tmp_path):
     assert selected.sleep_time == faster.sleep_time
 
 
-def test_min_latency_result_reports_batch_size_one():
-    """MinLatencyProfilingResult exposes the fixed profiling batch size."""
+def test_min_latency_result_defaults_to_batch_size_one():
+    """MinLatencyProfilingResult keeps batch size 1 when no explicit size is supplied."""
     result = MinLatencyProfilingResult(latency=5.0)
 
     assert result.selected_batch_size == 1
@@ -105,7 +105,7 @@ def test_min_latency_profiling_config_enforces_batch_size_one():
     """MinLatencyStrategy profiles with generated batch-size-1 inputs."""
     strategy = MinLatencyStrategy(backends=[], profiling_config=_profiling_config())
 
-    profiling_config = strategy._get_profiling_config(batching=False, max_batch_size=8)
+    profiling_config = strategy._get_profiling_config(batching=False, min_batch_size=1, max_batch_size=8)
 
     assert profiling_config.batch_sizes == [1]
     assert profiling_config.batching is True

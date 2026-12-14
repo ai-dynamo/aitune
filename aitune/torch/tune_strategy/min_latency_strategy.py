@@ -28,7 +28,7 @@ class MinLatencyProfilingResult(BackendProfilingResult):
 
 
 class MinLatencyStrategy(ProfilingTuneStrategy):
-    """Searches and selects the backend with minimum latency at batch size 1.
+    """Searches and selects the backend with minimum latency at the smallest allowed batch size.
 
     TorchEager is profiled in _pre_tune as a latency baseline unless performance validation is disabled
     (not injected into the backends list). In enabled mode, the strategy falls back to TorchEager when no
@@ -55,17 +55,19 @@ class MinLatencyStrategy(ProfilingTuneStrategy):
         samples: SampleStore,
         profiling_cfg: ProfilingConfig,
     ) -> MinLatencyProfilingResult:
-        """Profiles the backend at batch size 1 and returns latency."""
+        """Profile the backend at the smallest allowed batch size and return latency."""
         profiling_results = profile_backend(backend, name, graph_spec, samples, profiling_cfg)
         if profiling_results.status != ProfilingStatus.Status.SUCCESS:
             raise profiling_results.error or RuntimeError("Profiling failed")
         events = profiling_cfg.measurement_stop_strategy.get_events(
             get_inference_events(profiling_results.results.entries)
         )
-        return MinLatencyProfilingResult(latency=get_latency(events))
+        return MinLatencyProfilingResult(
+            latency=get_latency(events), selected_batch_size=next(iter(profiling_cfg.batch_sizes))
+        )
 
-    def _get_profiling_config(self, batching: bool, max_batch_size: int) -> ProfilingConfig:
-        return replace(self.profiling_config, batch_sizes=[1], batching=True)
+    def _get_profiling_config(self, batching: bool, min_batch_size: int, max_batch_size: int) -> ProfilingConfig:
+        return replace(self.profiling_config, batch_sizes=[min_batch_size], batching=True)
 
     def _is_better(self, result: BackendProfilingResult, other: BackendProfilingResult) -> bool:
         return result.metric < other.metric

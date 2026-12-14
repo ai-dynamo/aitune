@@ -3,6 +3,9 @@
 
 """Unit tests for TorchQuantizer."""
 
+import weakref
+from collections.abc import Sequence
+
 import modelopt
 import modelopt.torch.quantization as mtq
 import pytest
@@ -17,7 +20,8 @@ from tests.utilities.helpers import requires_cuda
 def test_create_forward_loop():
     """Test the creation of a forward loop function."""
     quantizer = TorchQuantizer()
-    forward_loop = quantizer._create_forward_loop([(torch.randn(1, 3, 224, 224),), (torch.randn(1, 3, 224, 224),)])
+    samples = [((torch.randn(1, 3, 224, 224),), {}), ((torch.randn(1, 3, 224, 224),), {})]
+    forward_loop = quantizer._create_forward_loop(samples=samples, device="cpu")
     assert callable(forward_loop)
     assert forward_loop(torch.nn.Identity()) is None
 
@@ -75,7 +79,7 @@ def test_quantize():
     model = ToyTorchModel()
     sample = ((model.sample(),), {})
     config = TorchQuantizationConfig()
-    quantized_model = quantizer.quantize(model, sample, config)
+    quantized_model = quantizer.quantize(model, [sample], config)
     assert quantized_model is not None
     assert isinstance(quantized_model, torch.nn.Module)
 
@@ -91,10 +95,75 @@ def test_quantize_leaves_kept_weights_on_the_device():
     keep_on_device([head.weight], owner=head)
     try:
         sample = ((torch.randn(2, 8, device="cuda"),), {})
-        TorchQuantizer().quantize(head, sample, TorchQuantizationConfig(quantization_config="INT8_DEFAULT_CFG"))
+        TorchQuantizer().quantize(head, [sample], TorchQuantizationConfig(quantization_config="INT8_DEFAULT_CFG"))
 
         assert embed.weight.device.type == "cuda"
         assert head.bias.device.type == "cpu"  # not kept: still offloaded to free GPU memory
         embed(torch.randint(0, 16, (2, 4), device="cuda"))  # the outside reader still works
     finally:
         clear_kept_on_device()
+
+
+def test_quantize_calibrates_on_all_samples(monkeypatch):
+    """The calibration forward loop runs the model once per stored sample."""
+    seen = []
+
+    class CountingModel(ToyTorchModel):
+        def forward(self, x):
+            seen.append(x)
+            return super().forward(x)
+
+    def fake_quantize(model, quant_config, forward_loop):
+        forward_loop(model)
+        return model
+
+    monkeypatch.setattr(mtq, "quantize", fake_quantize)
+
+    inputs = [torch.full(CountingModel().sample().shape, float(i)) for i in range(3)]
+    samples = [((t,), {}) for t in inputs]
+
+    quantized_model = TorchQuantizer().quantize(CountingModel(), samples, TorchQuantizationConfig(device="cpu"))
+
+    assert quantized_model is not None
+    assert len(seen) == len(samples)
+    for got, expected in zip(seen, inputs, strict=True):
+        assert torch.equal(got, expected)
+
+
+def test_forward_loop_runs_every_sample_on_each_pass():
+    """Multi-pass algorithms such as AWQ re-run the loop; every pass must see all samples."""
+    seen = []
+    samples = [((t,), {}) for t in (torch.zeros(2), torch.ones(2))]
+
+    forward_loop = TorchQuantizer()._create_forward_loop(samples=samples, device="cpu")
+    forward_loop(lambda x: seen.append(x))
+    forward_loop(lambda x: seen.append(x))
+
+    assert len(seen) == 2 * len(samples)
+    for pass_idx in range(2):
+        for sample_idx, ((tensor,), _) in enumerate(samples):
+            assert torch.equal(seen[pass_idx * len(samples) + sample_idx], tensor)
+
+
+def test_forward_loop_releases_each_sample_before_loading_the_next():
+    """The loop must not keep sample i alive while the store loads sample i+1."""
+    refs = []
+
+    class StoreLike(Sequence):
+        def __len__(self):
+            return 3
+
+        def __getitem__(self, index):
+            raise NotImplementedError("iteration only")
+
+        def __iter__(self):
+            for _ in range(3):
+                assert not refs or refs[-1]() is None
+                tensor = torch.zeros(2)
+                refs.append(weakref.ref(tensor))
+                sample = ((tensor,), {})
+                yield sample
+                del tensor, sample
+
+    forward_loop = TorchQuantizer()._create_forward_loop(samples=StoreLike(), device="cpu")
+    forward_loop(lambda x: None)
