@@ -184,7 +184,9 @@ BACKENDS: dict[str, BackendCase] = {
 }
 
 
-def with_backends(*tags: Tag, marks: Mapping[str, pytest.MarkDecorator] | None = None) -> pytest.MarkDecorator:
+def with_backends(
+    *tags: Tag, marks: Mapping[str, pytest.MarkDecorator | tuple[pytest.MarkDecorator, ...]] | None = None
+) -> pytest.MarkDecorator:
     """Parametrize `case` over backends with all `tags`; raise if none match.
 
     `marks` maps a backend id to marks for that case only, e.g. a strict `pytest.mark.xfail` for a known failure.
