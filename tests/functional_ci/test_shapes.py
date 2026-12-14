@@ -30,6 +30,8 @@ from tests.functional_ci.backends import (
     with_backends,
 )
 from tests.functional_ci.known_failures import (
+    TORCH_TENSORRT_SYMINT_REMOVAL_FALLBACK_XFAIL,
+    TORCH_TENSORRT_SYMINT_REMOVAL_XFAIL,
     TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL,
     TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL,
 )
@@ -186,7 +188,7 @@ def test_explicit_batch_dim(case: BackendCase, device: torch.device):
             raises=ValueError,
             strict=True,
         ),
-        "torch-tensorrt-jit": TORCH_TENSORRT_SYMINT_XFAIL,
+        "torch-tensorrt-jit": (TORCH_TENSORRT_SYMINT_XFAIL, TORCH_TENSORRT_SYMINT_REMOVAL_XFAIL),
     },
 )
 def test_explicit_spatial_dims(case: BackendCase, device: torch.device, tmp_path):
@@ -236,7 +238,8 @@ def test_explicit_spatial_dims(case: BackendCase, device: torch.device, tmp_path
             reason="PyTorch 2.8–2.10's exported-program loader rejects symbolic 4D image strides (aitune#118)",
             raises=AssertionError,
             strict=True,
-        )
+        ),
+        "torch-tensorrt-jit": TORCH_TENSORRT_SYMINT_REMOVAL_FALLBACK_XFAIL,
     },
 )
 def test_explicit_spatial_dims_jit(case: BackendCase, device: torch.device):
