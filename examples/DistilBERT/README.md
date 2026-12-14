@@ -79,6 +79,18 @@ still pads to at least 32 tokens. Results record the padded width and exclude un
 lengths from the combined summaries. The plots keep the original 5–255 token axis and leave
 unsupported points blank. Output goes to `p-percentiles-200-pad2/` or `p-percentiles-200-pad4/`.
 
+To tune single-shape TensorRT engines and overlay their P90 speedup on the unpadded curves, run:
+
+```sh
+bash bench_static_profiles.sh checkpoints/bench_bench_8_buckets_2
+```
+
+The script fixes the batch size at two and tunes one engine each for 32, 64, 128, and 192 tokens.
+It measures each engine and `trt-default` at the matching lengths with 10 warm-ups and 200 timed
+batches. The new `static-profiles/` directory contains the checkpoints, results JSON, and
+`bucket-speedup-p90-static.svg`. The markers use the fresh default baseline; the curves keep
+the default baseline from `p-percentiles-200/results.json`.
+
 To plot median batch latency or tokens per second from saved results without rerunning the benchmark:
 
 ```sh

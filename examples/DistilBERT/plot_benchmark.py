@@ -27,14 +27,21 @@ def main() -> None:
     parser.add_argument(
         "--percentile", type=int, choices=(50, 90, 95), help="Plot latency speedup at this percentile with --baseline."
     )
+    parser.add_argument(
+        "--marker-results", type=Path, help="Overlay single-length backends using this report's baseline."
+    )
     parser.add_argument("--note", help="Text to display below the plot title.")
     args = parser.parse_args()
 
-    series, report, is_sweep, lengths = _read_series(args, _metric_key(args, parser), parser)
+    metric_key = _metric_key(args, parser)
+    series, report, is_sweep, lengths = _read_series(args.results, metric_key, parser)
     if not series:
         parser.error("No fixed-length results found; run benchmark.py first.")
     if args.baseline:
         series = _relative_speedup(series, args, parser)
+    markers = _read_markers(args, parser, metric_key, lengths)
+    series.update(markers)
+    marker_backends = {backend for backend, _ in markers}
 
     backends = sorted({backend for backend, _ in series})
     batches = sorted({batch for _, batch in series})
@@ -65,11 +72,12 @@ def main() -> None:
             [measurements.get(length, float("nan")) for length in lengths],
             color=colors[backend],
             linestyle=styles[batch],
-            marker=None if is_sweep else "o",
-            markersize=3,
+            marker="o" if (backend, batch) in markers or not is_sweep else None,
+            markersize=7 if (backend, batch) in markers else 3,
         )
     has_midpoints = _plot_midpoints(ax, report, colors, lengths) if is_sweep else False
-    _set_sequence_ticks(ax, lengths, is_sweep)
+    marker_lengths = {length for measurements in markers.values() for length in measurements}
+    _set_sequence_ticks(ax, lengths, is_sweep, marker_lengths)
     title = "DistilBERT throughput across sequence lengths" if is_sweep else "DistilBERT throughput at bucket edges"
     title, ylabel, filename = _plot_labels(title, args)
     excluded = report.get("excluded_sequence_lengths", [])
@@ -82,7 +90,12 @@ def main() -> None:
     )
     ax.grid(axis="y", which="both", alpha=0.25)
     backend_legend = ax.legend(
-        handles=[Line2D([], [], color=color, label=name) for name, color in colors.items()],
+        handles=[
+            Line2D([], [], color=color, label=name, marker="o", linestyle="none")
+            if name in marker_backends
+            else Line2D([], [], color=color, label=name)
+            for name, color in colors.items()
+        ],
         title="Backend",
         loc="upper left",
         bbox_to_anchor=(1.01, 1),
@@ -91,8 +104,8 @@ def main() -> None:
     ax.legend(
         handles=[Line2D([], [], color="black", linestyle=style, label=str(batch)) for batch, style in styles.items()],
         title="Batch size",
-        loc="upper left",
-        bbox_to_anchor=(1.01, 0.72),
+        loc="lower left" if markers else "upper left",
+        bbox_to_anchor=(1.01, 0 if markers else 0.72),
     )
 
     output = args.output or args.results.with_name(filename)
@@ -113,11 +126,11 @@ def _metric_key(args: argparse.Namespace, parser: argparse.ArgumentParser) -> st
 
 
 def _read_series(
-    args: argparse.Namespace, metric_key: str, parser: argparse.ArgumentParser
+    results: Path, metric_key: str, parser: argparse.ArgumentParser
 ) -> tuple[dict[tuple[str, int], dict[int, float]], dict, bool, list[int]]:
     series: dict[tuple[str, int], dict[int, float]] = defaultdict(dict)
     try:
-        report = json.loads(args.results.read_text(encoding="utf-8"))
+        report = json.loads(results.read_text(encoding="utf-8"))
         is_sweep = "sequence_lengths" in report
         lengths = sorted(set(report["sequence_lengths" if is_sweep else "bucket_edges"]))
         for case in report["cases"]:
@@ -130,8 +143,23 @@ def _read_series(
                 raise ValueError(f"Invalid or duplicate fixed-length measurement: {label}")
             measurements[length] = value
     except (OSError, KeyError, TypeError, ValueError) as exc:
-        parser.error(f"Could not read {args.results}: {exc}")
+        parser.error(f"Could not read {results}: {exc}")
     return series, report, is_sweep, lengths
+
+
+def _read_markers(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, metric_key: str, lengths: list[int]
+) -> dict[tuple[str, int], dict[int, float]]:
+    if args.marker_results is None:
+        return {}
+    if not args.baseline or args.percentile is None:
+        parser.error("--marker-results requires --baseline and --percentile.")
+    series, _, _, _ = _read_series(args.marker_results, metric_key, parser)
+    speedups = _relative_speedup(series, args, parser)
+    markers = {key: values for key, values in speedups.items() if key[0] != args.baseline}
+    if not markers or any(len(values) != 1 or values.keys() - set(lengths) for values in markers.values()):
+        parser.error("--marker-results must contain single-length backends within the plot range.")
+    return markers
 
 
 def _plot_midpoints(ax: Axes, report: dict, colors: dict[str, str], lengths: list[int]) -> bool:
@@ -145,22 +173,22 @@ def _plot_midpoints(ax: Axes, report: dict, colors: dict[str, str], lengths: lis
     return has_midpoints
 
 
-def _set_sequence_ticks(ax: Axes, lengths: list[int], is_sweep: bool) -> None:
+def _set_sequence_ticks(ax: Axes, lengths: list[int], is_sweep: bool, marker_lengths: set[int]) -> None:
     if not is_sweep:
         ax.set_xticks(range(len(lengths)), [str(length) for length in lengths])
         return
     low, high = lengths[0], lengths[-1]
-    powers = [2**exponent for exponent in range(high.bit_length()) if low <= 2**exponent <= high]
-    if not powers:
+    preferred = marker_lengths | {2**exponent for exponent in range(high.bit_length()) if low <= 2**exponent <= high}
+    if not preferred:
         return
     # Prefer power-of-two labels when a regular tick would crowd them.
     minimum_gap = (high - low) * 0.04
     regular = [
         tick
         for tick in ax.get_xticks()
-        if low <= tick <= high and all(abs(tick - power) > minimum_gap for power in powers)
+        if low <= tick <= high and all(abs(tick - length) > minimum_gap for length in preferred)
     ]
-    ax.set_xticks(sorted([*powers, *regular]))
+    ax.set_xticks(sorted([*preferred, *regular]))
 
 
 def _xlabel(is_sweep: bool, has_midpoints: bool) -> str:

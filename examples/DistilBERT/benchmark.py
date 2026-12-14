@@ -16,7 +16,7 @@ import onnxruntime as ort
 import torch
 from generator import DATA_PATH, MODEL_ID, REVISION, TOKEN_LENGTHS, TRT_DEFAULT, FiQABatches, pad_batch, pad_trt_default
 from tabulate import tabulate
-from tune import BACKENDS_CONFIG, configure_precision, get_backend
+from tune import BACKENDS_CONFIG, STATIC_WIDTHS, configure_precision, get_backend
 
 from aitune.torch import LocalTorchStorage, Module, load
 from aitune.torch.backend import ONNXRuntimeBackend, TensorRTBackend, TensorRTProfile
@@ -27,7 +27,6 @@ BASELINE = "ait-ort-cuda"
 WARMUP_CALLS = 4
 DEFAULT_REPEATS = 12
 Batch = dict[str, torch.Tensor]
-TEST_TOKEN_LENGTHS = [width for width in TOKEN_LENGTHS]
 
 
 @torch.no_grad()
@@ -45,6 +44,9 @@ def main() -> None:
     )
     parser.add_argument("--warmup", type=int, default=WARMUP_CALLS, help="Warm-up calls per sequence length.")
     parser.add_argument("--pad-multiple", type=int, choices=(1, 2, 4), default=1, help="Round input widths up.")
+    parser.add_argument(
+        "--sequence-lengths", type=int, nargs="+", help="Benchmark only these original sequence lengths."
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--backend", type=str, help="Benchmark one backend.")
     mode.add_argument("--merge", nargs="+", type=Path, metavar="REPORT", help="Combine per-backend benchmark reports.")
@@ -66,18 +68,20 @@ def main() -> None:
     if args.merge is not None:
         _write_report(args.output, _merge_reports(args.merge, args.backend_cfg_name), args.batch_size)
         return
-    if args.backend not in available_backends:
+    if args.backend not in available_backends and args.backend not in STATIC_WIDTHS:
         parser.error(
             f"backend '{args.backend}' is not available in configuration '{args.backend_cfg_name}', available backends: {available_backends}"
         )
 
     _check_backend_args(args, parser)
 
+    static_width = STATIC_WIDTHS.get(args.backend)
+    lengths = sorted(set(args.sequence_lengths or ([static_width] if static_width is not None else TOKEN_LENGTHS)))
     configure_precision()
     generator = FiQABatches()
     batches = {
         width: pad_batch(generator.fixed_batch(batch_size, width), width + (-width % args.pad_multiple))
-        for width in TEST_TOKEN_LENGTHS
+        for width in lengths
     }
     storage = LocalTorchStorage(base_folder=args.checkpoints)
     print(f"START {args.backend} @ {datetime.now(UTC).isoformat()}", flush=True)
@@ -110,7 +114,7 @@ def main() -> None:
         "warmup_per_length": args.warmup,
         "pad_multiple": args.pad_multiple,
         "timing": {"tensorrt": "cuda_events" if args.trt_timings else "wall_clock", "onnxruntime": "wall_clock"},
-        "sequence_lengths": list(TEST_TOKEN_LENGTHS),
+        "sequence_lengths": lengths,
         "corpus_sha256": hashlib.sha256(DATA_PATH.read_bytes()).hexdigest(),
         "backends": {args.backend: metadata},
         "cases": cases,
@@ -130,6 +134,12 @@ def _check_backend_args(args: argparse.Namespace, parser: argparse.ArgumentParse
         parser.error("--repeats must be positive")
     if args.warmup < 0:
         parser.error("--warmup must be non-negative")
+    if any(width not in TOKEN_LENGTHS for width in args.sequence_lengths or []):
+        parser.error(f"--sequence-lengths must be in {TOKEN_LENGTHS.start}–{TOKEN_LENGTHS[-1]}")
+    if (width := STATIC_WIDTHS.get(args.backend)) is not None and (
+        args.pad_multiple != 1 or (args.sequence_lengths and set(args.sequence_lengths) != {width})
+    ):
+        parser.error(f"{args.backend} requires unpadded inputs of exactly {width} tokens")
     if not (args.checkpoints / f"{args.backend}.ait").is_file():
         parser.error(f"missing {args.backend}.ait in {args.checkpoints}; run tune.py first")
     if not torch.cuda.is_available():
@@ -141,16 +151,24 @@ def _merge_reports(paths: list[Path], backend_cfg_name: str) -> dict:
     if not paths:
         raise ValueError("No benchmark reports found")
     reports = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
-    shared = reports[0].keys() - {"created_at", "baseline", "backends", "cases", "excluded_sequence_lengths"}
+    shared = reports[0].keys() - {
+        "created_at",
+        "baseline",
+        "backends",
+        "cases",
+        "excluded_sequence_lengths",
+        "sequence_lengths",
+    }
     for path, report in zip(paths, reports, strict=True):
         if report.get("timing") != reports[0].get("timing") or any(report[key] != reports[0][key] for key in shared):
             raise ValueError(f"{path} does not match the first benchmark report")
     names = [name for report in reports for name in report["backends"]]
-    if any(name not in BACKENDS_CONFIG[backend_cfg_name] for name in names):
+    if any(name not in BACKENDS_CONFIG[backend_cfg_name] and name not in STATIC_WIDTHS for name in names):
         raise ValueError(f"Unexpected backend names: {names}")
     return reports[0] | {
         "created_at": datetime.now(UTC).isoformat(),
         "baseline": BASELINE if BASELINE in names else None,
+        "sequence_lengths": sorted({width for report in reports for width in report["sequence_lengths"]}),
         "backends": {name: metadata for report in reports for name, metadata in report["backends"].items()},
         "cases": [case for report in reports for case in report["cases"]],
     }
@@ -169,7 +187,8 @@ def _write_report(output: Path, report: dict, batch_size: int) -> None:
     if report["baseline"] is not None:
         rates = {case["sequence_length"]: case["samples_per_second"] for case in cases if case["backend"] == BASELINE}
         for case in cases:
-            case["speedup_vs_ort"] = case["samples_per_second"] / rates[case["sequence_length"]]
+            if case["sequence_length"] in rates:
+                case["speedup_vs_ort"] = case["samples_per_second"] / rates[case["sequence_length"]]
     bucket_rows = []
     for name, metadata in report["backends"].items():
         if "actual_profiles" in metadata:
@@ -310,8 +329,8 @@ def _summarize_buckets(
         elapsed_ms = baseline_ms = 0.0
         calls = 0
         for width in sequence_lengths:
-            case = measured[name, width]
-            if case["profile_usage"] != index:
+            case = measured.get((name, width))
+            if case is None or case["profile_usage"] != index:
                 continue
             elapsed_ms += sum(case["latencies_ms"])
             baseline_case = measured.get((BASELINE, width))

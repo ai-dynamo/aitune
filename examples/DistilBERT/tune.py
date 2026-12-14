@@ -51,6 +51,7 @@ BACKENDS_CONFIG = {
         "trt-log-16": DynamicTensorRTProfiles(strategy=TensorRTBucketStrategy.LOG, num_buckets=16),
     },
 }
+STATIC_WIDTHS = {f"trt-{width}": width for width in (32, 64, 128, 192)}
 
 
 class DistilBERT(nn.Module):
@@ -68,8 +69,8 @@ class DistilBERT(nn.Module):
         return self.encoder(input_ids=input_ids, attention_mask=attention_mask)[0]
 
 
-def default_profile(batch_size: int) -> list[TensorRTProfile]:
-    minimum, optimum, maximum = ((batch_size, width) for width in TRT_DEFAULT_LENGTHS)
+def explicit_profile(batch_size: int, widths: tuple[int, int, int]) -> list[TensorRTProfile]:
+    minimum, optimum, maximum = ((batch_size, width) for width in widths)
     profile = TensorRTProfile()
     for input_name in ("input_ids", "attention_mask"):
         profile.add_input_shape(input_name, minimum, optimum, maximum)
@@ -95,10 +96,11 @@ def main() -> None:
         )
 
     name = args.backend
-    if name not in available_backends:
-        parser.error(f"backend '{name}' is not available. Available backends: {available_backends}")
+    static_width = STATIC_WIDTHS.get(name)
+    if name not in available_backends and static_width is None:
+        parser.error(f"backend '{name}' is not available. Available backends: {[*available_backends, *STATIC_WIDTHS]}")
 
-    if name in available_backends and (args.output / f"{name}.ait").exists():
+    if (args.output / f"{name}.ait").exists():
         parser.error(f"refusing to overwrite {name}.ait; choose a new --output directory")
 
     batch_size = args.batch_size
@@ -107,11 +109,12 @@ def main() -> None:
 
     configure_precision()
     generator = FiQABatches()
-    widths = (
+    sweep_edges = (
         (TRT_DEFAULT_LENGTHS[0], TOKEN_LENGTHS.stop - 1)
         if name == TRT_DEFAULT
         else (TOKEN_LENGTHS.start, TOKEN_LENGTHS.stop - 1)
     )
+    widths = (static_width,) if static_width is not None else sweep_edges
     samples = DynamicShapeDataset([
         {key: value[0] for key, value in generator.fixed_batch(1, width).items()} for width in widths
     ])
@@ -120,8 +123,11 @@ def main() -> None:
     global_config.cache_dir = args.output / "aitune-cache"
     eager = DistilBERT().eval().to("cuda")
     storage = LocalTorchStorage(base_folder=args.output, remove_checkpoint_after_tune=True)
-    if name in available_backends:
-        profiles = default_profile(batch_size) if name == TRT_DEFAULT else available_backends[name]
+    if name in available_backends or static_width is not None:
+        profiles = available_backends.get(name)
+        if name == TRT_DEFAULT or static_width is not None:
+            profile_widths = TRT_DEFAULT_LENGTHS if static_width is None else (static_width, static_width, static_width)
+            profiles = explicit_profile(batch_size, profile_widths)
         if profiles is None:
             backend = ONNXRuntimeBackend(
                 ONNXRuntimeBackendConfig(
