@@ -172,7 +172,7 @@ Performance validation has three modes:
 
 | Mode | Eager baseline | Comparison metrics | Effect on backend selection |
 |---|---|---|---|
-| `ENABLED` (default) | Profiled | Reported | The eager comparison is used as a selection gate. |
+| `ENABLED` (default) | Profiled | Reported when available | Uses the eager comparison as a selection gate when the baseline succeeds. |
 | `DIAGNOSTIC` | Profiled | Reported | The comparison is recorded but does not affect selection. |
 | `DISABLED` | Skipped | Not reported | Backend selection is independent of eager. |
 
@@ -209,7 +209,9 @@ does not exceed the eager baseline by the configured threshold. The default thre
 `min_speedup_threshold_percent`.
 
 For `MaxThroughputStrategy`, `MinLatencyStrategy`, and `LatencyBudgetStrategy`, `ENABLED` includes eager in the final
-selection decision. `DIAGNOSTIC` records the eager comparison but selects the best successful user backend.
+selection decision. If the eager baseline fails to build or profile, AITune logs the failure and selects among
+successful user backends without the eager comparison. `DIAGNOSTIC` records the eager comparison but selects the
+best successful user backend.
 `DISABLED` skips eager profiling and also selects among successful user backends only.
 
 The profiler can measure one or more caller-prepared samples within each batch size. `profile()` and

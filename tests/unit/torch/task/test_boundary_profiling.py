@@ -356,7 +356,7 @@ def test_boundary_selection_keeps_candidates_above_discovery_winner(tmp_path, re
     # Keep discovery enabled so this covers the ceiling applied by the full tuning path.
     strategy.tune(torch.nn.Identity(), "model", graph, samples, torch.device("cpu"), tmp_path)
 
-    assert graph.get_max_batch_size() == max(recorded_max_batch_size, 4)
+    assert graph.batch_size_range() == (1, max(recorded_max_batch_size, 4))
     measurements = strategy.backend_results
     assert measurements is not None
     assert measurements[0]["selected_batch_size"] == 4
@@ -444,9 +444,7 @@ def test_backend_comparison_records_results_before_excluding_candidate(tmp_path,
     strategy.backend_results = [{"backend": "backend", "success": True}]
     monkeypatch.setattr(strategy, "_build_and_validate_backend", lambda *args: backend)
 
-    selected = strategy._run_backends(
-        torch.nn.Identity(), "model", graph, samples, torch.device("cpu"), tmp_path, True, 4
-    )
+    selected = strategy._run_backends(torch.nn.Identity(), "model", graph, samples, torch.device("cpu"), tmp_path)
 
     assert strategy.backend_results[0]["throughput"] == pytest.approx(1000 / 12**0.5)
     assert strategy.backend_results[0]["selected_batch_size"] == 1
