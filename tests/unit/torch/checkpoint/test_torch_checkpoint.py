@@ -9,12 +9,15 @@ import pytest
 import torch
 
 from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackend
+from aitune.torch.backend.torch_eager import TorchEagerBackend
 from aitune.torch.backend.torch_inductor_jit_backend import TorchInductorJitBackend
 from aitune.torch.checkpoint.local_torch_storage import LocalTorchStorage
 from aitune.torch.checkpoint.torch_checkpoint import TorchCheckpoint
-from aitune.torch.module.wrapper_module import Module
+from aitune.torch.module.wrapper_module import Module, ModuleState
+from aitune.torch.tune_strategy.first_wins_strategy import FirstWinsStrategy
 from aitune.torch.tune_strategy.one_backend_strategy import OneBackendStrategy
 from aitune.torch.tuning import tune
+from tests.toy_backends import BuildFailsBackend
 from tests.toy_models.torch_models import ToyComplexPipeline, ToyPipeline, ToyTorchModel
 from tests.utilities.helpers import requires_cuda
 
@@ -383,8 +386,7 @@ def test_state_dict_from_pipeline(pipeline_factory):
     # second module is still torch.nn.Module i.e. not tuned
     state_dict = TorchCheckpoint.state_dict_from_pipeline(pipeline)
     assert isinstance(state_dict, dict)
-    assert len(state_dict) == 1
-    assert "linear1" in state_dict
+    assert set(state_dict) == {"linear1", "linear2"}
 
 
 @requires_cuda
@@ -394,7 +396,170 @@ def test_load_state_dict_for_pipeline(pipeline_factory):
     # second module is still torch.nn.Module i.e. not tuned
     state_dict = TorchCheckpoint.state_dict_from_pipeline(pipeline)
     assert isinstance(state_dict, dict)
-    assert len(state_dict) == 1
+    assert set(state_dict) == {"linear1", "linear2"}
+
+
+@pytest.mark.parametrize(
+    ("backend", "expected_state"),
+    [
+        pytest.param(TorchEagerBackend(), ModuleState.TUNED, id="eager"),
+        pytest.param(BuildFailsBackend(RuntimeError), ModuleState.PASSTHROUGH, id="passthrough"),
+    ],
+)
+def test_pipeline_meta_device_load_restores_all_weights(checkpoint, backend, expected_state):
+    class TextEncoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(3, 3)
+            self.register_buffer("position_ids", torch.arange(3), persistent=False)
+
+        def forward(self, value):
+            return self.linear(value) + self.position_ids
+
+    class Decoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(3, 3)
+            self.register_buffer("position_ids", torch.arange(3), persistent=False)
+
+        def forward(self, value):
+            return self.linear(value) + self.position_ids
+
+    class Vae(torch.nn.Module):
+        decoder: Any
+
+        def __init__(self):
+            super().__init__()
+            self.post = torch.nn.Linear(3, 3)
+            self.decoder = Decoder()
+
+    class Pipeline:
+        def __init__(self):
+            self.text_encoder = TextEncoder()
+            self.vae = Vae()
+
+    def inference(pipeline, value):
+        return pipeline.vae.decoder(pipeline.vae.post(pipeline.text_encoder(value)))
+
+    pipeline = Pipeline()
+    sample = torch.randn(1, 8, 3)
+    expected = inference(pipeline, sample)
+    strategy = FirstWinsStrategy([backend])
+    strategy.enable_find_max_batch_size(False)
+    strategy.enable_correctness_check(False)
+    strategy.enable_performance_validation(False)
+    pipeline.vae.decoder = Module(pipeline.vae.decoder, "vae.decoder", strategy=strategy)
+
+    tune(lambda value: inference(pipeline, value), sample[0], batch_sizes=[1, 2], device="cpu")
+    assert pipeline.vae.decoder.state == expected_state
+    checkpoint.save(pipeline, "pipeline.ait")
+
+    with torch.device("meta"):
+        restored = Pipeline()
+    checkpoint.load(restored, "pipeline.ait")
+
+    assert all(
+        not parameter.is_meta
+        for module in TorchCheckpoint.get_pipeline_modules(restored).values()
+        for parameter in module.parameters()
+    )
+    assert all(
+        not buffer.is_meta
+        for module in TorchCheckpoint.get_pipeline_modules(restored).values()
+        for buffer in module.buffers()
+    )
+    torch.testing.assert_close(restored.vae.decoder.position_ids, torch.arange(3))
+    torch.testing.assert_close(inference(restored, sample), expected)
+
+
+@pytest.mark.parametrize(
+    ("backend", "expected_state"),
+    [
+        pytest.param(TorchEagerBackend(), ModuleState.TUNED, id="eager"),
+        pytest.param(BuildFailsBackend(RuntimeError), ModuleState.PASSTHROUGH, id="passthrough"),
+    ],
+)
+def test_module_meta_device_load_restores_all_weights(checkpoint, backend, expected_state):
+    class TextEncoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(3, 3)
+            self.register_buffer("position_ids", torch.arange(3), persistent=False)
+
+        def forward(self, value):
+            return self.linear(value) + self.position_ids
+
+    class Decoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(3, 3)
+            self.register_buffer("position_ids", torch.arange(3), persistent=False)
+
+        def forward(self, value):
+            return self.linear(value) + self.position_ids
+
+    class Model(torch.nn.Module):
+        decoder: Any
+
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("position_ids", torch.arange(3), persistent=False)
+            self.text_encoder = TextEncoder()
+            self.decoder = Decoder()
+
+        def forward(self, value):
+            return self.decoder(self.text_encoder(value + self.position_ids))
+
+    model = Model()
+    sample = torch.randn(1, 8, 3)
+    expected = model(sample)
+    strategy = FirstWinsStrategy([backend])
+    strategy.enable_find_max_batch_size(False)
+    strategy.enable_correctness_check(False)
+    strategy.enable_performance_validation(False)
+    model.decoder = Module(model.decoder, "decoder", strategy=strategy)
+
+    tune(lambda value: model(value), sample[0], batch_sizes=[1, 2], device="cpu")
+    assert model.decoder.state == expected_state
+    checkpoint.save(model, "model.ait")
+
+    with torch.device("meta"):
+        meta_model = Model()
+    restored = checkpoint.load(meta_model, "model.ait")
+
+    assert all(not parameter.is_meta for parameter in restored.parameters())
+    assert all(not buffer.is_meta for buffer in restored.buffers())
+    torch.testing.assert_close(restored.position_ids, torch.arange(3))
+    torch.testing.assert_close(restored.text_encoder.position_ids, torch.arange(3))
+    torch.testing.assert_close(restored.decoder.position_ids, torch.arange(3))
+    torch.testing.assert_close(restored(sample), expected)
+
+
+def test_module_meta_device_load_restores_all_weights_for_passthrough_root(checkpoint):
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(3, 3)
+            self.register_buffer("position_ids", torch.arange(3), persistent=False)
+
+        def forward(self, value):
+            return self.linear(value) + self.position_ids
+
+    model = Model()
+    sample = torch.randn(2, 3)
+    expected = model(sample)
+    wrapped_model = Module(model, "model")
+    wrapped_model.enable_passthrough()
+    checkpoint.save(wrapped_model, "model.ait")
+
+    with torch.device("meta"):
+        meta_model = Model()
+    restored = checkpoint.load(meta_model, "model.ait")
+
+    assert all(not parameter.is_meta for parameter in restored.parameters())
+    assert all(not buffer.is_meta for buffer in restored.buffers())
+    torch.testing.assert_close(restored.position_ids, torch.arange(3))
+    torch.testing.assert_close(restored(sample), expected)
 
 
 def test_state_dict_from_pipeline_preserves_direct_passthrough_wrapper_state():
