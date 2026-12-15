@@ -310,7 +310,7 @@ config.min_num_samples = 5
 
 # Set independent limits per graph before recording
 config.max_num_samples_stored = 1  # Regular samples for checks and warmup
-config.max_num_calibration_samples = 64  # Separate inputs for ModelOpt quantization
+config.max_num_calibration_samples = 100  # Separate inputs for ModelOpt quantization
 
 # Device to move model after tuning; weights that wrap keeps for modules from inspect(..., call_tree=True) stay
 # where they are

@@ -93,7 +93,7 @@ ait.config.strict_mode = False  # by default this is turned on.
 ```
 
 AITune observes every recorded call for graph discovery. By default, it keeps the first input sample per
-graph for correctness checks and warmup. A calibrating TensorRT backend can use up to 64 calls per graph
+graph for correctness checks and warmup. A calibrating TensorRT backend can use up to 100 calls per graph
 in a separate calibration set. See [Choosing sample limits for calibration](../backends/tensorrt_backend.md#choosing-sample-limits-for-calibration).
 
 Each unique graph is represented by a `GraphSpec` containing:

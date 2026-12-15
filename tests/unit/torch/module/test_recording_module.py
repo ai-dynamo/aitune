@@ -263,7 +263,7 @@ def test_invalid_sample_limit_preserves_previous_value(name, value):
 
 @pytest.mark.parametrize(
     ("stored", "calibration", "expected_stored", "expected_calibration"),
-    [(1, 64, 1, 3), (4, 2, 3, 2), (float("inf"), float("inf"), 3, 3)],
+    [(1, 100, 1, 3), (4, 2, 3, 2), (float("inf"), float("inf"), 3, 3)],
 )
 def test_sample_limits_are_independent_upper_bounds(
     tmp_path, stored, calibration, expected_stored, expected_calibration

@@ -19,7 +19,7 @@ from aitune.utils.env_vars import (
 DEFAULT_MIN_NUM_SAMPLES = 100
 # Set either limit to float("inf") to retain all samples for that purpose.
 DEFAULT_MAX_NUM_SAMPLES_STORED = 1
-DEFAULT_MAX_NUM_CALIBRATION_SAMPLES = 64
+DEFAULT_MAX_NUM_CALIBRATION_SAMPLES = 100
 
 DEFAULT_DEVICE_AFTER_TUNING = "meta"
 DEFAULT_TUNING_DATA_OUTPUT_PATH = _AITUNE_CACHE_DIR / "tuning_data" / "report.json"
@@ -94,6 +94,8 @@ class AITuneConfig:
     def max_num_calibration_samples(self) -> int | float:
         """Limit calibration samples per graph independently of the regular sample limit.
 
+        More samples can improve calibration accuracy by covering a wider range of
+        activations, but they use more disk space in the tuning cache.
         Set to ``float("inf")`` to keep every recorded call for calibration.
         """
         return self._max_num_calibration_samples

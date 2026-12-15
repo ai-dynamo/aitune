@@ -274,10 +274,10 @@ call to the wrapped module, which may contain a batch. One request can call the 
 | Setting | Default | What AITune keeps |
 | --- | ---: | --- |
 | `max_num_samples_stored` | 1 | The first calls for correctness checks, warmup and sample-based TensorRT profiles. Backends can include these samples in checkpoints. |
-| `max_num_calibration_samples` | 64 | A separate sample of calls for calibration only. These inputs use disk space in the tuning cache and are excluded from checkpoints. |
+| `max_num_calibration_samples` | 100 | A separate sample of calls for calibration only. These inputs use disk space in the tuning cache and are excluded from checkpoints. |
 
 For example, with the defaults, a graph called 10 times keeps its first call for regular use and all 10
-for calibration. A graph called 200 times still keeps its first call, and AITune randomly selects 64 of
+for calibration. A graph called 200 times still keeps its first call, and AITune randomly selects 100 of
 the 200 calls for calibration using a fixed seed. Neither limit stops graph discovery.
 
 ```python
@@ -290,8 +290,10 @@ ait.config.max_num_calibration_samples = 128
 Both limits must be positive integers or `float("inf")`. Zero is invalid for either setting.
 Set a limit to `float("inf")` to keep every call for that purpose. A calibration limit of 1 selects
 one random call, even if the regular store contains more samples.
-Larger calibration sets can increase tuning time, disk usage and host memory use. Calibration samples
-remain in `AITUNE_CACHE_DIR` until the cache is cleared.
+
+Raise the calibration limit if additional calls cover a wider range of activations. This can improve
+calibration accuracy. Lower it if disk space or host memory is limited. Larger calibration sets can
+also increase tuning time. AITune keeps calibration samples in `AITUNE_CACHE_DIR` until you clear the cache.
 
 Pass the quantizing strategy to `ait.Module` or `ait.wrap` before recording so AITune can collect a
 separate calibration set. If you supply the strategy only to `Module.tune(strategy=...)` after recording,
