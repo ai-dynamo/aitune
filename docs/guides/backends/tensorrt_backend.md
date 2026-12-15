@@ -263,7 +263,22 @@ config = TensorRTBackendConfig(
 )
 ```
 
-For current ModelOpt preset names and version-specific support, use the Model Optimizer [documentation](https://github.com/NVIDIA/Model-Optimizer) for the installed version instead of copying preset lists into AITune docs.
+You can also pass a ModelOpt configuration dictionary. Following [ModelOpt's example for skipping specific layers](https://nvidia.github.io/Model-Optimizer/guides/_quant_cfg.html#skipping-specific-layers),
+copy the FP8 preset and append the time embedder exclusion last so it takes precedence over earlier
+matching rules. This example also sets the calibration algorithm to mean squared error (MSE).
+
+```python
+from copy import deepcopy
+
+import modelopt.torch.quantization as mtq
+
+custom = deepcopy(mtq.FP8_DEFAULT_CFG)
+custom["quant_cfg"].append({"quantizer_name": "*time_embedder*", "enable": False})
+custom["algorithm"] = "mse"
+config = TensorRTBackendConfig(quantization_config=TorchQuantizationConfig(quantization_config=custom))
+```
+
+For ModelOpt versions before 0.44, use `custom["quant_cfg"]["*time_embedder*"] = {"enable": False}` instead of appending a rule.
 
 ModelOpt calibrates the static quantization scales on the samples AITune stores for each graph. AITune stores 1 sample per graph by default, so set `max_num_samples_stored` higher to calibrate on more inputs:
 
