@@ -52,3 +52,13 @@ def test_modelopt_kwargs_round_trip(tmp_path, mocker):
 def test_modelopt_kwargs_reject_managed_arguments(key):
     with pytest.raises(AITuneUserInputError, match=key):
         ONNXQuantizationConfig(precision="int8", modelopt_kwargs={key: "override"})
+
+
+def test_modelopt_kwargs_reject_mutated_calibration_reader(tmp_path, mocker):
+    config = ONNXQuantizationConfig(precision="int8")
+    config.modelopt_kwargs["calibration_data_reader"] = object()
+    quantize = mocker.patch("modelopt.onnx.quantization.quantize")
+
+    with pytest.raises(AITuneUserInputError, match="calibration_data_reader"):
+        ONNXQuantizer().quantize("model.onnx", tmp_path / "quantized.onnx", config)
+    quantize.assert_not_called()

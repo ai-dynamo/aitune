@@ -72,6 +72,10 @@ class ONNXQuantizationConfig:
         """Validate quantization settings before building the engine."""
         _validate_precision(self.precision)
         _validate_calibration_method(self.calibration_method)
+        self.validate_modelopt_kwargs()
+
+    def validate_modelopt_kwargs(self) -> None:
+        """Reject overrides of arguments supplied by AITune."""
         reserved = {
             "onnx_path",
             "output_path",
@@ -188,6 +192,8 @@ class ONNXQuantizer:
             ValueError: If unsupported precision is specified
             RuntimeError: If quantization fails
         """
+        # Callers can mutate the options after constructing the config.
+        config.validate_modelopt_kwargs()
         if samples is not None and graph_spec is not None:
             calibration_data = prepare_calibration_data(samples, graph_spec)
         else:
