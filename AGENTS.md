@@ -46,20 +46,35 @@ Before proposing, prototyping, or changing a public API, including examples in d
 
 1. Read [API design](docs/internal/api_design.md) and find the relevant namespaces and signatures in the
    [generated API inventory](docs/internal/api_inventory.md). Distinguish current exports from proposed names.
-2. For backend selection or configuration, consult the [backend inventory](docs/internal/backend_inventory.md).
+2. Identify which workflows the change affects. Trace [explicit AOT](docs/internal/api_design.md#aot-workflow)
+   and [automatic JIT](docs/internal/api_design.md#jit-workflow) separately for shared behavior.
+   Distinguish the tuning workflow from the backend's compilation mode.
+3. For backend selection or configuration, consult the [backend inventory](docs/internal/backend_inventory.md).
    To read just one entry from the current source, use
    `python3 scripts/generate_api_inventory.py --backend TorchInductorJitBackend` with the exported class name.
    Check runtime requirements, delegate behavior and validation in the linked source before choosing options.
-3. Follow the links to the implementation, including default resolution and inherited behavior.
+4. Follow the links to the implementation, including default resolution and inherited behavior.
    Find an existing example and relevant tests for the high-level and granular paths. If no example
    exists, say so. Use the checked-out source if the inventory is stale.
-4. Describe what callers can already compose, the specific gap, and the smallest extension that
+5. Describe what callers can already compose, the specific gap, and the smallest extension that
    closes it. Show how existing calls, defaults and return values behave after the change.
+
+When writing examples or recommending a workflow, start with the highest-level API that meets the
+user's requirements. Explain the requirement behind each additional setting.
+
+- **AOT.** Start with `inspect`, `wrap` and `tune`. Use the resolver for a shared objective or compilation
+  constraint. Specify backends when the candidate set or build options matter. Introduce `ait.Module`
+  when a boundary needs independent configuration.
+- **JIT.** Use eager tuning when the first calls are representative. Raise `min_samples` when a known
+  number of calls per module is sufficient. Choose deferred tuning when complete requests must finish
+  recording first. Explain that `tune.deferred()` enables tuning on the next normal forward. For an
+  unfamiliar workload, start with [JIT inspection](docs/guides/jit_inspect.md).
 
 ### Maintaining the inventories
 
 - Keep signatures, defaults, capability declarations and option descriptions with their source definitions.
-  Update [API design](docs/internal/api_design.md) when ownership or composition changes.
+  Update [API design](docs/internal/api_design.md) when ownership or composition changes. For JIT,
+  include changes to activation, inspection, readiness, fallback, strategy resolution or rank coordination.
   Keep proposals in their design documents until implemented.
 - When changing backend exports, constraints, dependencies, dynamic shapes, delegate behavior or hardware
   support, review the usage notes and guide links in [backend_inventory.py](scripts/backend_inventory.py).
@@ -89,8 +104,10 @@ Use these references when the task touches the corresponding area:
 - **AOT APIs and configuration:** `aitune/torch/tuning.py`, `aitune/torch/inspecting/`,
   and `aitune/torch/config.py`. See [Tuning Workflow](docs/guides/advanced/tuning_workflow.md)
   for sample gathering, candidate evaluation, and backend activation.
-- **JIT activation, modes, and defaults:** `aitune/torch/jit/`, especially `config.py`
-  and `enable.py`.
+- **JIT activation, modes, and defaults:** See [JIT inspection](docs/guides/jit_inspect.md) and
+  [JIT tuning](docs/guides/jit_tuning.md). Trace activation in `aitune/torch/jit/patcher.py`,
+  settings in `config.py`, eager and deferred readiness in `patched_module.py`, and the deferred
+  marker in `tune.py`. Check [JIT tests](tests/unit/torch/jit/) and [functional examples](tests/functional/pytorch/jit/).
 - **Backends and lifecycle:** `aitune/torch/backend/backend.py`, backend implementations
   under `aitune/torch/backend/`, and `docs/guides/backends/`.
 - **Strategy selection and AOT/JIT backend defaults:** `aitune/torch/tune_strategy/`.
