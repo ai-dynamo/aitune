@@ -237,6 +237,81 @@ def test_recording_limits_stored_samples_without_limiting_metadata(tmp_path):
     assert graph_spec.input_spec.tensor_specs[0].max_shape == [4]
 
 
+@pytest.mark.parametrize("name", ["max_num_samples_stored", "max_num_calibration_samples"])
+@pytest.mark.parametrize("value", [0, -1, 0.0, 1.0, 1.5, float("nan"), float("-inf"), True, False, "4", None])
+def test_invalid_sample_limit_preserves_previous_value(name, value):
+    config = AITuneConfig()
+    previous = getattr(config, name)
+    with pytest.raises(AITuneUserInputError, match=name):
+        setattr(config, name, value)
+    assert getattr(config, name) == previous
+
+
+@pytest.fixture
+def calibration_recording(tmp_path):
+    config = AITuneConfig()
+    recording = RecordingModule(
+        torch.nn.Identity(),
+        "identity",
+        config,
+        cache_dir_resolver=lambda: tmp_path,
+        record_calibration_samples=True,
+    )
+    return config, recording
+
+
+@pytest.mark.parametrize(
+    ("stored", "calibration", "expected_stored", "expected_calibration"),
+    [(1, 100, 1, 3), (4, 2, 3, 2), (float("inf"), float("inf"), 3, 3)],
+)
+def test_sample_limits_are_independent_upper_bounds(
+    calibration_recording, stored, calibration, expected_stored, expected_calibration
+):
+    config, recording = calibration_recording
+    config.max_num_samples_stored = stored
+    config.max_num_calibration_samples = calibration
+    for index in range(3):
+        recording(torch.full((1, 8), float(index)))
+
+    samples = recording.samples_for_graph_spec(recording.graph_specs[0])
+    assert len(samples) == expected_stored
+    assert samples.calibration is not None
+    assert len(samples.calibration) == expected_calibration
+
+
+def test_recording_reservoir_samples_for_calibration(calibration_recording):
+    config, recording = calibration_recording
+    config.max_num_calibration_samples = 4
+
+    for index in range(20):
+        recording(torch.full((1, 8), float(index)))
+
+    samples = recording.samples_for_graph_spec(recording.graph_specs[0])
+    assert len(samples) == 1
+    assert samples[0][0][0][0, 0].item() == 0
+    assert samples.calibration is not None
+    calibration_values = {int(args[0][0, 0].item()) for args, _ in samples.calibration}
+    assert len(calibration_values) == 4
+    assert calibration_values != {0, 1, 2, 3}
+    assert SampleStore.from_dict(samples.to_dict()).calibration is None
+
+
+def test_recording_calibration_capacity_is_fixed_when_graph_is_created(calibration_recording):
+    config, recording = calibration_recording
+    config.max_num_calibration_samples = 1
+
+    for index in range(2):
+        recording(torch.full((1, 8), float(index)))
+
+    config.max_num_calibration_samples = 4
+    for index in range(2, 12):
+        recording(torch.full((1, 8), float(index)))
+
+    samples = recording.samples_for_graph_spec(recording.graph_specs[0])
+    assert samples.calibration is not None
+    assert len(samples.calibration) == 1
+
+
 def test_recording_raises_error_if_model_is_not_in_no_grad_mode(tmp_path):
     """Test that recording raises an error if the model is not in no_grad mode."""
     rec_module = recording_module(strict_mode=True, tmp_path=tmp_path)

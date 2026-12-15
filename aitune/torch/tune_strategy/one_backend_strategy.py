@@ -23,6 +23,10 @@ class OneBackendStrategy(PerformanceValidationMixin, FindMaxBatchSizeMixin):
         super().__init__(**kwargs)
         self._backend = backend
 
+    def calibrates(self) -> bool:
+        """Return whether the configured backend calibrates on recorded samples."""
+        return self._backend.calibrates()
+
     def _tune(
         self,
         module: nn.Module,

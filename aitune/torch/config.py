@@ -8,6 +8,7 @@ from typing import Any
 
 import nvtx.nvtx as nvtx
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.utils.env_vars import AITUNE_CACHE_DIR as _AITUNE_CACHE_DIR
 from aitune.utils.env_vars import (
     AITUNE_DIFFUSERS_INTEGRATION,
@@ -15,7 +16,9 @@ from aitune.utils.env_vars import (
     TUNING_DATA_PATH,
 )
 
-DEFAULT_MAX_NUM_SAMPLES_STORED = 1  # you can set infinity if you want to store/use all samples
+# Set either limit to float("inf") to retain all samples for that purpose.
+DEFAULT_MAX_NUM_SAMPLES_STORED = 1
+DEFAULT_MAX_NUM_CALIBRATION_SAMPLES = 100
 
 DEFAULT_DEVICE_AFTER_TUNING = "meta"
 DEFAULT_TUNING_DATA_OUTPUT_PATH = _AITUNE_CACHE_DIR / "tuning_data" / "report.json"
@@ -50,7 +53,8 @@ class AITuneConfig:
         """Initialize AITuneConfig."""
         # ``None`` resolves to ``aitune_cache_dir()`` when read, until a cache directory is set explicitly.
         self._cache_dir: Path | None = None
-        self.max_num_samples_stored: int | float = DEFAULT_MAX_NUM_SAMPLES_STORED
+        self._max_num_samples_stored: int | float = DEFAULT_MAX_NUM_SAMPLES_STORED
+        self._max_num_calibration_samples: int | float = DEFAULT_MAX_NUM_CALIBRATION_SAMPLES
         self.device_after_tuning: str = DEFAULT_DEVICE_AFTER_TUNING
         # ``None`` preserves whether AITune selected the path. Explicit paths, including
         # AITUNE_TUNING_DATA_PATH, must be used verbatim in distributed runs.
@@ -58,6 +62,34 @@ class AITuneConfig:
         self.strict_mode: bool = True
         self.enable_diffusers_integration: bool = AITUNE_DIFFUSERS_INTEGRATION
         self.enable_transformers_integration: bool = AITUNE_TRANSFORMERS_INTEGRATION
+
+    @property
+    def max_num_samples_stored(self) -> int | float:
+        """Limit samples per graph for correctness checks, warmup and backend checkpoints.
+
+        Set to ``float("inf")`` to keep every recorded call.
+        """
+        return self._max_num_samples_stored
+
+    @max_num_samples_stored.setter
+    def max_num_samples_stored(self, value: int | float) -> None:
+        """Keep at least one regular sample even when calibration has a separate store."""
+        self._max_num_samples_stored = _validate_sample_limit("max_num_samples_stored", value)
+
+    @property
+    def max_num_calibration_samples(self) -> int | float:
+        """Limit calibration samples per graph independently of the regular sample limit.
+
+        More samples can improve calibration accuracy by covering a wider range of
+        activations, but they use more disk space in the tuning cache.
+        Set to ``float("inf")`` to keep every recorded call for calibration.
+        """
+        return self._max_num_calibration_samples
+
+    @max_num_calibration_samples.setter
+    def max_num_calibration_samples(self, value: int | float) -> None:
+        """Set the maximum number of calls retained separately for calibration."""
+        self._max_num_calibration_samples = _validate_sample_limit("max_num_calibration_samples", value)
 
     @property
     def cache_dir(self) -> Path:
@@ -90,6 +122,15 @@ class AITuneConfig:
         result["cache_dir"] = self.cache_dir
         result["tuning_data_output_path"] = self.tuning_data_output_path
         return result
+
+
+def _validate_sample_limit(name: str, value: int | float) -> int | float:
+    """Validate a per-graph sample count before recording starts."""
+    if isinstance(value, float) and value == float("inf"):
+        return value
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise AITuneUserInputError(f'{name} must be a positive integer or float("inf"), got {value!r}.')
+    return value
 
 
 config = AITuneConfig()

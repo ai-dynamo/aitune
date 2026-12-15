@@ -225,6 +225,7 @@ class Module(wrapt.CallableObjectProxy):
                     self._self_name,
                     dynamic_shapes=self._self_dynamic_shapes,
                     cache_dir_resolver=self._module_cache_dir,
+                    record_calibration_samples=self._calibrates(),
                 )
             else:
                 # continue with previous recording
@@ -527,6 +528,19 @@ class Module(wrapt.CallableObjectProxy):
             self._self_strategy_list = None
         else:
             raise ValueError("strategies should be a list or a dict")
+
+    def _calibrates(self) -> bool:
+        """Return whether any configured tune strategy calibrates."""
+        if self._self_strategy is not None:
+            strategies = [self._self_strategy]
+        elif self._self_strategy_list is not None:
+            strategies = self._self_strategy_list
+        elif self._self_strategy_map is not None:
+            strategies = list(self._self_strategy_map.values())
+        else:
+            return False
+
+        return any(strategy.calibrates() for strategy in strategies if isinstance(strategy, TuneStrategy))
 
     def _get_strategies_for_graph_specs(
         self,
