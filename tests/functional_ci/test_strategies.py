@@ -29,7 +29,17 @@ from aitune.torch.task.profiling import AllSamplesProfilingStopStrategy, NumStep
 from aitune.torch.task.profiling.measuring_strategy import ModelExecutionTimeMeasuringStrategy
 from aitune.torch.tune_strategy.performance_validation import PerformanceValidationMode
 from aitune.torch.tune_strategy.profiling_tune_strategy import ProfilingTuneStrategy
-from tests.functional_ci.backends import BACKENDS, BackendCase, with_backends
+from tests.functional_ci.backends import (
+    BACKENDS,
+    TORCH_TENSORRT_2_11,
+    TORCH_TENSORRT_SYMINT_REASON,
+    BackendCase,
+    with_backends,
+)
+from tests.functional_ci.known_failures import (
+    TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL,
+    TORCH_TENSORRT_UNBOUNDED_RANGE_PROFILING_XFAIL,
+)
 from tests.functional_ci.lifecycle import TENSORRT_FP32, assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import (
     IN_FEATURES,
@@ -41,6 +51,17 @@ from tests.functional_ci.models import (
 )
 from tests.functional_ci.test_jit import JitMLP
 from tests.toy_backends import BuildFailsBackend
+
+TORCH_TENSORRT_SYMINT_PROFILING_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_2_11,
+    reason=TORCH_TENSORRT_SYMINT_REASON,
+    raises=pytest.RaisesExc(AssertionError, match=r"^assert \[\]"),
+    strict=True,
+)
+TORCH_TENSORRT_PROFILING_XFAILS = (
+    TORCH_TENSORRT_SYMINT_PROFILING_XFAIL,
+    TORCH_TENSORRT_UNBOUNDED_RANGE_PROFILING_XFAIL,
+)
 
 
 class SlowInductorAotBackend(TorchInductorAotBackend):
@@ -238,7 +259,7 @@ def test_eager_selected_after_inductor_aot_offload(backends, mode, device: torch
     ],
     ids=["minimum-one", "minimum-above-one", "no-candidate-in-range"],
 )
-@with_backends("base")
+@with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_PROFILING_XFAILS})
 def test_profile_child_with_doubled_batch_axis(
     case: BackendCase,
     recorded_batches,
@@ -278,7 +299,7 @@ def test_profile_child_with_doubled_batch_axis(
 
 
 @pytest.mark.matrix("strategies.find-max-batch-size/aot-tune", "aot_tuning.models.scaled-batch-discovery")
-@with_backends("base")
+@with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_PROFILING_XFAILS})
 def test_discovery_skips_lower_batches_and_explores_above_recorded_maximum(
     case: BackendCase, device: torch.device, measured_rows: set[tuple[int, int]]
 ):
@@ -370,7 +391,7 @@ def test_performance_validation_uses_shared_scaled_batch_range(
 
 
 @pytest.mark.matrix("jit_tuning.models.scaled-batch-axis")
-@with_backends("base")
+@with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL})
 def test_jit_profiles_recorded_sample_without_logical_batch_metadata(
     case: BackendCase, device: torch.device, monkeypatch: pytest.MonkeyPatch
 ):

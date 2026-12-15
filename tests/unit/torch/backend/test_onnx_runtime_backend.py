@@ -5,6 +5,7 @@
 from pathlib import Path
 from unittest.mock import Mock
 
+import onnx_ir as ir
 import pytest
 import torch
 import torch.nn as nn
@@ -80,6 +81,8 @@ def mock_onnx(mocker, graph_spec):
 
     program = Mock()
     program.model.graphs.return_value = ()
+    program.model.graph.inputs = [ir.Value() for _ in graph_spec.input_spec.tensor_data]
+    program.model.graph.outputs = [ir.Value() for _ in graph_spec.output_names()]
     program.save.side_effect = lambda path, **_: Path(path).write_bytes(b"onnx-model")
 
     def _export(*args, **kwargs):
@@ -293,27 +296,18 @@ def test_artifact_after_deactivation_exposes_the_final_onnx_interface(
     assert artifact.model.files == (artifact.model.path,)
 
 
-def export_with_external_data(*args, **kwargs):
-    def save(path, *, external_data=False):
-        path = Path(path)
-        path.write_bytes(b"onnx-model")
-        if external_data:
-            Path(f"{path}.data").write_bytes(b"external-data")
-
-    if kwargs["dynamo"]:
-        program = Mock()
-        program.model.graphs.return_value = ()
-        program.save.side_effect = save
-        return program
-    save(kwargs["f"], external_data=True)
-    return None
+def save_with_external_data(path, *, external_data=False):
+    path = Path(path)
+    path.write_bytes(b"onnx-model")
+    if external_data:
+        Path(f"{path}.data").write_bytes(b"external-data")
 
 
 @requires_cuda
 def test_build_includes_onnx_external_data_in_the_artifact(
     mock_onnx, backend, model, graph_spec, sample_data, torch_device, tmp_path
 ):
-    mock_onnx.side_effect = export_with_external_data
+    mock_onnx.return_value.save.side_effect = save_with_external_data
     backend.build(model, graph_spec, sample_data, device=torch_device, cache_dir=tmp_path)
 
     artifact = backend.artifact()
@@ -467,26 +461,23 @@ def test_build_trace_calls_onnx_export_with_dynamo_false(
 
 @requires_cuda
 def test_build_dynamo_passes_dynamic_shapes_for_batch_graph(
-    mock_onnx, mocker, model, graph_spec, sample_data, torch_device, tmp_path
+    mock_onnx, model, graph_spec, sample_data, torch_device, tmp_path
 ):
     """Default config with a dynamic batch graph_spec → dynamic_shapes forwarded to torch.onnx.export."""
-    export_mock = mocker.patch("torch.onnx.export")
     ONNXRuntimeBackend().build(model, graph_spec, sample_data, device=torch_device, cache_dir=tmp_path)
-    _, call_kwargs = export_mock.call_args
+    _, call_kwargs = mock_onnx.call_args
     assert call_kwargs.get("dynamic_shapes") is not None
 
 
 @requires_cuda
-def test_build_dynamo_static_graph_no_dynamic_shapes(mock_onnx, mocker, torch_device, tmp_path):
+def test_build_dynamo_static_graph_no_dynamic_shapes(mock_onnx, torch_device, tmp_path):
     """Single batch size (static graph) → dynamic_shapes=None in export call."""
-    export_mock = mocker.patch("torch.onnx.export")
-
     toy = ToyTorchModel().to(torch_device)
     gs = toy.graph_spec(batch_sizes=[2], device=torch_device)
     samples = toy.sample_store(tmp_path, batch_sizes=[2], device=torch_device)
 
     ONNXRuntimeBackend().build(toy, gs, samples, device=torch_device, cache_dir=tmp_path)
-    _, call_kwargs = export_mock.call_args
+    _, call_kwargs = mock_onnx.call_args
     assert call_kwargs.get("dynamic_shapes") is None
 
 
@@ -642,7 +633,7 @@ def test_from_dict_restores_state(tmp_path, torch_device):
 def test_checkpoint_loaded_backend_recreates_external_data_artifact(
     mock_onnx, model, graph_spec, sample_data, torch_device, tmp_path, execution_provider
 ):
-    mock_onnx.side_effect = export_with_external_data
+    mock_onnx.return_value.save.side_effect = save_with_external_data
     backend = ONNXRuntimeBackend(ONNXRuntimeBackendConfig(execution_provider=execution_provider)).build(
         model,
         graph_spec,
