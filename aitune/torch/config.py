@@ -74,7 +74,7 @@ class AITuneConfig:
     @max_num_samples_stored.setter
     def max_num_samples_stored(self, value: int | float) -> None:
         """Keep at least one regular sample even when calibration has a separate store."""
-        self._max_num_samples_stored = _sample_limit("max_num_samples_stored", value)
+        self._max_num_samples_stored = _validate_sample_limit("max_num_samples_stored", value)
 
     @property
     def max_num_calibration_samples(self) -> int | float:
@@ -89,7 +89,7 @@ class AITuneConfig:
     @max_num_calibration_samples.setter
     def max_num_calibration_samples(self, value: int | float) -> None:
         """Set the maximum number of calls retained separately for calibration."""
-        self._max_num_calibration_samples = _sample_limit("max_num_calibration_samples", value)
+        self._max_num_calibration_samples = _validate_sample_limit("max_num_calibration_samples", value)
 
     @property
     def cache_dir(self) -> Path:
@@ -124,7 +124,7 @@ class AITuneConfig:
         return result
 
 
-def _sample_limit(name: str, value: int | float) -> int | float:
+def _validate_sample_limit(name: str, value: int | float) -> int | float:
     """Validate a per-graph sample count before recording starts."""
     if isinstance(value, float) and value == float("inf"):
         return value
