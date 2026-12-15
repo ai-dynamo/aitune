@@ -7,13 +7,14 @@ from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Self, cast
 
 import torch
 import torch.nn as nn
 
 from aitune.torch.backend.backend import Backend, BackendConfig, BackendState, BuildMode, ExecutionMode
 from aitune.torch.module.graph_spec import GraphSpec
+from aitune.torch.module.locator import Locator
 from aitune.torch.module.sample_store import Sample, SampleStore
 from aitune.torch.utils.module import move_module_to_device
 
@@ -67,8 +68,9 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
     def _get_required_casting_dtype(self, module: nn.Module, samples: Sequence[Sample]) -> torch.dtype | None:
         """Get the required casting dtype of the module by running a sample inference with and without autocast.
 
-        If the dtype of the output is different with and without autocast, return the dtype of the output without autocast.
-        Otherwise, return None.
+        Tensors are compared at matching output locations, so structured outputs such as tuples and dicts are
+        covered as well as a single tensor. If autocast changes the dtype of any output tensor and every changed
+        tensor had the same dtype without autocast, return that dtype. Otherwise, return None.
 
         Args:
             module (nn.Module): The module to get the dtype from.
@@ -86,13 +88,45 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
                 args, kwargs = deepcopy(samples[0])
                 autocast_result = self._orig_module(*args, **kwargs)
 
-            if isinstance(autocast_result, torch.Tensor):
-                args, kwargs = deepcopy(samples[0])
-                orig_result = self._orig_module(*args, **kwargs)
-                if orig_result.dtype != autocast_result.dtype:
-                    return orig_result.dtype
+            autocast_tensors = dict(Locator.find_leaves(autocast_result, only_tensors=True, is_output=True))
+            if not autocast_tensors:
+                return None
+            args, kwargs = deepcopy(samples[0])
+            orig_result = self._orig_module(*args, **kwargs)
 
-        return None
+        changed_dtypes = set()
+        for locator, orig_tensor in Locator.find_leaves(orig_result, only_tensors=True, is_output=True):
+            autocast_tensor = autocast_tensors.get(locator)
+            if (
+                isinstance(orig_tensor, torch.Tensor)
+                and isinstance(autocast_tensor, torch.Tensor)
+                and orig_tensor.dtype != autocast_tensor.dtype
+            ):
+                changed_dtypes.add(orig_tensor.dtype)
+        return changed_dtypes.pop() if len(changed_dtypes) == 1 else None
+
+    def _restore_output_dtype(self, output: Any) -> Any:
+        """Cast autocast output tensors back to the dtype the module returns without autocast.
+
+        A single tensor output is cast as a whole. In structured outputs, only tensors in the autocast dtype are
+        cast, so integer and boolean outputs such as indices or masks keep their dtype.
+
+        Args:
+            output: The module output produced under autocast.
+
+        Returns:
+            The output with autocast tensors cast to the required dtype.
+        """
+        required_dtype = cast(torch.dtype, self._required_casting_dtype)
+        if isinstance(output, torch.Tensor):
+            return output.to(required_dtype)
+        autocast_dtype = self._config.autocast_dtype or torch.get_autocast_dtype(self.device.type)
+        replacements = [
+            (locator, tensor.to(required_dtype))
+            for locator, tensor in Locator.find_leaves(output, only_tensors=True, is_output=True)
+            if isinstance(tensor, torch.Tensor) and tensor.dtype == autocast_dtype
+        ]
+        return Locator.set_values(output, replacements) if replacements else output
 
     def _build(self, module: nn.Module, graph_spec: GraphSpec, samples: SampleStore, cache_dir: Path) -> Self:
         """Builds the model."""
@@ -134,7 +168,7 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
                 res = self._orig_module(*args, **kwargs)
                 if self._required_casting_dtype is not None:
                     # autocast changed the dtype of the output, converting back to the original dtype
-                    return res.to(self._required_casting_dtype)
+                    return self._restore_output_dtype(res)
         return res
 
     def _infer(self, *args: Any, **kwargs: Any) -> Any:
