@@ -22,8 +22,6 @@ from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackend, Tens
 from aitune.torch.backend.tensorrt.tensorrt_profile import TensorRTProfile
 from aitune.torch.backend.tensorrt.torch_quantization import TorchQuantizationConfig
 from aitune.torch.checkpoint.storage_tasks import torch_load_with_custom_types
-from aitune.torch.config import DEFAULT_MAX_NUM_CALIBRATION_SAMPLES
-from aitune.torch.config import config as global_config
 from aitune.torch.dynamic_shapes import BatchDim
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.utils.tensor import format_tensor_name
@@ -1709,9 +1707,9 @@ def test_build_modelopt_torch_calibrates_on_calibration_samples(mock_tensorrt_co
 
 
 FALLBACK_MESSAGE = (
-    "Calibrating on 1 stored sample because no calibration samples were recorded, so the static quantization scales "
-    "may not fit other inputs. Pass the strategy to `ait.Module` or `ait.wrap` before recording, or raise "
-    "`max_num_samples_stored`."
+    "No separate calibration samples were recorded. Calibrating on {} stored sample(s). "
+    "For a separate calibration set, pass the quantizing strategy to `ait.Module` or `ait.wrap` "
+    "before recording in AOT mode."
 )
 ONE_CALL_MESSAGE = (
     "Calibrating on 1 sample, so the static quantization scales may not fit other inputs. "
@@ -1801,77 +1799,21 @@ def test_build_autocast_uses_stored_samples_when_calibration_store_exists(mock_t
 
 
 @pytest.mark.parametrize(
-    (
-        "quantization_config",
-        "stored_batch_sizes",
-        "calibration_batch_sizes",
-        "max_num_calibration_samples",
-        "expected_message",
-    ),
+    ("quantization_config", "stored_batch_sizes", "calibration_batch_sizes", "expected_message"),
     [
+        pytest.param(TorchQuantizationConfig(), [2], None, FALLBACK_MESSAGE.format(1), id="fallback-one"),
+        pytest.param(TorchQuantizationConfig(), [2, 4], None, FALLBACK_MESSAGE.format(2), id="fallback-two"),
+        pytest.param(TorchQuantizationConfig(), [2, 4], [2], ONE_CALL_MESSAGE, id="one-calibration-call"),
+        pytest.param(TorchQuantizationConfig(), [2], [2, 4], None, id="two-calibration-calls"),
         pytest.param(
-            TorchQuantizationConfig(),
-            [2],
-            None,
-            DEFAULT_MAX_NUM_CALIBRATION_SAMPLES,
-            FALLBACK_MESSAGE,
-            id="fallback-one-stored-sample",
+            ONNXQuantizationConfig(precision="int4", calibration_method="rtn_dq"), [2], None, None, id="rtn-dq"
         ),
-        pytest.param(
-            TorchQuantizationConfig(),
-            [2, 4],
-            None,
-            DEFAULT_MAX_NUM_CALIBRATION_SAMPLES,
-            None,
-            id="fallback-two-stored-samples",
-        ),
-        pytest.param(
-            TorchQuantizationConfig(),
-            [2],
-            [2],
-            DEFAULT_MAX_NUM_CALIBRATION_SAMPLES,
-            ONE_CALL_MESSAGE,
-            id="one-calibration-call",
-        ),
-        pytest.param(
-            TorchQuantizationConfig(),
-            [2],
-            [2, 4],
-            DEFAULT_MAX_NUM_CALIBRATION_SAMPLES,
-            None,
-            id="two-calibration-calls",
-        ),
-        pytest.param(
-            TorchQuantizationConfig(),
-            [2],
-            [2],
-            1,
-            ONE_CALL_MESSAGE,
-            id="one-global-calibration-sample",
-        ),
-        pytest.param(
-            ONNXQuantizationConfig(precision="int4", calibration_method="rtn_dq"),
-            [2],
-            None,
-            DEFAULT_MAX_NUM_CALIBRATION_SAMPLES,
-            None,
-            id="rtn-dq",
-        ),
-        pytest.param(None, [2], None, DEFAULT_MAX_NUM_CALIBRATION_SAMPLES, None, id="no-quantization"),
+        pytest.param(None, [2], None, None, id="no-quantization"),
     ],
 )
-def test_warn_single_sample_calibration(
-    quantization_config,
-    stored_batch_sizes,
-    calibration_batch_sizes,
-    max_num_calibration_samples,
-    expected_message,
-    tmp_path,
-    caplog,
-    monkeypatch,
+def test_select_calibration_samples(
+    quantization_config, stored_batch_sizes, calibration_batch_sizes, expected_message, tmp_path, caplog
 ):
-    monkeypatch.setattr(global_config, "max_num_calibration_samples", max_num_calibration_samples)
-
     model = ToyTorchModel()
     samples = SampleStore.from_samples(model.samples(batch_sizes=stored_batch_sizes, device="cpu"), tmp_path, "samples")
     if calibration_batch_sizes is not None:
@@ -1881,6 +1823,8 @@ def test_warn_single_sample_calibration(
     backend = TensorRTBackend(config=TensorRTBackendConfig(quantization_config=quantization_config))
 
     with caplog.at_level("WARNING", logger="aitune.torch.backend.tensorrt.tensorrt_backend"):
-        backend._warn_single_sample_calibration(samples)
+        selected = backend._select_calibration_samples(samples)
+
+    assert selected is (samples.calibration if calibration_batch_sizes is not None else samples)
 
     assert caplog.messages == ([expected_message] if expected_message is not None else [])

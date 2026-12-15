@@ -265,25 +265,45 @@ config = TensorRTBackendConfig(
 
 For current ModelOpt preset names and version-specific support, use the Model Optimizer [documentation](https://github.com/NVIDIA/Model-Optimizer) for the installed version instead of copying preset lists into AITune docs.
 
-ModelOpt calibrates the static quantization scales on a separate set of calibration samples. AITune records up to `max_num_calibration_samples` of them for each graph (64 by default), chosen at random, with a fixed seed, from all recorded calls, so they cover the whole tuning dataset rather than only its first inputs. Only calibration reads them. Correctness checks and warmups keep using the stored samples (`max_num_samples_stored`), so they don't take longer.
+### Choosing sample limits for calibration
+
+For ModelOpt quantization, AITune can record a separate set of inputs to determine static quantization scales.
+Set both limits before recording. They are independent upper bounds **per execution graph**. A sample is one
+call to the wrapped module, which may contain a batch. One request can call the same graph several times.
+
+| Setting | Default | What AITune keeps |
+| --- | ---: | --- |
+| `max_num_samples_stored` | 1 | The first calls for correctness checks, warmup and sample-based TensorRT profiles. Backends can include these samples in checkpoints. |
+| `max_num_calibration_samples` | 64 | A separate sample of calls for calibration only. These inputs use disk space in the tuning cache and are excluded from checkpoints. |
+
+For example, with the defaults, a graph called 10 times keeps its first call for regular use and all 10
+for calibration. A graph called 200 times still keeps its first call, and AITune randomly selects 64 of
+the 200 calls for calibration using a fixed seed. Neither limit stops graph discovery.
 
 ```python
 import aitune.torch as ait
 
+# Keep more calls for calibration without increasing warmup or checkpoint size.
 ait.config.max_num_calibration_samples = 128
 ```
 
-Calibration samples stay in the AITune cache directory (`AITUNE_CACHE_DIR`) until you clear it, for example with `ait.tune(..., clear_cache=True)`. `ait.save` doesn't include them: checkpoints keep only the stored samples.
+Both limits must be positive integers or `float("inf")`. Zero is invalid for either setting.
+Set a limit to `float("inf")` to keep every call for that purpose. A calibration limit of 1 selects
+one random call, even if the regular store contains more samples.
+Larger calibration sets can increase tuning time, disk usage and host memory use. Calibration samples
+remain in `AITUNE_CACHE_DIR` until the cache is cleared.
 
-AITune decides whether to record calibration samples when recording starts, from the strategy given to `ait.Module` or `ait.wrap`, and records them only if a backend in that strategy calibrates. A strategy passed only to `Module.tune(strategy=...)` arrives after recording, so its backends calibrate on the stored samples (1 by default) and AITune logs a warning. Give the quantizing strategy to `ait.Module` or `ait.wrap` instead.
+Pass the quantizing strategy to `ait.Module` or `ait.wrap` before recording so AITune can collect a
+separate calibration set. If you supply the strategy only to `Module.tune(strategy=...)` after recording,
+or use JIT tuning, no separate set is available. TensorRT logs a warning and uses the regular samples
+for calibration in those cases.
 
-AITune reads `max_num_calibration_samples` when each graph's recording starts, so set it before recording.
+ONNX autocast always uses regular samples because it needs a single batch that matches the ONNX input
+shape. The weight-only `rtn_dq` method needs no activation calibration.
 
-To recalibrate a tuned module, for example on new data, call `module.enable_recording(force=True)` and run `ait.tune` again with the calibration data. This discards the previous recording, including its calibration samples. The module keeps the strategy it was created with, so to calibrate with a different quantization config, wrap the model again with the new strategy.
-
-In JIT tuning mode, AITune doesn't record calibration samples yet, so a quantizing TensorRT backend calibrates on the stored samples.
-
-ONNX autocast (`ONNXAutoCastConfig`) also uses the stored samples. ModelOpt reads its calibration data as one batch that must match the ONNX input shape, so AITune can't pass it several recorded calls.
+To recalibrate a tuned module on new data or with a different limit, call `module.enable_recording(force=True)`
+and run `ait.tune` again. This resets the recording and keeps the original strategy. To change the
+quantization configuration, wrap the model again with the new strategy.
 
 ### enable_tf32
 

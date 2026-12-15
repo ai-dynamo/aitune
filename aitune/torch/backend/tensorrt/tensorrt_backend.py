@@ -368,8 +368,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             # A previous graph or backend candidate may have offloaded this shared module to CPU.
             move_module_to_device(module, self.device)
 
-        calibration_samples = samples.calibration if self.calibrates() and samples.calibration is not None else samples
-        self._warn_single_sample_calibration(samples)
+        calibration_samples = self._select_calibration_samples(samples)
         quantization_config = self._config.quantization_config
         if isinstance(quantization_config, TorchQuantizationConfig):
             engine_path = self._build_modelopt_torch(
@@ -398,6 +397,28 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         self._activate()
 
         return self
+
+    def _select_calibration_samples(self, samples: SampleStore) -> SampleStore:
+        """Use the calibration store when available for a calibrating backend."""
+        if not self.calibrates():
+            return samples
+
+        if samples.calibration is None:
+            logger.warning(
+                "No separate calibration samples were recorded. Calibrating on %d stored sample(s). "
+                "For a separate calibration set, pass the quantizing strategy to `ait.Module` or `ait.wrap` "
+                "before recording in AOT mode.",
+                len(samples),
+            )
+            return samples
+
+        if len(samples.calibration) == 1:
+            logger.warning(
+                "Calibrating on 1 sample, so the static quantization scales may not fit other inputs. "
+                "Set `max_num_calibration_samples` above 1 before recording and record more than one call, for example "
+                "with `module.enable_recording(force=True)` and `ait.tune`."
+            )
+        return samples.calibration
 
     def _build_modelopt_torch(
         self,
@@ -465,27 +486,6 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             # Use this except block to clean up any partial resources
             self._deactivate()
             raise e
-
-    def _warn_single_sample_calibration(self, samples: SampleStore) -> None:
-        # No calibration: no quantization config, or rtn_dq.
-        if not self.calibrates():
-            return
-
-        # No calibration set: the strategy came only to Module.tune(), or JIT tuning.
-        if samples.calibration is None:
-            if len(samples) == 1:
-                logger.warning(
-                    "Calibrating on 1 stored sample because no calibration samples were recorded, so the static "
-                    "quantization scales may not fit other inputs. Pass the strategy to `ait.Module` or `ait.wrap` "
-                    "before recording, or raise `max_num_samples_stored`."
-                )
-        # A calibration set holds 1 sample: the graph was called once, or the limit was 1 when recording started.
-        elif len(samples.calibration) == 1:
-            logger.warning(
-                "Calibrating on 1 sample, so the static quantization scales may not fit other inputs. "
-                "Set `max_num_calibration_samples` above 1 before recording and record more than one call, for example "
-                "with `module.enable_recording(force=True)` and `ait.tune`."
-            )
 
     def _build_modelopt_onnx(
         self,

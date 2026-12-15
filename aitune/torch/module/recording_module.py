@@ -197,8 +197,8 @@ class RecordingModule:
         # Samples must remain isolated because tuning writes backend artifacts
         # alongside the samples directory in the graph cache directory.
         samples = SampleStore.create(graph_cache_dir, "samples")
-        capacity = self._config.max_num_calibration_samples
-        if self._record_calibration_samples and capacity > 0:
+        if self._record_calibration_samples:
+            capacity = self._config.max_num_calibration_samples
             calibration_store = SampleStore.create(graph_cache_dir, "calibration_samples")
             samples.calibration = calibration_store
             self._calibration[inputs_metadata] = _CalibrationReservoir(calibration_store, capacity)

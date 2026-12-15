@@ -308,8 +308,9 @@ config.cache_dir = "/path/to/cache"
 # Set minimum samples for tuning
 config.min_num_samples = 5
 
-# Set maximum stored samples per graph
-config.max_num_samples_stored = 100
+# Set independent limits per graph before recording
+config.max_num_samples_stored = 1  # Regular samples for checks and warmup
+config.max_num_calibration_samples = 64  # Separate inputs for ModelOpt quantization
 
 # Device to move model after tuning; weights that wrap keeps for modules from inspect(..., call_tree=True) stay
 # where they are
@@ -323,6 +324,11 @@ config.strict_mode = True
 config.enable_transformers_integration = True
 config.enable_diffusers_integration = True
 ```
+
+Both limits accept positive integers or `float("inf")` for unlimited storage. If a graph runs fewer
+times than either limit, AITune uses the available calls.
+See [Choosing sample limits for calibration](backends/tensorrt_backend.md#choosing-sample-limits-for-calibration)
+for how the limits affect disk usage and checkpoints.
 
 ### Backend-Specific Configuration
 

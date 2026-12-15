@@ -251,6 +251,42 @@ def test_recording_limits_stored_samples_without_limiting_metadata(tmp_path):
     assert graph_spec.input_spec.tensor_specs[0].max_shape == [4]
 
 
+@pytest.mark.parametrize("name", ["max_num_samples_stored", "max_num_calibration_samples"])
+@pytest.mark.parametrize("value", [0, -1, 0.0, 1.0, 1.5, float("nan"), float("-inf"), True, False, "4", None])
+def test_invalid_sample_limit_preserves_previous_value(name, value):
+    config = AITuneConfig()
+    previous = getattr(config, name)
+    with pytest.raises(AITuneUserInputError, match=name):
+        setattr(config, name, value)
+    assert getattr(config, name) == previous
+
+
+@pytest.mark.parametrize(
+    ("stored", "calibration", "expected_stored", "expected_calibration"),
+    [(1, 64, 1, 3), (4, 2, 3, 2), (float("inf"), float("inf"), 3, 3)],
+)
+def test_sample_limits_are_independent_upper_bounds(
+    tmp_path, stored, calibration, expected_stored, expected_calibration
+):
+    config = AITuneConfig()
+    config.max_num_samples_stored = stored
+    config.max_num_calibration_samples = calibration
+    recording = RecordingModule(
+        torch.nn.Identity(),
+        "identity",
+        config,
+        cache_dir_resolver=lambda: tmp_path,
+        record_calibration_samples=True,
+    )
+    for index in range(3):
+        recording(torch.full((1, 8), float(index)))
+
+    samples = recording.samples_for_graph_spec(recording.graph_specs[0])
+    assert len(samples) == expected_stored
+    assert samples.calibration is not None
+    assert len(samples.calibration) == expected_calibration
+
+
 def test_recording_reservoir_samples_for_calibration(tmp_path):
     config = AITuneConfig()
     config.max_num_samples_stored = 1
@@ -300,17 +336,8 @@ def test_recording_calibration_capacity_is_fixed_when_graph_is_created(tmp_path)
     assert len(samples.calibration) == 1
 
 
-@pytest.mark.parametrize(("record_calibration_samples", "capacity"), [(False, 64), (True, 0)])
-def test_recording_skips_calibration_store_when_disabled(record_calibration_samples, capacity, tmp_path):
-    config = AITuneConfig()
-    config.max_num_calibration_samples = capacity
-    recording = RecordingModule(
-        torch.nn.Identity(),
-        "identity",
-        config,
-        cache_dir_resolver=lambda: tmp_path,
-        record_calibration_samples=record_calibration_samples,
-    )
+def test_recording_without_calibrating_backend_skips_calibration_store(tmp_path):
+    recording = RecordingModule(torch.nn.Identity(), "identity", cache_dir_resolver=lambda: tmp_path)
     recording(torch.ones(1, 8))
 
     samples = recording.samples_for_graph_spec(recording.graph_specs[0])

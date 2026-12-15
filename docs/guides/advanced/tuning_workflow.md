@@ -92,13 +92,9 @@ import aitune.torch as ait
 ait.config.strict_mode = False  # by default this is turned on.
 ```
 
-- For a particular graph, there is only a limited number of samples collected to limit memory usage. This threshold can be set with:
-
-```python
-import aitune.torch as ait
-
-ait.config.max_num_samples_stored = 10
-```
+AITune observes every recorded call for graph discovery. By default, it keeps the first input sample per
+graph for correctness checks and warmup. A calibrating TensorRT backend can use up to 64 calls per graph
+in a separate calibration set. See [Choosing sample limits for calibration](../backends/tensorrt_backend.md#choosing-sample-limits-for-calibration).
 
 Each unique graph is represented by a `GraphSpec` containing:
 
