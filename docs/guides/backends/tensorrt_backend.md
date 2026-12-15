@@ -272,8 +272,8 @@ In the INT8 example above, `nodes_to_exclude` uses a regular expression to skip 
 ONNX nodes whose names contain `time_embedder`. Check the node names in the exported graph, as
 they can differ from PyTorch module names.
 
-For INT4, use `nodes_to_exclude` to skip specific nodes. ModelOpt 0.47 ignores
-`op_types_to_exclude` during INT4 quantization.
+To skip nodes during INT4 quantization, use `nodes_to_exclude`. With `calibration_method="rtn_dq"`,
+this requires ModelOpt 0.35.0 or later. ModelOpt 0.33.0 through 0.47.1 ignore `op_types_to_exclude` for INT4.
 
 Set `precision` and `calibration_method` directly on `ONNXQuantizationConfig`. AITune rejects
 overrides for `quantize_mode`, `calibration_method`, model paths and calibration inputs in `modelopt_kwargs`.
