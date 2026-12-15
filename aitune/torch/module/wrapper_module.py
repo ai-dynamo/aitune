@@ -552,7 +552,9 @@ class Module(wrapt.CallableObjectProxy):
                     f"Expected at least {len(graph_specs)}, got {len(self._self_strategy_list)}.\n"
                     f"Captured graph specs:\n{graph_specs_description}"
                 )
-            return [materialize_strategy(item, self.__wrapped__) for item in self._self_strategy_list]
+            # Strategies beyond the recorded graphs have no graph to tune.
+            strategy_list = self._self_strategy_list[: len(graph_specs)]
+            return [materialize_strategy(item, self.__wrapped__) for item in strategy_list]
 
         if self._self_strategy_map:
             errors = []
@@ -561,7 +563,11 @@ class Module(wrapt.CallableObjectProxy):
                     errors.append(f"missing strategy for graph:{graph_spec.input_spec}")
             if errors:
                 raise RuntimeError("The are following errors:\n" + "\n- ".join(errors))
-            return [materialize_strategy(item, self.__wrapped__) for item in self._self_strategy_map.values()]
+            # Follow graph order, not dict order, and ignore keys for graphs that were not recorded.
+            return [
+                materialize_strategy(self._self_strategy_map[graph_spec.input_spec], self.__wrapped__)
+                for graph_spec in graph_specs
+            ]
 
         if self._self_strategy is not None:
             return [materialize_strategy(self._self_strategy, self.__wrapped__) for _ in graph_specs]
