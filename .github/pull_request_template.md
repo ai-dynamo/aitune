@@ -22,12 +22,13 @@ Remove this section if it adds no context. -->
 
 ## Validation
 
-<!-- List the checks that fit the change and their results. Examples include a unit test,
-docs build or link check, package build or install, and a CI workflow check.
+<!-- List local commands and results. If CI covers everything, "CI only" is enough.
+GitHub already shows routine CI results.
 For bugs, include the smallest reproduction or a link, the expected and observed behavior, and where
 the failure occurs if known.
-For GPU checks, include the tuning workflow, backend, and GPU. Link CI results when available.
-If a check is pending, name the command or CI job and explain what is needed to run it. -->
+For local GPU checks, include the tuning workflow, backend, and GPU.
+Explain any relevant checks that could not run. If a maintainer needs to approve or start a run,
+name the job and the action needed. -->
 
 ## Compatibility and documentation
 
@@ -37,5 +38,5 @@ Link documentation updates, or state why none are needed. Write "None" if there 
 ## Checklist
 
 - [ ] This PR contains one logical change; a larger scope or mechanical change is explained above.
-- [ ] The validation section records relevant checks and results, or explains why checks were not needed.
+- [ ] The validation section describes how this change was checked and any gaps, or explains why checks were unnecessary.
 - [ ] If this PR adds or changes functions or methods, their docstrings follow `CODING_GUIDELINES.md`.

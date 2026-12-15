@@ -182,15 +182,32 @@ Follow [CODING_GUIDELINES.md](https://github.com/ai-dynamo/aitune/blob/main/CODI
 
 ## Validation and CI
 
-Use the [pull request template](.github/pull_request_template.md) to record the test command or CI job and
-its result. For a fix, include the smallest reproducible case and the expected and observed behavior.
-For a GPU check, include the tuning workflow, backend, and GPU. Include dependency versions when they affect
-the result, and link to CI logs or reports when available.
+Use the [pull request template](.github/pull_request_template.md) to record local commands and results.
+GitHub already shows routine CI results. If CI covers all relevant checks, a brief note that you relied on CI
+is enough.
 
-Maintainers can approve project CI runs for external pull requests. If a check needs project infrastructure,
-list it as pending in the pull request and name the job that can verify it. Use the
-[Functional CI GPU job](.github/workflows/ci.yml) for small-model backend checks and the
-[example integration workflow](.github/workflows/dispatch.integration.yml) for runnable examples.
+- For a fix, include the smallest reproducible case and the expected and observed behavior.
+- For a local GPU check, include the tuning workflow, backend, and GPU. Include dependency versions when they
+  affect the result.
+- If a relevant check could not run, explain why. If a maintainer needs to approve or start a run, name the
+  job and the action needed. For example, an external pull request may need approval for the
+  [Functional CI GPU job](.github/workflows/ci.yml) or a maintainer may need to start the
+  [example integration workflow](.github/workflows/dispatch.integration.yml).
+
+### Contributing a backend or tuning strategy
+
+For changes to AITune itself, use this checklist alongside the implementation examples in
+[Extending AITune](docs/guides/advanced/extending_aitune.md).
+
+- For a backend, declare its build mode and supported execution modes. Check its supported input formats and give
+  distinct configurations distinct cache keys. Describe compiler or runtime requirements in the backend guide.
+- Check the backend lifecycle through the public tuning workflow. Verify activation, inference, and deactivation
+  where applicable. If the backend supports checkpoint reload or artifact export, test those paths as well.
+- For a strategy, keep defaults with the strategy that owns candidate selection. Expose workflow-specific
+  configuration explicitly and test candidate selection, rejection, and failure behavior with controlled backends.
+- Add focused unit coverage for the contract. Use [`tests/functional_ci/`](tests/functional_ci/AGENTS.md)
+  when the change depends on a real backend. Identify the affected tuning workflows separately from the backend
+  build modes they exercise.
 
 ## Pull Requests
 
@@ -254,9 +271,6 @@ gh stack merge <pr-number>       # merge this pull request and all unmerged ones
 
 Follow the [docstring guidelines](CODING_GUIDELINES.md#comments-and-docstrings)
 when adding or updating functions and methods.
-
-For backend and tuning strategy changes, see [Extending AITune](docs/guides/advanced/extending_aitune.md)
-for implementation and validation guidance.
 
 Keep each documentation topic in one source location. Backend guides live under `docs/guides/backends/`, and runnable example documentation lives in `examples/*/README.md` with `examples/README.md` as the catalog. Do not hand-maintain duplicate copies under `docs/examples/`.
 

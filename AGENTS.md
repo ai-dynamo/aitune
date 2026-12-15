@@ -12,7 +12,7 @@
    Identify which tuning workflows and backend capabilities the change affects.
 3. Read and follow the [coding guidelines](CODING_GUIDELINES.md) when writing or reviewing code.
 4. Choose [unit and functional CI coverage](#choose-tests-for-the-behavior) for the behavior you are changing.
-   Record the results and any checks still pending.
+   Report local results and relevant checks that could not run. GitHub already shows routine CI results.
 5. [Report gaps in the documentation](#documentation) with the affected section and a specific improvement.
 
 ## Development Commands
@@ -38,8 +38,8 @@ pytest --no-header -rN tests/unit/ -x                  # fail fast
 | A runnable example or application-level scenario that needs a full model, pretrained weights, or deployment | Follow the example's README and use the [example integration workflow](.github/workflows/dispatch.integration.yml) for CI coverage. |
 
 For a suspected defect, first write a focused test that exercises the reported behavior through its normal entry
-point. Add a functional test when reproducing it depends on a real backend or application workflow. For validation
-results and checks awaiting CI, follow the [contribution guide](CONTRIBUTING.md#validation-and-ci).
+point. Add a functional test when reproducing it depends on a real backend or application workflow. Follow the
+[contribution guide](CONTRIBUTING.md#validation-and-ci) when reporting local checks or requesting maintainer help.
 
 ## Documentation
 
@@ -76,8 +76,13 @@ Read all three references for AITune features, fixes, and code reviews. Use the 
 
 AITune wraps PyTorch `nn.Module` subgraphs and compiles them with optimized backends.
 The **AOT tuning workflow** uses explicit wrapping and `ait.tune()`, with inspection and checkpoint APIs
-available. The **JIT tuning workflow** patches eligible modules at import time, records application calls,
-and controls tuning through JIT configuration.
+available.
+
+In the **JIT tuning workflow**, enabling JIT patches `nn.Module.__init__`. AITune intercepts eligible
+modules created while the patch is active. Existing instances are unaffected. Import `aitune.torch.jit.enable`
+before constructing the model, or construct it inside `with prepare_for_jit_tuning():` using the context manager
+from [`aitune.torch.jit.patcher`](aitune/torch/jit/patcher.py). Inference can run outside the block.
+AITune records application calls and uses the JIT configuration to decide when to start tuning.
 
 Use **backend build mode** or the specific backend name when describing how an implementation is prepared.
 Backends declare `BuildMode.AHEAD_OF_TIME` or `BuildMode.JUST_IN_TIME`. For example, an AOT tuning run can
@@ -93,7 +98,8 @@ use Torch Inductor JIT, and a JIT tuning run can select Torch Inductor AOT. The 
   and `enable.py`.
 - **Backends and lifecycle:** `aitune/torch/backend/backend.py`, backend implementations
   under `aitune/torch/backend/`, and `docs/guides/backends/`. See
-  [Extending AITune](docs/guides/advanced/extending_aitune.md) for implementation and validation guidance.
+  [Extending AITune](docs/guides/advanced/extending_aitune.md) for implementation examples and the
+  [contribution checklist](CONTRIBUTING.md#contributing-a-backend-or-tuning-strategy) for repository changes.
 - **Strategy selection and default candidates for each tuning workflow:** `aitune/torch/tune_strategy/`.
 - **Module wrapping and state transitions:** `aitune/torch/module/` and
   `aitune/torch/module_registry.py`.
@@ -117,9 +123,10 @@ build, and inference as far as the evidence requires. Identify the first stage w
 Use the smallest representative inputs that preserve the relevant shapes, state, or call sequence.
 
 For behavior shared by AOT and JIT tuning, check the contract through both affected entry points. Use a focused
-unit test where it can exercise the behavior. For example, the
-[call-tree parity test](tests/unit/torch/call_tree/test_cross_mode.py) checks that explicit and JIT inspection
-record the same call-tree structure.
+unit test where it can exercise the behavior. The [call-tree parity test](tests/unit/torch/call_tree/test_cross_mode.py)
+compares call trees recorded by `ait.inspect()` and a test-only JIT adapter. It does not exercise production
+JIT inspection. The [JIT inspection tests](tests/unit/torch/jit/test_inspect_module.py) use the production
+patcher to check module hooks and inspection reports.
 
 ## Shared behavior and backend capabilities
 

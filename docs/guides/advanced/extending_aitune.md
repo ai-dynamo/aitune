@@ -16,18 +16,6 @@ instances to the normal tuning workflow and AITune supplies the recorded module,
 A custom strategy can evaluate built-in backends, and built-in strategies can evaluate a custom backend. You can
 also use a custom backend and strategy together, as shown below.
 
-## Checklist for contributing an extension
-
-- For a backend, declare its build mode and supported execution modes. Check its supported input formats and give
-  distinct configurations distinct cache keys. Describe compiler or runtime requirements in the backend guide.
-- Check the backend lifecycle through the public tuning workflow. Verify activation, inference, and deactivation
-  where applicable. If the backend supports checkpoint reload or artifact export, test those paths as well.
-- For a strategy, keep defaults with the strategy that owns candidate selection. Expose workflow-specific
-  configuration explicitly and test candidate selection, rejection, and failure behavior with controlled backends.
-- Add focused unit coverage for the contract and use the repository's `tests/functional_ci/` suite
-  when the change depends on a real backend. Identify the affected tuning workflows separately from the backend
-  build modes they exercise.
-
 ## Implement a backend in your package
 
 This example uses a pretransposed weight and a matrix multiply to implement a plain `nn.Linear`. It illustrates the
