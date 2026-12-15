@@ -265,7 +265,7 @@ config = TensorRTBackendConfig(
 
 You can also pass a ModelOpt configuration dictionary. Following [ModelOpt's example for skipping specific layers](https://nvidia.github.io/Model-Optimizer/guides/_quant_cfg.html#skipping-specific-layers),
 copy the FP8 preset and append the time embedder exclusion last so it takes precedence over earlier
-matching rules. This example also sets the calibration algorithm to mean squared error (MSE).
+matching rules.
 
 ```python
 from copy import deepcopy
@@ -274,7 +274,6 @@ import modelopt.torch.quantization as mtq
 
 custom = deepcopy(mtq.FP8_DEFAULT_CFG)
 custom["quant_cfg"].append({"quantizer_name": "*time_embedder*", "enable": False})
-custom["algorithm"] = "mse"
 config = TensorRTBackendConfig(quantization_config=TorchQuantizationConfig(quantization_config=custom))
 ```
 
