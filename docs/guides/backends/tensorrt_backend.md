@@ -267,18 +267,20 @@ For current ModelOpt preset names and version-specific support, use the Model Op
 
 ### Choosing sample limits for calibration
 
-For ModelOpt quantization, AITune can record a separate set of inputs to determine static quantization scales.
-Set both limits before recording. They are independent upper bounds **per execution graph**. A sample is one
-call to the wrapped module, which may contain a batch. One request can call the same graph several times.
+For ModelOpt calibration, pass the quantizing strategy to `ait.Module` or `ait.wrap` before recording.
+Each limit applies **per execution graph** and accepts a positive integer or `float("inf")` for all calls.
+Each call counts as one sample, even if it contains a batch.
 
 | Setting | Default | What AITune keeps |
 | --- | ---: | --- |
 | `max_num_samples_stored` | 1 | The first calls for correctness checks, warmup and sample-based TensorRT profiles. Backends can include these samples in checkpoints. |
 | `max_num_calibration_samples` | 100 | A separate sample of calls for calibration only. These inputs use disk space in the tuning cache and are excluded from checkpoints. |
 
-For example, with the defaults, a graph called 10 times keeps its first call for regular use and all 10
-for calibration. A graph called 200 times still keeps its first call, and AITune randomly selects 100 of
-the 200 calls for calibration using a fixed seed. Neither limit stops graph discovery.
+By default, if a graph runs 200 times, AITune keeps the first call for regular use and randomly
+selects 100 calls for calibration using a fixed seed. AITune still observes every call for graph discovery.
+
+More samples can improve calibration accuracy by covering a wider range of activations, but they
+use more disk space in `AITUNE_CACHE_DIR` and can increase host memory use and tuning time.
 
 ```python
 import aitune.torch as ait
@@ -287,25 +289,12 @@ import aitune.torch as ait
 ait.config.max_num_calibration_samples = 128
 ```
 
-Both limits must be positive integers or `float("inf")`. Zero is invalid for either setting.
-Set a limit to `float("inf")` to keep every call for that purpose. A calibration limit of 1 selects
-one random call, even if the regular store contains more samples.
+With JIT tuning or a strategy supplied only at `Module.tune(strategy=...)`, TensorRT warns and
+calibrates on regular samples. ONNX autocast always uses regular samples because it requires a
+single batch matching the ONNX input shape. The weight-only `rtn_dq` method skips calibration.
 
-Raise the calibration limit if additional calls cover a wider range of activations. This can improve
-calibration accuracy. Lower it if disk space or host memory is limited. Larger calibration sets can
-also increase tuning time. AITune keeps calibration samples in `AITUNE_CACHE_DIR` until you clear the cache.
-
-Pass the quantizing strategy to `ait.Module` or `ait.wrap` before recording so AITune can collect a
-separate calibration set. If you supply the strategy only to `Module.tune(strategy=...)` after recording,
-or use JIT tuning, no separate set is available. TensorRT logs a warning and uses the regular samples
-for calibration in those cases.
-
-ONNX autocast always uses regular samples because it needs a single batch that matches the ONNX input
-shape. The weight-only `rtn_dq` method needs no activation calibration.
-
-To recalibrate a tuned module on new data or with a different limit, call `module.enable_recording(force=True)`
-and run `ait.tune` again. This resets the recording and keeps the original strategy. To change the
-quantization configuration, wrap the model again with the new strategy.
+To apply a new limit to a tuned module, call `module.enable_recording(force=True)` and run `ait.tune`
+again. This keeps the original strategy. To change strategies, wrap the model again.
 
 ### enable_tf32
 

@@ -147,24 +147,18 @@ def test_recording(module):
 
 @pytest.mark.parametrize("strategy_form", ["strategy", "list", "map"])
 def test_recording_uses_calibrating_strategy(strategy_form, monkeypatch):
-    class CalibratingBackend(SleepBackend):
-        _build_mode = SleepBackend._build_mode
-        _execution_modes = SleepBackend._execution_modes
-
-        def calibrates(self) -> bool:
-            return True
-
     monkeypatch.setattr(global_config, "max_num_calibration_samples", 8)
-    global_config.strict_mode = True
-    first_sample = torch.ones(1, 5)
-    strategy = FirstWinsStrategy([SleepBackend(), CalibratingBackend()])
+    monkeypatch.setattr(global_config, "strict_mode", True)
+    backend = SleepBackend()
+    monkeypatch.setattr(backend, "calibrates", Mock(return_value=True))
+    strategy = FirstWinsStrategy([SleepBackend(), backend])
     name = f"calibration-budget-{strategy_form}"
     if strategy_form == "strategy":
         module = Module(Identity(), name, strategy=strategy)
     elif strategy_form == "list":
         module = Module(Identity(), name, strategies=[strategy])
     else:
-        graph = _identity_metadata(args=(first_sample,), kwargs={}, strict=True)
+        graph = _identity_metadata(args=(torch.ones(1, 5),), kwargs={}, strict=True)
         module = Module(Identity(), name, strategies={graph: strategy})
 
     for index in range(10):
