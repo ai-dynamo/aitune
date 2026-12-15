@@ -164,7 +164,8 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
         """Load the compiled model from disk."""
         compiled_model_artifact = cast(ArtifactPath, self._compiled_model_artifact)
         logger.debug("Loading compiled AOT Inductor runner from %s.", compiled_model_artifact)
-        device_index = self.device.index or 0
+        # The CPU runner rejects explicit indices; keep -1 (the loader default) for CPU devices.
+        device_index = -1 if self.device.type == "cpu" else (self.device.index or 0)
         self._runner = torch._inductor.aoti_load_package(str(compiled_model_artifact.path), device_index=device_index)
 
     def _create_artifact(self) -> DeploymentArtifact:

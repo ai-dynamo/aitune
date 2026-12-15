@@ -325,6 +325,22 @@ def test_build_delegates_placement_preserving_module_operations(mocker, tmp_path
     offload_mock.assert_called_once_with(model, device="cpu")
 
 
+@pytest.mark.parametrize(
+    ("device", "expected_index"),
+    [(torch.device("cpu"), -1), (torch.device("cuda"), 0), (torch.device("cuda", 1), 1)],
+)
+def test_activate_passes_a_device_index_the_runner_accepts(mocker, tmp_path, device, expected_index):
+    # The AOTInductor CPU runner fails with "Incorrect device passed to aoti_runner_cpu" for any index but -1.
+    load_package = mocker.patch.object(torch._inductor, "aoti_load_package", return_value=Mock())
+    backend = TorchInductorAotBackend()
+    backend._set_device(device)
+    backend._compiled_model_artifact = ArtifactPath(tmp_path, Path("model.pt2"))
+
+    backend._activate()
+
+    load_package.assert_called_once_with(str(tmp_path / "model.pt2"), device_index=expected_index)
+
+
 @requires_cuda
 def test_build_calls_export_and_compile(
     mock_aoti, mocker, backend, model, graph_spec, sample_data, torch_device, tmp_path
