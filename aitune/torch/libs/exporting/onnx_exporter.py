@@ -12,7 +12,7 @@ import onnx
 import onnx_ir as ir
 import torch
 import torch.nn as nn
-from onnx_ir.passes.common import TopologicalSortPass
+from onnx_ir.passes.common import NameFixPass, TopologicalSortPass
 from packaging.version import Version
 
 from aitune.torch.dynamic_shapes import DynamicDim
@@ -151,12 +151,8 @@ class ONNXExporter:
             )
         if onnx_program is None:
             raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
-        if (
-            Version(torch.__version__).release[:2] < (2, 11)
-            and len(set(input_names)) == len(input_names)
-            and len(set(output_names)) == len(output_names)
-        ):
-            _name_optimized_graph_interface(onnx_program.model.graph, input_names, output_names)
+        if Version(torch.__version__).release[:2] < (2, 11):
+            _name_optimized_graph_interface(onnx_program.model, input_names, output_names)
         rewrite_onnx_model(onnx_program.model)
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.
         TopologicalSortPass()(onnx_program.model)
@@ -249,24 +245,49 @@ class ONNXExporter:
                     dynamic_axes[format_tensor_name(mutation.locator.path, "state")].append(axis)
 
 
-def _name_optimized_graph_interface(graph: ir.Graph, input_names: list[str], output_names: list[str]) -> None:
-    """Name graph inputs and outputs after optimization separates aliased outputs.
+def _name_optimized_graph_interface(model: ir.Model, input_names: list[str], output_names: list[str]) -> None:
+    """Restore distinct interface names after optimization on Torch 2.8–2.10.
 
-    Optimization can also rename inputs that are returned as outputs.
+    ONNX Script before 0.6.0 does not separate output aliases or deduplicate names during optimization.
 
     Args:
-        graph: Optimized ONNX graph to update in place.
+        model: Optimized ONNX model to update in place.
         input_names: Names in graph input order.
         output_names: Names in graph output order.
 
     Raises:
         RuntimeError: The graph input or output count does not match the corresponding names.
     """
-    for kind, values, names in (
+    graph = model.graph
+    interface = (
         ("inputs", graph.inputs, input_names),
         ("outputs", graph.outputs, output_names),
-    ):
+    )
+    for kind, values, names in interface:
         if len(values) != len(names):
             raise RuntimeError(f"Dynamo ONNX export produced {len(values)} graph {kind}; expected {len(names)}.")
+
+    seen = set(graph.inputs)
+    for index, value in enumerate(graph.outputs):
+        if value not in seen:
+            seen.add(value)
+            continue
+        alias = ir.Value(
+            name=value.name,
+            type=value.type,
+            shape=value.shape,
+            doc_string=value.doc_string,
+            metadata_props=dict(value.metadata_props),
+        )
+        graph.append(ir.node("Identity", inputs=[value], outputs=[alias]))
+        graph.outputs[index] = alias
+
+    for _, values, names in interface:
+        if len(set(names)) != len(names):
+            continue
         for value, name in zip(values, names, strict=True):
             value.name = name
+
+    interface_names = [value.name for values in (graph.inputs, graph.outputs) for value in values]
+    if len(set(interface_names)) != len(interface_names):
+        NameFixPass()(model)
