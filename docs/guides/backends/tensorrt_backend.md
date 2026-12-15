@@ -252,7 +252,11 @@ config = TensorRTBackendConfig(
 
 # ONNX quantization
 config = TensorRTBackendConfig(
-    quantization_config=ONNXQuantizationConfig(precision="int8", calibration_method="max"),
+    quantization_config=ONNXQuantizationConfig(
+        precision="int8",
+        calibration_method="max",
+        modelopt_kwargs={"nodes_to_exclude": [".*time_embedder.*"]},
+    ),
 )
 
 # or
@@ -262,6 +266,10 @@ config = TensorRTBackendConfig(
     quantization_config=TorchQuantizationConfig(quantization_config="FP8_DEFAULT_CFG"),
 )
 ```
+
+For ONNX quantization, use `modelopt_kwargs` to pass extra options to [ModelOpt's ONNX quantizer](https://nvidia.github.io/Model-Optimizer/reference/generated/modelopt.onnx.quantization.quantize.html).
+`nodes_to_exclude` matches regular expressions against exported ONNX node names. AITune manages
+the input and output paths, quantization mode, calibration method and calibration data.
 
 For current ModelOpt preset names and version-specific support, use the Model Optimizer [documentation](https://github.com/NVIDIA/Model-Optimizer) for the installed version instead of copying preset lists into AITune docs.
 

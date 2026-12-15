@@ -6,7 +6,11 @@
 import shutil
 from pathlib import Path
 
-from aitune.torch.backend.tensorrt.onnx_quantization import ONNXQuantizer
+import pytest
+
+from aitune.exceptions import AITuneUserInputError
+from aitune.torch.backend.tensorrt.onnx_quantization import ONNXQuantizationConfig, ONNXQuantizer
+from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackendConfig
 from tests.toy_models.onnx_models import ToyOnnxModel
 
 
@@ -22,3 +26,25 @@ def test_apply_model_opt_post_processing(tmp_path):
     assert onnx_copy_path.exists()
     assert onnx_copy_path.is_file()
     assert onnx_copy_path.stat().st_size > 0
+
+
+def test_modelopt_kwargs_round_trip(tmp_path, mocker):
+    kwargs = {"nodes_to_exclude": [".*time_embedder.*"], "op_types_to_exclude": ["Conv"]}
+    config = ONNXQuantizationConfig(precision="int8", modelopt_kwargs=kwargs)
+    backend = TensorRTBackendConfig(quantization_config=config)
+    restored = TensorRTBackendConfig.from_dict(backend.to_dict()).quantization_config
+    assert isinstance(restored, ONNXQuantizationConfig)
+
+    quantize = mocker.patch("modelopt.onnx.quantization.quantize")
+    output = tmp_path / "quantized.onnx"
+    output.touch()
+    ONNXQuantizer().quantize("model.onnx", output, restored)
+    quantize.assert_called_once_with(
+        onnx_path="model.onnx", output_path=output.as_posix(), quantize_mode="int8", calibration_method=None, **kwargs
+    )
+
+
+@pytest.mark.parametrize("key", ["output_path", "quantize_mode", "calibration_method", "calibration_data"])
+def test_modelopt_kwargs_reject_managed_arguments(key):
+    with pytest.raises(AITuneUserInputError, match=key):
+        ONNXQuantizationConfig(precision="int8", modelopt_kwargs={key: "override"})
