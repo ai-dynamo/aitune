@@ -29,10 +29,10 @@ from aitune.torch.tune_strategy.tune_strategy import (
     DummyTuneStrategy,
     TuneStrategy,
 )
+from aitune.torch.utils.device import get_module_device
 from aitune.torch.utils.memory import gc_collect
 from aitune.torch.utils.module import (
     count_parameters,
-    get_module_device,
     is_kept_on_device,
     keep_on_device,
     offload_after_tuning,
