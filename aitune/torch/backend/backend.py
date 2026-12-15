@@ -378,6 +378,10 @@ class Backend(ABC, Generic[ConfigType]):
         """Returns the description of the backend."""
         ...
 
+    def calibrates(self) -> bool:
+        """Return whether this backend calibrates on recorded samples during its build."""
+        return False
+
     @abstractmethod
     def to_dict(self) -> dict[str, Any]:
         """Returns the state_dict of the backend.

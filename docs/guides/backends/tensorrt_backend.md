@@ -265,15 +265,36 @@ config = TensorRTBackendConfig(
 
 For current ModelOpt preset names and version-specific support, use the Model Optimizer [documentation](https://github.com/NVIDIA/Model-Optimizer) for the installed version instead of copying preset lists into AITune docs.
 
-ModelOpt calibrates the static quantization scales on the samples AITune stores for each graph. AITune stores 1 sample per graph by default, so set `max_num_samples_stored` higher to calibrate on more inputs:
+### Choosing sample limits for calibration
+
+For ModelOpt calibration, pass the quantizing strategy to `ait.Module` or `ait.wrap` before recording.
+Each limit applies **per execution graph** and accepts a positive integer or `float("inf")` for all calls.
+Each call counts as one sample, even if it contains a batch.
+
+| Setting | Default | What AITune keeps |
+| --- | ---: | --- |
+| `max_num_samples_stored` | 1 | The first calls for correctness checks, warmup and sample-based TensorRT profiles. Backends can include these samples in checkpoints. |
+| `max_num_calibration_samples` | 100 | A separate sample of calls for calibration only. These inputs use disk space in the tuning cache and are excluded from checkpoints. |
+
+By default, if a graph runs 200 times, AITune keeps the first call for regular use and randomly
+selects 100 calls for calibration using a fixed seed. AITune still observes every call for graph discovery.
+
+More samples can improve calibration accuracy by covering a wider range of activations, but they
+use more disk space in `AITUNE_CACHE_DIR` and can increase host memory use and tuning time.
 
 ```python
 import aitune.torch as ait
 
-ait.config.max_num_samples_stored = 100
+# Keep more calls for calibration without increasing warmup or checkpoint size.
+ait.config.max_num_calibration_samples = 128
 ```
 
-This applies to `TorchQuantizationConfig` and `ONNXQuantizationConfig`.
+With JIT tuning or a strategy supplied only at `Module.tune(strategy=...)`, TensorRT warns and
+calibrates on regular samples. ONNX autocast always uses regular samples because it requires a
+single batch matching the ONNX input shape. The weight-only `rtn_dq` method skips calibration.
+
+To apply a new limit to a tuned module, call `module.enable_recording(force=True)` and run `ait.tune`
+again. This keeps the original strategy. To change strategies, wrap the model again.
 
 ### enable_tf32
 
