@@ -134,14 +134,6 @@ class RecordingModule:
         return self._forward_signature
 
     @property
-    def is_ready_for_optimization(self) -> bool:
-        """Check if the module is ready for tuning.
-
-        All graphs would have proper amount of samples.
-        """
-        return all(len(samples) >= self._config.min_num_samples for samples in self._samples.values())
-
-    @property
     def graph_specs(self) -> list[GraphSpec]:
         """Get the graph specs."""
         return list(self._graph_specs.values())

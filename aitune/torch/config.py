@@ -15,7 +15,6 @@ from aitune.utils.env_vars import (
     TUNING_DATA_PATH,
 )
 
-DEFAULT_MIN_NUM_SAMPLES = 100
 DEFAULT_MAX_NUM_SAMPLES_STORED = 1  # you can set infinity if you want to store/use all samples
 
 DEFAULT_DEVICE_AFTER_TUNING = "meta"
@@ -51,7 +50,6 @@ class AITuneConfig:
         """Initialize AITuneConfig."""
         # ``None`` resolves to ``aitune_cache_dir()`` when read, until a cache directory is set explicitly.
         self._cache_dir: Path | None = None
-        self._min_num_samples: int = DEFAULT_MIN_NUM_SAMPLES
         self.max_num_samples_stored: int | float = DEFAULT_MAX_NUM_SAMPLES_STORED
         self.device_after_tuning: str = DEFAULT_DEVICE_AFTER_TUNING
         # ``None`` preserves whether AITune selected the path. Explicit paths, including
@@ -60,18 +58,6 @@ class AITuneConfig:
         self.strict_mode: bool = True
         self.enable_diffusers_integration: bool = AITUNE_DIFFUSERS_INTEGRATION
         self.enable_transformers_integration: bool = AITUNE_TRANSFORMERS_INTEGRATION
-
-    @property
-    def min_num_samples(self) -> int:
-        """Get the minimum number of samples to collect before optimizing."""
-        return self._min_num_samples
-
-    @min_num_samples.setter
-    def min_num_samples(self, min_num_samples: int) -> None:
-        """Set the minimum number of samples to collect before optimizing."""
-        if min_num_samples < 1:
-            raise ValueError(f"min_num_samples must be greater than 0, got {min_num_samples}")
-        self._min_num_samples = min_num_samples
 
     @property
     def cache_dir(self) -> Path:
