@@ -40,6 +40,36 @@ ignores unrelated arguments, such as a source selector used only during tuning.
 Keep argument handling in the example; do not add example-specific filters to
 the shared executor. Check required validation arguments explicitly.
 
+## Public API discovery
+
+Before proposing, prototyping, or changing a public API, including examples in design documents:
+
+1. Read [API design](docs/internal/api_design.md) and find the relevant namespaces and signatures in the
+   [generated API inventory](docs/internal/api_inventory.md). Distinguish current exports from proposed names.
+2. For backend selection or configuration, consult the [backend inventory](docs/internal/backend_inventory.md).
+   To read just one entry from the current source, use
+   `python3 scripts/generate_api_inventory.py --backend TorchInductorJitBackend` with the exported class name.
+   Check runtime requirements, delegate behavior and validation in the linked source before choosing options.
+3. Follow the links to the implementation, including default resolution and inherited behavior.
+   Find an existing example and relevant tests for the high-level and granular paths. If no example
+   exists, say so. Use the checked-out source if the inventory is stale.
+4. Describe what callers can already compose, the specific gap, and the smallest extension that
+   closes it. Show how existing calls, defaults and return values behave after the change.
+
+### Maintaining the inventories
+
+- Keep signatures, defaults, capability declarations and option descriptions with their source definitions.
+  Update [API design](docs/internal/api_design.md) when ownership or composition changes.
+  Keep proposals in their design documents until implemented.
+- When changing backend exports, constraints, dependencies, dynamic shapes, delegate behavior or hardware
+  support, review the usage notes and guide links in [backend_inventory.py](scripts/backend_inventory.py).
+  Check `BACKEND_OPTIONS` and `RELATED` in [the generator](scripts/generate_api_inventory.py) for new supporting
+  types. A freshness check cannot detect a change in behavior described only in prose.
+- After authorized changes affecting either inventory, run `python3 scripts/generate_api_inventory.py`
+  and review both generated Markdown files. Include the affected files with the change. Edit the sources
+  and generator to correct generated content. For a read-only freshness check, use
+  `python3 scripts/generate_api_inventory.py --check`.
+
 ## Architecture References
 
 Read the project foundations before changing tuning behavior or reviewing an architecture decision:
