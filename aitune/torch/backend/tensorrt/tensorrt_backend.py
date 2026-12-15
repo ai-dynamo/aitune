@@ -271,6 +271,18 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         """Returns the description of the backend."""
         return f"{self.__class__.__name__}({self._config.describe()})"
 
+    def calibrates(self) -> bool:
+        """Return whether this backend calibrates on recorded samples."""
+        config = self._config.quantization_config
+        if isinstance(config, ONNXQuantizationConfig) and config.calibration_method == "rtn_dq":
+            # rtn_dq sets weight scales from the weights alone; it never reads the samples.
+            return False
+        if isinstance(config, ONNXAutoCastConfig):
+            # ModelOpt reads autocast calibration data as one batch that must match the ONNX input shape,
+            # so autocast keeps using the stored samples.
+            return False
+        return config is not None
+
     def artifact(self) -> DeploymentArtifact:
         """Create the deployment record on request, including after deactivation."""
         try:
@@ -357,11 +369,16 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             # A previous graph or backend candidate may have offloaded this shared module to CPU.
             move_module_to_device(module, self.device)
 
+        calibration_samples = self._select_calibration_samples(samples)
         quantization_config = self._config.quantization_config
         if isinstance(quantization_config, TorchQuantizationConfig):
-            engine_path = self._build_modelopt_torch(module, graph_spec, samples, cache_dir, quantization_config)
+            engine_path = self._build_modelopt_torch(
+                module, graph_spec, samples, cache_dir, quantization_config, calibration_samples=calibration_samples
+            )
         elif isinstance(quantization_config, ONNXQuantizationConfig):
-            engine_path = self._build_modelopt_onnx(module, graph_spec, samples, cache_dir, quantization_config)
+            engine_path = self._build_modelopt_onnx(
+                module, graph_spec, samples, cache_dir, quantization_config, calibration_samples=calibration_samples
+            )
         elif isinstance(quantization_config, ONNXAutoCastConfig):
             engine_path = self._build_modelopt_onnx_autocast(
                 module, graph_spec, samples, cache_dir, quantization_config
@@ -382,6 +399,28 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         return self
 
+    def _select_calibration_samples(self, samples: SampleStore) -> SampleStore:
+        """Use the calibration store when available for a calibrating backend."""
+        if not self.calibrates():
+            return samples
+
+        if samples.calibration is None:
+            logger.warning(
+                "No separate calibration samples were recorded. Calibrating on %d stored sample(s). "
+                "For a separate calibration set, pass the quantizing strategy to `ait.Module` or `ait.wrap` "
+                "before recording in AOT mode.",
+                len(samples),
+            )
+            return samples
+
+        if len(samples.calibration) == 1:
+            logger.warning(
+                "Calibrating on 1 sample, so the static quantization scales may not fit other inputs. "
+                "Set `max_num_calibration_samples` above 1 before recording and record more than one call, for example "
+                "with `module.enable_recording(force=True)` and `ait.tune`."
+            )
+        return samples.calibration
+
     def _build_modelopt_torch(
         self,
         module: nn.Module,
@@ -389,6 +428,8 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         samples: Sequence[Sample],
         cache_dir: Path,
         quantization_config: TorchQuantizationConfig,
+        *,
+        calibration_samples: Sequence[Sample],
     ) -> Path:
         """Build the TensorRT model  ModelOpt torch quantization.
 
@@ -401,16 +442,16 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             samples: Recorded samples for the model.
             cache_dir (Path): The cache directory to store the TensorRT model.
             quantization_config (TorchQuantizationConfig): The quantization configuration.
+            calibration_samples: Samples used only for ModelOpt calibration.
 
         """
         try:
-            self._warn_single_sample_calibration(samples)
             step = TensorRTBuildStep.MODELOPT_TORCH_QUANTIZATION
             with annotate(step.annotation), self._track_build_step(step):
                 torch_quantizer = TorchQuantizer()
                 module = torch_quantizer.quantize(
                     module=module,
-                    samples=samples,
+                    samples=calibration_samples,
                     config=quantization_config,
                 )
 
@@ -447,16 +488,6 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             self._deactivate()
             raise e
 
-    @staticmethod
-    def _warn_single_sample_calibration(samples: Sequence[Sample]) -> None:
-        if len(samples) == 1:
-            logger.warning(
-                "ModelOpt calibrates the static quantization scales on 1 recorded sample. "
-                "Inputs with larger values than this sample are clipped, which can reduce accuracy. "
-                "Set `aitune.torch.config.max_num_samples_stored` to the number of samples to calibrate on, "
-                "for example 100."
-            )
-
     def _build_modelopt_onnx(
         self,
         module: nn.Module,
@@ -464,6 +495,8 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         samples: Sequence[Sample],
         cache_dir: Path,
         quantization_config: ONNXQuantizationConfig,
+        *,
+        calibration_samples: Sequence[Sample],
     ) -> Path:
         """Build the TensorRT model ModelOpt ONNX quantization.
 
@@ -476,6 +509,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             samples: Recorded samples for the model.
             cache_dir (Path): The cache directory to store the TensorRT model.
             quantization_config (ONNXQuantizationConfig): The quantization configuration.
+            calibration_samples: Samples used only for ModelOpt calibration.
         """
         try:
             onnx_path = self._export_onnx(module, graph_spec, samples[0], cache_dir)
@@ -483,9 +517,6 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             with annotate("build: Offloading model to cpu device"):
                 offload(module, device="cpu")
 
-            if quantization_config.calibration_method != "rtn_dq":
-                # rtn_dq sets weight scales from the weights alone; it never reads the samples.
-                self._warn_single_sample_calibration(samples)
             step = TensorRTBuildStep.MODELOPT_ONNX_QUANTIZATION
             with annotate(step.annotation), self._track_build_step(step) as result:
                 logger.info("Initializing ONNX quantizer")
@@ -498,7 +529,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                     input_onnx_path=onnx_path,
                     output_path=onnx_path_quantized,
                     config=quantization_config,
-                    samples=samples,
+                    samples=calibration_samples,
                     graph_spec=graph_spec,
                 )
                 result["onnx_size_bytes"] = onnx_path_quantized.stat().st_size

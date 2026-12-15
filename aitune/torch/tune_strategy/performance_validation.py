@@ -10,6 +10,8 @@ class PerformanceValidationMode(str, Enum):
 
     Attributes:
         ENABLED: Profile performance and reject or fall back from backends that do not beat eager.
+            If the eager baseline fails, profiling strategies select among successful user backends
+            without the eager comparison.
         DIAGNOSTIC: Profile and report performance without using the eager comparison for selection.
         DISABLED: Skip eager-baseline profiling and comparison.
     """
