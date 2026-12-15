@@ -52,6 +52,7 @@ It describes observed leaf changes, not arbitrary Python code.
 | [`_tensor_values_equal`](#aitune-torch-module-forward_effects_spec-_tensor_values_equal) | Compare tensors exactly when a version counter is unavailable. |
 | [`_tensor_version`](#aitune-torch-module-forward_effects_spec-_tensor_version) | Read a version counter, or return None when unavailable. |
 | [`_values_equal`](#aitune-torch-module-forward_effects_spec-_values_equal) | Compare non-tensor leaves by identity, then by equality. |
+| [`identity_mismatch_hint`](#aitune-torch-module-forward_effects_spec-identity_mismatch_hint) | Explain input differences caused solely by object identity. |
 
 ### API
 
@@ -792,6 +793,46 @@ Compare non-tensor leaves by identity, then by equality.
 Identical objects are accepted without inspecting their internal state. Otherwise, equality must
 return a Python bool. Exceptions and other result types, such as elementwise comparison arrays,
 return False so mutation capture conservatively records a replacement.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-module-forward_effects_spec-identity_mismatch_hint">
+
+<CodeBlock links={{"aitune.torch.module.sample_metadata.SampleMetadata":"./sample_metadata.mdx#aitune-torch-module-sample_metadata-SampleMetadata"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.module.forward_effects_spec.identity_mismatch_hint(
+    expected: aitune.torch.module.sample_metadata.SampleMetadata,
+    actual: aitune.torch.module.sample_metadata.SampleMetadata,
+    allow_unrecorded: bool = False
+) -> str
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Explain input differences caused solely by object identity.
+
+**Parameters:**
+
+<ParamField path="expected" type="SampleMetadata">
+[`SampleMetadata`](./sample_metadata.mdx#aitune-torch-module-sample_metadata-SampleMetadata) — Recorded inputs.
+</ParamField>
+
+<ParamField path="actual" type="SampleMetadata">
+[`SampleMetadata`](./sample_metadata.mdx#aitune-torch-module-sample_metadata-SampleMetadata) — Inputs that failed validation or dispatch.
+</ParamField>
+
+<ParamField path="allow_unrecorded" type="bool" default="False">
+Include inputs that may have been ignored during tuning.
+</ParamField>
+
+**Returns:** `str`
+
+A hint for each affected type, or an empty string for other mismatches.
 
 
 </Indent>

@@ -227,6 +227,27 @@ or any weight's last two dimensions are not divisible by the block size.
 
 
 </Indent>
+<Anchor id="aitune-torch-backend-torchao_backend-TorchAOBackend-_compile_options">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.TorchAOBackend._compile_options() -> dict[str, bool | int | str | collections.abc.Callable[..., typing.Any]]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Resolve the compile preset while protecting outputs retained across calls.
+
+**Returns:** `dict[str, bool | int | str | Callable[..., Any]]`
+
+Inductor options for this module.
+
+
+</Indent>
 <Anchor id="aitune-torch-backend-torchao_backend-TorchAOBackend-_deactivate">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
@@ -449,8 +470,8 @@ graph specs with detected dynamic axes, without mutating this config.
 </ParamField>
 
 <ParamField path="mode" type="TorchCompileMode | None" default="'max-autotune'">
-Passed through to ``torch.compile(mode=...)``. Valid presets are ``"default"``,
-``"reduce-overhead"``, ``"max-autotune"``, and ``"max-autotune-no-cudagraphs"``.
+Compile preset. Valid presets are ``"default"``, ``"reduce-overhead"``, ``"max-autotune"``,
+and ``"max-autotune-no-cudagraphs"``. CUDA graphs require Inductor support for cloning live outputs.
 </ParamField>
 
 <ParamField path="quantization" type="QuantizationType | None" default="None">

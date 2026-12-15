@@ -2209,6 +2209,9 @@ Torch models are exported to ONNX; OnnxModule uses its source path directly.
 <ParamField path="_devices" type="list[str] = ['cuda']">
 </ParamField>
 
+<ParamField path="_empty_input_buffers" type="dict[str, Tensor] = &#123;&#125;">
+</ParamField>
+
 <ParamField path="_engine_artifact" type="ArtifactPath | None = None">
 </ParamField>
 
@@ -2834,6 +2837,40 @@ Named input tensors
 **Returns:** `Any`
 
 Model outputs
+
+
+</Indent>
+<Anchor id="aitune-torch-backend-tensorrt-tensorrt_backend-TensorRTBackend-_input_address">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.TensorRTBackend._input_address(
+    name: str,
+    tensor: torch.Tensor
+) -> int
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return the TensorRT binding address for an input and any output that aliases it.
+
+**Parameters:**
+
+<ParamField path="name" type="str">
+Engine input name.
+</ParamField>
+
+<ParamField path="tensor" type="torch.Tensor">
+Input tensor on the execution device.
+</ParamField>
+
+**Returns:** `int`
+
+A non-null device address valid through CUDA graph replay.
 
 
 </Indent>
@@ -3875,6 +3912,27 @@ or any weight's last two dimensions are not divisible by the block size.
 
 
 </Indent>
+<Anchor id="aitune-torch-backend-torchao_backend-TorchAOBackend-_compile_options">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.TorchAOBackend._compile_options() -> dict[str, bool | int | str | collections.abc.Callable[..., typing.Any]]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Resolve the compile preset while protecting outputs retained across calls.
+
+**Returns:** `dict[str, bool | int | str | Callable[..., Any]]`
+
+Inductor options for this module.
+
+
+</Indent>
 <Anchor id="aitune-torch-backend-torchao_backend-TorchAOBackend-_deactivate">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
@@ -4097,8 +4155,8 @@ graph specs with detected dynamic axes, without mutating this config.
 </ParamField>
 
 <ParamField path="mode" type="TorchCompileMode | None" default="'max-autotune'">
-Passed through to ``torch.compile(mode=...)``. Valid presets are ``"default"``,
-``"reduce-overhead"``, ``"max-autotune"``, and ``"max-autotune-no-cudagraphs"``.
+Compile preset. Valid presets are ``"default"``, ``"reduce-overhead"``, ``"max-autotune"``,
+and ``"max-autotune-no-cudagraphs"``. CUDA graphs require Inductor support for cloning live outputs.
 </ParamField>
 
 <ParamField path="quantization" type="QuantizationType | None" default="None">
