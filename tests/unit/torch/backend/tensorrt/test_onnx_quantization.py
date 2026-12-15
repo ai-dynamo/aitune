@@ -43,6 +43,10 @@ def test_modelopt_kwargs_round_trip(tmp_path, mocker):
         onnx_path="model.onnx", output_path=output.as_posix(), quantize_mode="int8", calibration_method=None, **kwargs
     )
 
+    # ModelOpt appends graph-specific exclusions to the list it receives.
+    quantize.call_args.kwargs["nodes_to_exclude"].append("/proj/MatMul")
+    assert restored.modelopt_kwargs == kwargs
+
 
 @pytest.mark.parametrize("key", ["output_path", "quantize_mode", "calibration_method", "calibration_data"])
 def test_modelopt_kwargs_reject_managed_arguments(key):

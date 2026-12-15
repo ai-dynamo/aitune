@@ -4,6 +4,7 @@
 
 import logging
 from collections.abc import Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -203,7 +204,7 @@ class ONNXQuantizer:
             logger.info("Performing %s quantization", config.precision.upper())
 
             quantize_kwargs: dict[str, Any] = {
-                **config.modelopt_kwargs,
+                **deepcopy(config.modelopt_kwargs),
                 "onnx_path": input_onnx_path.as_posix(),
                 "output_path": output_path.as_posix(),
                 "quantize_mode": config.precision,
