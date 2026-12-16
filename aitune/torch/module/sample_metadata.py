@@ -200,7 +200,14 @@ class SampleMetadata:
         return self.describe(InfoLevel.FULL)
 
     def __eq__(self, __value: object) -> bool:
-        """Equality operator."""
+        """Equality operator.
+
+        Args:
+            __value: Other object to compare with this metadata.
+
+        Returns:
+            True when the other metadata selects the same recorded input graph.
+        """
         if not isinstance(__value, type(self)):
             return False
 
@@ -221,7 +228,11 @@ class SampleMetadata:
         return dict(self._other_data) == dict(__value._other_data)
 
     def __hash__(self) -> int:
-        """Compute hash of sample metadata."""
+        """Compute hash of sample metadata.
+
+        Returns:
+            Hash based on graph selection metadata.
+        """
         if self.input_structures:
             return (
                 hash((
@@ -429,6 +440,14 @@ class SampleMetadata:
         """Create SampleMetadata from inputs keyed by forward parameter name.
 
         If strict is True, then other data is also included.
+
+        Args:
+            inputs: Normalized forward arguments used to record the input structure.
+            strict: Whether to include non-tensor values in graph matching.
+            batch_size: Logical batch size associated with the sample.
+
+        Returns:
+            Metadata describing the recorded input call.
         """
         effective_batch_size = cast(int | float, batch_size or global_context.get(BATCH_SIZE_KEY, float("nan")))
         structures = tuple(
