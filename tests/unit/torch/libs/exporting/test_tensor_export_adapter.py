@@ -100,6 +100,7 @@ class DictionaryExportState(AbstractExportState):
             bias: Tensor used as the projected input bias.
             counts: Mutable list of call counters.
         """
+        super().__init__(bias, counts)
         self.bias = bias
         self.counts = counts
 
