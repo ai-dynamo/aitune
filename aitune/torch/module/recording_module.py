@@ -300,7 +300,13 @@ class RecordingModule:
             return definition
         if definition is None:
             axis = rule.axis % len(shape)
-            return (*shape[:axis], dimension, *shape[axis + 1 :])
+            if not dimension.min <= shape[axis] <= dimension.max:
+                raise AITuneUserInputError(
+                    f"Shared dimension {dimension.name!r} for {path!r}, axis {axis} requires "
+                    f"{dimension.min}..{dimension.max}, got {shape[axis]}."
+                )
+            # GraphSpec applies this per-axis override without fixing other inferred axes.
+            return None
         if len(definition) == len(shape) and definition[rule.axis] != dimension:
             raise AITuneUserInputError(
                 f"Use the same DynamicDim for inputs in the shared dimension group: {path!r}, axis {rule.axis}."
