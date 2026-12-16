@@ -65,15 +65,15 @@ the shared executor. Check required validation arguments explicitly.
 
 Before proposing, prototyping, or changing a public API, including examples in design documents:
 
-1. Read [API design](docs/internal/api_design.md) and find the relevant namespaces and signatures in the
-   [generated API inventory](docs/internal/api_inventory.md). Distinguish current exports from proposed names.
+1. Read [API design](docs/internal/api_design.md) and find the relevant namespaces in the
+   [API inventory](docs/internal/api_inventory.md). Follow its links to verify current declarations.
+   Distinguish current exports from proposed names.
 2. Identify which workflows the change affects. Trace [explicit AOT](docs/internal/api_design.md#aot-workflow)
    and [automatic JIT](docs/internal/api_design.md#jit-workflow) separately for shared behavior.
    Distinguish the tuning workflow from the backend's compilation mode.
-3. For backend selection or configuration, consult the [backend inventory](docs/internal/backend_inventory.md).
-   To read just one entry from the current source, use
-   `python3 scripts/generate_api_inventory.py --backend TorchInductorJitBackend` with the exported class name.
-   Check runtime requirements, delegate behavior and validation in the linked source before choosing options.
+3. For backend selection or configuration, use the [backend source index](docs/internal/backend_inventory.md)
+   to find the exported class and its guide. Check configuration fields, runtime requirements, delegate behavior
+   and validation in the source before choosing options.
 4. Follow the links to the implementation, including default resolution and inherited behavior.
    Find an existing example and relevant tests for the high-level and granular paths. If no example
    exists, say so. Use the checked-out source if the inventory is stale.
@@ -91,20 +91,15 @@ user's requirements. Explain the requirement behind each additional setting.
   recording first. Explain that `tune.deferred()` enables tuning on the next normal forward. For an
   unfamiliar workload, start with [JIT inspection](docs/guides/jit_inspect.md).
 
-### Maintaining the inventories
+### Maintaining the API and backend references
 
 - Keep signatures, defaults, capability declarations and option descriptions with their source definitions.
   Update [API design](docs/internal/api_design.md) when ownership or composition changes. For JIT,
   include changes to activation, inspection, readiness, fallback, strategy resolution or rank coordination.
   Keep proposals in their design documents until implemented.
-- When changing backend exports, constraints, dependencies, dynamic shapes, delegate behavior or hardware
-  support, review the usage notes and guide links in [backend_inventory.py](scripts/backend_inventory.py).
-  Check `BACKEND_OPTIONS` and `RELATED` in [the generator](scripts/generate_api_inventory.py) for new supporting
-  types. A freshness check cannot detect a change in behavior described only in prose.
-- After authorized changes affecting either inventory, run `python3 scripts/generate_api_inventory.py`
-  and review both generated Markdown files. Include the affected files with the change. Edit the sources
-  and generator to correct generated content. For a read-only freshness check, use
-  `python3 scripts/generate_api_inventory.py --check`.
+- Use the [docs update skill](.claude/skills/aitune-docs-update/SKILL.md) to refresh the API inventory and
+  backend source index during documentation updates. Read the declarations directly for signatures, defaults and
+  capabilities. Update the backend source index when a backend is added, removed, renamed or moved.
 
 ## Architecture References
 

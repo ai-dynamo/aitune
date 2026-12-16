@@ -18,8 +18,9 @@ providers without compiling a module, use [`KernelOptimizer` directly](../advanc
 
 ## Quick start
 
-By default, the backend evaluates PyTorch Flash Attention, PyTorch cuDNN Attention, and FlashAttention-4 for scaled
-dot-product attention, then builds the optimized module with Torch Inductor JIT:
+The default candidates for scaled dot-product attention are PyTorch cuDNN Attention, PyTorch Flash Attention,
+FlashAttention-3 via Diffusers Hub, and FlashAttention-4. The backend evaluates available candidates, then builds
+the optimized module with Torch Inductor JIT:
 
 ```python
 import torch
@@ -48,9 +49,9 @@ model.tune(device=torch.device("cuda"))
 output = model(*sample)
 ```
 
-CUDA is required for profiling, candidate validation, benchmarking, and GPU delegate builds. FlashAttention-4 is
-evaluated when its optional runtime package is installed; an unavailable or unsupported provider does not prevent the
-remaining candidates from being evaluated.
+CUDA is required for profiling, candidate validation, benchmarking, and GPU delegate builds. FlashAttention-3
+requires a Diffusers installation with Hub backend support. FlashAttention-4 requires its optional runtime package.
+The backend skips unavailable or unsupported providers and continues evaluating the remaining candidates.
 
 ## Configuration
 
@@ -60,7 +61,7 @@ provider or generator.
 
 | Option | Default | Description |
 |---|---:|---|
-| `kernel_providers` | PyTorch Flash, PyTorch cuDNN, FlashAttention-4 | One `KernelProvider` or a list of static providers to evaluate. |
+| `kernel_providers` | Default candidates listed in [Quick start](#quick-start) | One `KernelProvider` or a list of static providers to evaluate. |
 | `kernel_generators` | `None` | One `KernelGenerator` or a list of asynchronous generators to submit. |
 | `provider_min_time_share_percent` | `0.0` | Minimum percentage of profiled CUDA time required before evaluating static providers for a function. |
 | `generator_min_time_share_percent` | `10.0` | Minimum percentage of profiled CUDA time required before submitting generators for a function. |

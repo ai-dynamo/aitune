@@ -4,13 +4,11 @@
 ---
 # How to compose the current AITune API
 
-Start with [the torch exports](../../aitune/torch/__init__.py) and the [generated inventory](api_inventory.md).
-Use the [backend inventory](backend_inventory.md) to compare devices, module formats, build and execution
-modes, shape handling and configuration options. Query one backend directly from the checked-out source
-with `python3 scripts/generate_api_inventory.py --backend TensorRTBackend`.
-Search for the symbol, then follow its source link for behavior. The inventory includes internal package
-exports to help trace dependencies. Check the [user guides](../guides/) and examples for supported usage.
-This guide describes the checked-out library. Design prototypes live outside that API.
+Start with the [API inventory](api_inventory.md) and [torch exports](../../aitune/torch/__init__.py).
+Follow the source links to verify signatures, defaults and supporting types. Use the [backend source index](backend_inventory.md) to find
+implementations and guides for backend capabilities, shape handling and configuration.
+Check the [user guides](../guides/) and examples for supported usage. This guide describes the checked-out
+library. Design prototypes live outside that API.
 
 ## Start with the inference call
 
@@ -32,7 +30,7 @@ should supply the samples. The examples below are alternatives. Start each with 
 | When to tune | Call `ait.tune` explicitly. | Tune eligible modules as they become ready or enable tuning after a recording phase. |
 
 **Workflow and backend compilation are independent.** The workflow controls discovery and timing.
-The [backend inventory](backend_inventory.md) describes how each candidate builds. An explicit AOT run
+The [backend source index](backend_inventory.md) links to the build behavior of each candidate. An explicit AOT run
 can evaluate JIT backends. The [ResNet JIT example](../../tests/functional/pytorch/jit/016_jit_resnet_torchtrt_aot_backend.py)
 uses an AOT backend.
 
@@ -271,14 +269,8 @@ modules remain instrumented when inference runs outside the factory.
   `Module.artifact()`, [Triton](../../aitune/triton/) and [Dynamo](../../aitune/dynamo/) for deployment contracts.
   For multiple ranks, trace [coordination](../../aitune/torch/distributed.py) and the application's launcher.
 
-## Maintain the inventories
+## Maintain the references
 
-Run `python3 scripts/generate_api_inventory.py` from the repository root to regenerate both files.
-Use `--check` for a read-only comparison. Use `--backend CLASS` to print a single entry without writing files.
-The [generator](../../scripts/generate_api_inventory.py) reads source without importing AITune. It follows literal
-package `__all__` lists and includes selected supporting declarations in `RELATED`. Add documented direct
-imports there when they fall outside package exports. Runtime-generated members and third-party defaults
-require separate inspection. The [backend renderer](../../scripts/backend_inventory.py) reads configuration
-fields and their docstrings. It supplements them with curated usage notes about runtime requirements and
-interactions. Review these notes alongside validation and build changes. Add referenced literal aliases to
-`BACKEND_OPTIONS` in the generator. Update this guide when a composition rule or ownership boundary changes.
+Use the [docs update skill](../../.claude/skills/aitune-docs-update/SKILL.md) to compare this guide, the API inventory
+and the backend source index with the current declarations. Update this guide when a composition rule or ownership
+boundary changes.
