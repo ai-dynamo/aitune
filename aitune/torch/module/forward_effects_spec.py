@@ -331,7 +331,7 @@ class ForwardEffectsCapture:
     """
 
     _before: dict[Locator, _InputLeafSnapshot]
-    _structures: tuple[tuple[Locator, Any, InputAdapter, StructureData], ...] = ()
+    _structures: tuple[tuple[tuple[Locator, ...], Any, InputAdapter, StructureData], ...] = ()
 
     @classmethod
     def before_call(
@@ -355,17 +355,20 @@ class ForwardEffectsCapture:
         Returns:
             Pre-call evidence to compare against the live arguments after forward.
         """
-        structures = {
-            id(value): (locator, value, adapter, adapter.snapshot(value))
-            for locator, value, adapter in Locator.find_input_adapters(arguments)
-            if adapter.snapshot is not None
-        }
+        structures: dict[int, tuple[list[Locator], Any, InputAdapter, StructureData]] = {}
+        for locator, value, adapter in Locator.find_input_adapters(arguments):
+            if adapter.snapshot is None:
+                continue
+            if id(value) in structures:
+                structures[id(value)][0].append(locator)
+            else:
+                structures[id(value)] = ([locator], value, adapter, adapter.snapshot(value))
         return cls(
             {
                 locator: _snapshot_leaf(locator, value, snapshot_arguments)
                 for locator, value in Locator.find_leaves(arguments, include_mutation_fields=True)
             },
-            tuple(structures.values()),
+            tuple((tuple(paths), value, adapter, snapshot) for paths, value, adapter, snapshot in structures.values()),
         )
 
     def after_call(
@@ -449,8 +452,10 @@ class ForwardEffectsCapture:
             Recorded structure changes in input traversal order.
         """
         effects = []
-        for locator, value, adapter, snapshot in self._structures:
-            if post_call_nodes.get(locator) is value and adapter.effect is not None:
+        for paths, value, adapter, snapshot in self._structures:
+            # Forward may replace one alias while retaining another path to the same object.
+            locator = next((path for path in paths if post_call_nodes.get(path) is value), None)
+            if locator is not None and adapter.effect is not None:
                 effect = adapter.effect(value, snapshot)
                 if effect is not None:
                     effects.append((locator, adapter.name, effect))

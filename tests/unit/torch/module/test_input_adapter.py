@@ -155,3 +155,54 @@ def test_export_replays_structure_and_shares_non_batch_axes(tmp_path: Path) -> N
     expected = torch.cat((first, following, following), dim=1)
     torch.testing.assert_close(history.streams[0], expected + 1)
     torch.testing.assert_close(history.streams[1], 2 * expected)
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+def test_adapter_metadata_ignores_mapping_insertion_order():
+    """Select one graph for equivalent adapter entries in different dictionary orders."""
+    first, second = FeatureHistory(), FeatureHistory()
+    left = SampleMetadata.from_inputs({"states": {"a": first, "b": second}})
+    right = SampleMetadata.from_inputs({"states": {"b": second, "a": first}})
+    assert left == right
+    assert hash(left) == hash(right)
+    assert len({left, right}) == 1
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+def test_structure_replay_uses_surviving_input_alias(tmp_path: Path):
+    """Create new paths through a surviving alias when forward removes the last alias.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+    """
+
+    class InitializeSurvivingAlias(nn.Module):
+        """Remove one alias and initialize the same object through another path."""
+
+        def forward(self, chunk, states):
+            """Initialize the surviving history.
+
+            Args:
+                chunk: Tensor to save in the history.
+                states: Two aliases to one caller-owned history.
+
+            Returns:
+                The new tensor stored through the surviving alias.
+            """
+            states["b"] = None
+            states["a"].streams.append(chunk + 1)
+            return states["a"].streams[0]
+
+    recorder = RecordingModule(InitializeSurvivingAlias(), "aliased-history", cache_dir_resolver=lambda: tmp_path)
+    chunk = torch.ones(2)
+    recorded = FeatureHistory()
+    recorder(chunk, {"a": recorded, "b": recorded})
+    (graph,) = recorder.graph_specs
+    history = FeatureHistory()
+    states = {"a": history, "b": history}
+    result = graph.restore_outputs((chunk + 1,), {"chunk": chunk, "states": states})
+    assert states["a"] is history
+    assert states["b"] is None
+    assert len(history.streams) == 1
+    assert history.streams[0] is result
+    torch.testing.assert_close(result, chunk + 1)
