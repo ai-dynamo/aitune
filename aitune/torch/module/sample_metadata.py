@@ -162,10 +162,10 @@ class SampleMetadata:
         other_data: tuple[tuple[Locator, Any], ...],
         strict: bool = False,
         llm_phase: Literal["prefill", "decode"] | None = None,
-        container_types: tuple[tuple[Locator, type], ...] = (),
         ordered_mapping_keys: tuple[tuple[Locator, tuple[Any, ...]], ...] = (),
         ordered_mapping_tensor_aliases: tuple[tuple[Locator, tuple[str, ...]], ...] = (),
         input_structures: InputStructures = (),
+        container_types: tuple[tuple[Locator, type], ...] = (),
     ) -> None:
         """Create SampleMetadata from provided tensor data and other data.
 
