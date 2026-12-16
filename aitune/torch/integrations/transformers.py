@@ -42,7 +42,10 @@ def _detect_generation_phase(inputs: dict[str, object]) -> InputPhase | None:
     position = inputs.get("cache_position")
     if not isinstance(position, torch.Tensor) or position.ndim == 0 or position.numel() == 0:
         return None
-    return "prefill" if position[0].item() == 0 else "decode"
+    # Legacy phase dispatch needs this scalar on the host to choose a Python graph key.
+    # Adapter metadata handles dynamic cache structure separately; preserve the legacy policy here.
+    first_position = position[0].item()  # pyrefly: ignore[pytorch-efficiency-lint-item-call]
+    return "prefill" if first_position == 0 else "decode"
 
 
 SampleMetadata.register_phase_detector(_detect_generation_phase)
@@ -97,6 +100,7 @@ try:
     if __version__.split(".", 1)[0] == "5":
         register_dynamic_cache(DynamicCache, DynamicLayer)
 except ImportError:
+    # Transformers is optional, and older versions may not expose the dynamic layer API.
     pass
 
 try:

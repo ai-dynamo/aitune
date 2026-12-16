@@ -325,22 +325,67 @@ class Locator:
             yield field, value, ObjectType.USER_TYPE
 
     @staticmethod
+    def _iter_input_sequence(current: list | tuple):
+        """Visit input sequence entries and independently named instance attributes.
+
+        Args:
+            current: Input sequence.
+
+        Yields:
+            Entry and attribute access paths.
+        """
+        yield from Locator._iter_sequence(current)
+        yield from Locator._iter_container_attributes(current)
+
+    @staticmethod
+    def _iter_input_mapping(current: dict | UserDict):
+        """Visit input mapping entries and independently named instance attributes.
+
+        Args:
+            current: Input mapping.
+
+        Yields:
+            Entry and attribute access paths.
+        """
+        yield from Locator._iter_dict(current)
+        yield from Locator._iter_container_attributes(current)
+
+    @staticmethod
+    def _iter_container_attributes(current: object):
+        """Visit public container state while retaining UserDict backing ownership.
+
+        Args:
+            current: Input container whose instance fields may affect forward.
+
+        Yields:
+            Public instance attributes using attribute access paths.
+        """
+        for name, value in getattr(current, "__dict__", {}).items():
+            if name.startswith("_"):
+                continue
+            # Entries already expose the backing dictionary; aliases must not duplicate tensor inputs.
+            if isinstance(current, UserDict) and (name == "data" or value is current.data):
+                continue
+            yield name, value, ObjectType.USER_TYPE
+
+    @staticmethod
     @cache
-    def _get_iter_handler(obj_type):
+    def _get_iter_handler(obj_type, is_output: bool = False):
         """Get the iter handler for the given object type.
 
         The purpose of this is to cache lookups and speed up the find leaves operation.
 
         Args:
             obj_type: The object type to get the iter handler for.
+            is_output: Whether to retain output container traversal without input attributes.
 
         Returns:
             The iter handler for the given object type.
         """
         if issubclass(obj_type, list | tuple):
-            return Locator._iter_sequence
+            return Locator._iter_sequence if is_output else Locator._iter_input_sequence
         if issubclass(obj_type, dict | UserDict):
-            return Locator._iter_dict
+            return Locator._iter_dict if is_output else Locator._iter_input_mapping
         if dataclasses.is_dataclass(obj_type):
             return Locator._iter_dataclass
         if obj_type in Locator._user_types:
@@ -437,7 +482,7 @@ class Locator:
         if Locator.is_ignored(obj):
             return
 
-        iter_handler = Locator._get_iter_handler(type(obj))
+        iter_handler = Locator._get_iter_handler(type(obj), is_output)
         if not iter_handler:
             # there is only a simple type that is not a container
             if not only_tensors or isinstance(obj, torch.Tensor):
@@ -461,7 +506,7 @@ class Locator:
 
                 path.append((accessor, obj_type))
 
-                child_iter_handler = Locator._get_iter_handler(type(value))
+                child_iter_handler = Locator._get_iter_handler(type(value), is_output)
                 if child_iter_handler:
                     # It is a container, push to stack
                     next_only_tensors = Locator._resolve_only_tensors(type(value), current_only_tensors)
@@ -502,7 +547,7 @@ class Locator:
                 continue
             yield locator, value
 
-            iter_handler = Locator._get_iter_handler(type(value))
+            iter_handler = Locator._get_iter_handler(type(value), is_output)
             if iter_handler is None:
                 continue
             for accessor, child, obj_type in reversed(list(iter_handler(value))):

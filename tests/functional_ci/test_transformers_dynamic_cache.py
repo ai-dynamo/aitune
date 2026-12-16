@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 from torch import nn
-from transformers import DynamicCache
+from transformers import DynamicCache, DynamicLayer
 from transformers.models.llama import LlamaConfig
 
 import aitune.torch as ait
@@ -245,12 +245,14 @@ def _check_updates(model: Callable, device: torch.device, tolerance: Tolerance, 
             if step == 0:
                 value = value.expand(-1, -1, 2, -1)
             previous_layer = cache.layers[0] if cache.layers else None
+            assert previous_layer is None or isinstance(previous_layer, DynamicLayer)
             previous_keys = previous_layer.keys if previous_layer is not None else None
             expected_keys, expected_values, _ = reference(value, reference_cache)
             keys, values, returned_cache = model(value, cache)
             assert returned_cache is cache
             assert cache.get_seq_length() == step + 2
             layer = cache.layers[0]
+            assert isinstance(layer, DynamicLayer)
             if previous_layer is not None:
                 assert layer is previous_layer
             assert keys is layer.keys and values is layer.values
@@ -258,4 +260,7 @@ def _check_updates(model: Callable, device: torch.device, tolerance: Tolerance, 
             tolerance.assert_close(keys, expected_keys)
             tolerance.assert_close(values, expected_values)
         for cache, reference_cache in zip(caches, reference_caches, strict=True):
-            tolerance.assert_close(cache.layers[0].keys, reference_cache.layers[0].keys)
+            actual_layer, reference_layer = cache.layers[0], reference_cache.layers[0]
+            assert isinstance(actual_layer, DynamicLayer)
+            assert isinstance(reference_layer, DynamicLayer)
+            tolerance.assert_close(actual_layer.keys, reference_layer.keys)

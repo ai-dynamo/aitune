@@ -11,7 +11,7 @@ from typing import Any, Literal, cast
 import torch
 
 from aitune.exceptions import AITuneUserInputError
-from aitune.torch.dynamic_shapes import DynamicShapes, ShapeDefinition
+from aitune.torch.dynamic_shapes import DynamicDim, DynamicShapes, ShapeDefinition
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec, InputMutation, TensorMutationPolicy
 from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSignature
 from aitune.torch.module.locator import Locator
@@ -148,6 +148,36 @@ class GraphSpec:
         """Return the explicit shape definition for an input tensor, if configured."""
         return self.dynamic_shapes.get(cast(ForwardInputPath, locator.path))
 
+    def get_shared_input_dimension(self, locator: Locator) -> tuple[int, DynamicDim] | None:
+        """Resolve an adapter's explicit override for one non-batch axis.
+
+        Keep the override separate from a complete ShapeDefinition so unrelated axes retain
+        their recorded bounds instead of becoming static on the first observation.
+
+        Args:
+            locator: Tensor input whose adapter group may have an explicit dimension.
+
+        Returns:
+            The normalized axis and shared dimension, or None without an override.
+        """
+        entry = self.input_spec.input_tensor_rules.get(locator)
+        if entry is None:
+            return None
+        rule, group = entry
+        rank = len(dict(self.input_spec.tensor_data)[locator].shape)
+        if rule.infer_shape_only or rule.axis is None or not -rank <= rule.axis < rank:
+            return None
+        for other, (other_rule, other_group) in self.input_spec.input_tensor_rules.items():
+            definition = self.get_shape_definition(other)
+            if other_group != group or definition is None or other_rule.axis is None:
+                continue
+            if not -len(definition) <= other_rule.axis < len(definition):
+                continue
+            dimension = definition[other_rule.axis]
+            if isinstance(dimension, DynamicDim):
+                return rule.axis % rank, dimension
+        return None
+
     def get_effective_input_shapes(
         self, locator: Locator, tensor_spec: TensorSpec
     ) -> tuple[list[int], list[int], list[int]]:
@@ -158,7 +188,14 @@ class GraphSpec:
         """
         definition = self.get_shape_definition(locator)
         if definition is None:
-            return tensor_spec.min_shape[:], tensor_spec.max_shape[:], tensor_spec.max_shape[:]
+            minimum, optimum, maximum = tensor_spec.min_shape[:], tensor_spec.max_shape[:], tensor_spec.max_shape[:]
+            shared = self.get_shared_input_dimension(locator)
+            if shared is not None:
+                axis, dimension = shared
+                minimum[axis] = dimension.min
+                optimum[axis] = dimension.max if dimension.opt is None else dimension.opt
+                maximum[axis] = dimension.max
+            return minimum, optimum, maximum
 
         min_shape: list[int] = []
         opt_shape: list[int] = []

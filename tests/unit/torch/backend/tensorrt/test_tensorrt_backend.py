@@ -1752,7 +1752,7 @@ def test_build_modelopt_torch_calibrates_on_calibration_samples(mock_tensorrt_co
     mock_quantizer = mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.TorchQuantizer")
     _, onnx_path = _stub_ptq_engine(tmp_path)
     mocker.patch.object(TensorRTBackend, "_export_onnx", return_value=onnx_path)
-    get_profiles = mocker.patch.object(TensorRTBackend, "get_profiles", return_value=[])
+    get_profiles = mocker.patch.object(TensorRTBackend, "get_profiles", autospec=True, return_value=[])
 
     backend = TensorRTBackend()
     model = ToyTorchModel()
@@ -1771,7 +1771,7 @@ def test_build_modelopt_torch_calibrates_on_calibration_samples(mock_tensorrt_co
 
     quantize_kwargs = mock_quantizer.return_value.quantize.call_args.kwargs
     assert list(quantize_kwargs["samples"]) == calibration_samples
-    get_profiles.assert_called_once_with(graph_spec=graph_spec, samples=warmup_samples)
+    get_profiles.assert_called_once_with(backend, graph_spec=graph_spec, samples=warmup_samples)
 
 
 @pytest.mark.parametrize(
@@ -1796,7 +1796,7 @@ def test_build_selects_samples_for_onnx_and_profiles(
     _, onnx_path = _stub_ptq_engine(tmp_path)
     transform = mocker.patch(f"aitune.torch.backend.tensorrt.tensorrt_backend.{method}", return_value=onnx_path)
     mocker.patch.object(TensorRTBackend, "_export_onnx", return_value=onnx_path)
-    get_profiles = mocker.patch.object(TensorRTBackend, "get_profiles", return_value=[])
+    get_profiles = mocker.patch.object(TensorRTBackend, "get_profiles", autospec=True, return_value=[])
     mocker.patch.object(TensorRTBackend, "_activate")
     mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.cuda_set_device")
     mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.move_module_to_device")
@@ -1814,7 +1814,7 @@ def test_build_selects_samples_for_onnx_and_profiles(
         backend._build(model, graph_spec, samples, tmp_path)
 
     assert transform.call_args.kwargs["samples"] is (samples.calibration if uses_calibration else samples)
-    get_profiles.assert_called_once_with(graph_spec=graph_spec, samples=samples)
+    get_profiles.assert_called_once_with(backend, graph_spec=graph_spec, samples=samples)
     assert caplog.text.count("Calibrating on 1 sample") == int(uses_calibration)
 
 
