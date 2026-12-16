@@ -146,6 +146,10 @@ instead of expecting a tuned graph to infer unobserved behavior.
 
 ### Choose a registration method
 
+Concrete list and dictionary subclasses participate in input graph identity. Strict matching also records their
+public instance attributes separately from mapping keys, so a scalar attribute named `scale` stays distinct
+from a tensor stored under the key `"scale"`.
+
 Use ordinary traversal for dicts, lists, and dataclasses. For a custom class with stable tensor paths, use
 `Locator.register_user_type` as with `StaticCache`. Register `mutation_fields` only for Python fields whose
 recorded value must be restored, such as an initialization flag. This does not make Python counters dynamic.
@@ -423,7 +427,8 @@ Locator.register_user_type(
 
 The key returned by `describe` distinguishes empty and initialized calls without recording exact sequence lengths.
 Rules in the same group within one object share their axis size, independent of batch size. Record multiple
-lengths to infer bounds. Use `contiguous=True` on a rule only when the compiled input requires that layout.
+lengths to infer bounds. An explicit `DynamicDim` on one group member applies to the shared axis of other
+members; their unconfigured axes retain bounds inferred from all recorded samples. Use `contiguous=True` on a rule only when the compiled input requires that layout.
 
 The effect callback returns `None` when nothing changes. Replay creates slots before AITune writes the compiled
 tensor results, preserving the caller's history object. Return only scalars or tuples of such data in keys,
