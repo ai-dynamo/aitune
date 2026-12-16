@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+name: Feature request
+description: Propose a focused improvement to AITune.
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Model or application use case
+      description: |
+        If applicable, describe the model or application that would benefit and how you would use
+        AITune with it. Public links and relevant model structure or cache behavior are helpful.
+        If you prefer not to share model details, you can provide a small toy model that illustrates
+        the relevant structure and behavior.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe your application or workflow and the limitation you encounter.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how the feature should work. Include an example of the desired API or workflow if useful.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Describe any workarounds or other approaches you have considered.
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add relevant backend, hardware, performance requirements, or related issues.

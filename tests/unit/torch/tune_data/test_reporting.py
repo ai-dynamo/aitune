@@ -67,7 +67,6 @@ def enable_reporting(mocker, tmp_path):
 def test_snapshot_config_declarative_mode(mocker):
     # given — real AITuneConfig so to_dict() works
     real_config = AITuneConfig()
-    real_config.min_num_samples = 50
     real_config.max_num_samples_stored = 2
     real_config.strict_mode = False
     mocker.patch("aitune.torch.tune_data.reporting.config", real_config)
@@ -76,7 +75,6 @@ def test_snapshot_config_declarative_mode(mocker):
     result = snapshot_config(AITuneMode.DECLARATIVE)
 
     # then — every public attribute of AITuneConfig appears, under its public name
-    assert result["min_num_samples"] == 50
     assert result["max_num_samples_stored"] == 2
     assert result["strict_mode"] is False
     assert result["enable_diffusers_integration"] is True
