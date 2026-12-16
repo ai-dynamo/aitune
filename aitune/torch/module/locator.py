@@ -239,7 +239,7 @@ class Locator:
             yield idx, value, ObjectType.SEQUENCE
 
     @staticmethod
-    def _iter_dict(current: dict):
+    def _iter_dict(current: dict | UserDict):
         """Iterate over a dictionary.
 
         Args:
