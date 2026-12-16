@@ -215,6 +215,16 @@ pipe = ait.load(pipe, "tuned_model.ait")
 # pipe is ready for use
 ```
 
+PyTorch's `state_dict()` only follows registered submodules. If a tuned decoder is reachable
+only through a plain Python object such as `model.service`, `ait.save(model, ...)` skips it.
+AITune raises `AITuneUserInputError` if the resulting state dictionary is empty.
+Save the decoder directly and assign the restored decoder to the fresh model.
+
+```python
+ait.save(model.service.decoder, "decoder.ait")
+fresh_model.service.decoder = ait.load(fresh_model.service.decoder, "decoder.ait")
+```
+
 ## Custom Inference Functions
 
 For complex pipelines, you can provide a custom inference function:
@@ -308,11 +318,9 @@ from aitune.torch import config
 # Set cache directory
 config.cache_dir = "/path/to/cache"
 
-# Set minimum samples for tuning
-config.min_num_samples = 5
-
-# Set maximum stored samples per graph
-config.max_num_samples_stored = 100
+# Set independent limits per graph before recording
+config.max_num_samples_stored = 1  # Regular samples for checks and warmup
+config.max_num_calibration_samples = 100  # Separate inputs for ModelOpt quantization
 
 # Device to move model after tuning; weights that wrap keeps for modules from inspect(..., call_tree=True) stay
 # where they are
@@ -326,6 +334,11 @@ config.strict_mode = True
 config.enable_transformers_integration = True
 config.enable_diffusers_integration = True
 ```
+
+Both limits accept positive integers or `float("inf")` for unlimited storage. If a graph runs fewer
+times than either limit, AITune uses the available calls.
+See [Choosing sample limits for calibration](backends/tensorrt_backend.md#choosing-sample-limits-for-calibration)
+for how the limits affect disk usage and checkpoints.
 
 ### Backend-Specific Configuration
 

@@ -108,6 +108,11 @@ config = TorchAOBackendConfig(
 
 Supported `mode` values follow `torch.compile`: `"default"`, `"reduce-overhead"`, `"max-autotune"`, and `"max-autotune-no-cudagraphs"`.
 
+You can keep outputs across calls, for example in a key/value cache. For `"max-autotune"` and
+`"reduce-overhead"`, TorchAO asks Inductor to copy live outputs before CUDA graph replay can
+overwrite them. If Inductor lacks `triton.cudagraph_trees_generation_cloning`, the backend
+disables CUDA graphs for that module and keeps the other preset options. This can increase inference latency.
+
 ### Filtering Modules
 
 Use `filter_fn` to restrict quantization to compatible submodules. The predicate receives `(module, fqn)` and should return `True` for modules that TorchAO should quantize.

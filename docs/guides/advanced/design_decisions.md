@@ -29,6 +29,12 @@ Inspection takes an additional application run, and its findings reflect the inp
 AITune can isolate a module call and evaluate it with actual application inputs. Different modules can use
 different backends while the surrounding application keeps its existing execution flow.
 
+In the AOT tuning workflow, the caller selects modules, optionally using an `ait.inspect()` report, and
+`ait.wrap()` installs wrappers at the chosen boundaries. In the JIT tuning workflow, AITune intercepts eligible
+modules and records calls as the application runs. Both workflows use `RecordingModule` to capture module calls
+and group samples by graph specification. After tuning, both use `TunedModule` to dispatch calls to a selected
+backend. Different entry points can therefore share the same recording and dispatch behavior.
+
 ## Keep backends and tuning strategies separate
 
 A backend defines how a module is compiled or otherwise optimized and executed. It handles the compiler or runtime,

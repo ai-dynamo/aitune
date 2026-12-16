@@ -9,8 +9,9 @@ from pathlib import Path
 
 import torch
 
+from aitune.torch.distributed import has_distributed_placement, is_distributed_module
 from aitune.torch.integrations import is_integration_distributed_module
-from aitune.torch.utils.module import has_distributed_placement, is_distributed_module, offload
+from aitune.torch.utils.module import offload
 from tests.toy_backends import SleepBackend
 
 _DIFFUSERS_INTEGRATION_PATH = Path(__file__).parents[4] / "aitune" / "torch" / "integrations" / "diffusers.py"

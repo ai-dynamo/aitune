@@ -17,13 +17,13 @@ from aitune.torch.backend import (
     TorchInductorJitBackend,
 )
 from aitune.torch.backend.backend import BuildMode, ExecutionMode, ModuleFormat
+from aitune.torch.distributed import is_distributed_module
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.tune_strategy.latency_budget_strategy import LatencyBudgetStrategy
 from aitune.torch.tune_strategy.max_throughput_strategy import MaxThroughputStrategy
 from aitune.torch.tune_strategy.min_latency_strategy import MinLatencyStrategy
 from aitune.torch.tune_strategy.mixin.find_max_batch_size_mixin import FindMaxBatchSizeMixin
 from aitune.torch.tune_strategy.tune_strategy import TuneStrategy
-from aitune.torch.utils.module import is_distributed_module
 
 Relation = Literal["at_most"]
 Objective = Literal["throughput", "latency"]

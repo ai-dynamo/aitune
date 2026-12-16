@@ -11,14 +11,20 @@ from torch import nn
 from transformers import EncoderDecoderCache, StaticCache, StaticLayer, WhisperConfig
 
 import aitune.torch as ait
-from aitune.torch.backend import Backend, TensorRTBackend, TorchTensorRTAotBackend, TorchTensorRTJitBackend
+from aitune.torch.backend import (
+    Backend,
+    ONNXRuntimeBackend,
+    TensorRTBackend,
+    TorchTensorRTAotBackend,
+    TorchTensorRTJitBackend,
+)
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
-from aitune.torch.task.correctness import CorrectnessTensorShapeError
 from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.known_failures import ENCODER_DECODER_BACKEND_MARKS
 from tests.functional_ci.lifecycle import Tolerance, pinned_strategy
 from tests.functional_ci.models import seeded
 
@@ -27,18 +33,6 @@ HEAD_DIM = 32
 DECODER_LENGTH = 8
 ENCODER_LENGTH = 4
 DECODE_STEPS = 3
-ENCODER_DECODER_BACKEND_MARKS = {
-    "torch-tensorrt-aot": pytest.mark.xfail(
-        reason="Torch-TensorRT AOT fails scalar encoder-decoder cache execution or serialization (aitune#190)",
-        raises=(RuntimeError, IndexError, AssertionError),
-        strict=True,
-    ),
-    "torch-tensorrt-jit": pytest.mark.xfail(
-        reason="Torch-TensorRT JIT changes scalar cache output shapes or loses cache updates (aitune#190)",
-        raises=(CorrectnessTensorShapeError, AssertionError),
-        strict=True,
-    ),
-}
 LAZY_CACHE_BACKEND_MARKS = {
     **ENCODER_DECODER_BACKEND_MARKS,
     "inductor-aot": pytest.mark.xfail(
@@ -222,8 +216,8 @@ def _assert_tuned_graphs(tuned: TunedModule, backend: Backend) -> None:
 
 
 def _cache_tolerance(backend: Backend, default: Tolerance) -> Tolerance:
-    if isinstance(backend, TensorRTBackend):
-        # Standalone TensorRT differs from eager by up to 0.00528 on the CI runner.
+    if isinstance(backend, (ONNXRuntimeBackend, TensorRTBackend)):
+        # Standalone TensorRT and ONNX Runtime CUDA EP differ from eager by up to 0.00528 on the CI runner.
         return Tolerance(rtol=3e-3, atol=6e-3)
     if isinstance(backend, (TorchTensorRTAotBackend, TorchTensorRTJitBackend)):
         return Tolerance(rtol=3e-3, atol=3e-3)
