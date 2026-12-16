@@ -19,12 +19,12 @@ Min latency tune strategy.
 
 <Anchor id="aitune-torch-tune_strategy-min_latency_strategy-MinLatencyProfilingResult">
 
-<CodeBlock showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.task.profiling.metrics.BoundaryLatencies":"../task/profiling/metrics.mdx#aitune-torch-task-profiling-metrics-BoundaryLatencies"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 class aitune.torch.tune_strategy.min_latency_strategy.MinLatencyProfilingResult(
     selected_batch_size: int = 1,
-    latency: float
+    boundary_latencies: aitune.torch.task.profiling.metrics.BoundaryLatencies | None
 )
 ```
 
@@ -40,11 +40,11 @@ class aitune.torch.tune_strategy.min_latency_strategy.MinLatencyProfilingResult(
 Profiling result for min-latency selection.
 
 
-<ParamField path="latency" type="float">
+<ParamField path="boundary_latencies" type="BoundaryLatencies | None = field(repr=False)">
 </ParamField>
 
 <ParamField path="metric" type="float">
-Returns latency as the comparison metric.
+Return the aggregate latency used for selection, reports, and speedup.
 </ParamField>
 
 <ParamField path="selected_batch_size" type="int = 1">
@@ -91,6 +91,26 @@ and the strategy raises if all user backends fail.
 
 <ParamField path="_value_fmt" type="= '.3f'">
 </ParamField>
+<Anchor id="aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy-_boundary_speedup">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MinLatencyStrategy._boundary_speedup(
+    candidate_latency: float,
+    eager_latency: float,
+    candidate_batch_size: int,
+    eager_batch_size: int
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
 <Anchor id="aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy-_get_profiling_config">
 
 <CodeBlock links={{"aitune.torch.task.profiling.ProfilingConfig":"../task/profiling/config.mdx#aitune-torch-task-profiling-config-ProfilingConfig"}} showLineNumbers={false} wordWrap={true}>
@@ -147,7 +167,7 @@ aitune.torch.MinLatencyStrategy._measure(
 
 <Indent>
 
-Profile the backend at the smallest allowed batch size and return latency.
+Profile shape boundaries at the smallest allowed batch size and return latency.
 
 
 </Indent>

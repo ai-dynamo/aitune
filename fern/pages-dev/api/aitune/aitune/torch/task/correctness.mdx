@@ -25,8 +25,6 @@ Correctness checking utilities.
 | [`_check_output_tensor_shapes`](#aitune-torch-task-correctness-_check_output_tensor_shapes) | Check if the output tensor shapes are the same as the original output tensor shapes. |
 | [`_check_post_input_metadata`](#aitune-torch-task-correctness-_check_post_input_metadata) | Check that a backend reproduces the eager module's observable input mutations. |
 | [`_dynamic_shape_boundary_samples`](#aitune-torch-task-correctness-_dynamic_shape_boundary_samples) | Create min/max input samples for dynamic-shape correctness checks. |
-| [`_resize_sample_to_shape`](#aitune-torch-task-correctness-_resize_sample_to_shape) | Resize each tensor input in a sample to the requested TensorSpec shape attribute. |
-| [`_resize_tensor`](#aitune-torch-task-correctness-_resize_tensor) | Resize a tensor by slicing or repeating each axis to match a target shape. |
 | [`check_dynamic_shape_boundary_inference`](#aitune-torch-task-correctness-check_dynamic_shape_boundary_inference) | Check dynamic-shape boundary inference. |
 | [`check_inference_output_correctness`](#aitune-torch-task-correctness-check_inference_output_correctness) | Check recorded-sample output and post-call input correctness. |
 
@@ -252,55 +250,6 @@ aitune.torch.task.correctness._dynamic_shape_boundary_samples(
 <Indent>
 
 Create min/max input samples for dynamic-shape correctness checks.
-
-Note: These samples are intended only for validating min and max shapes. Their tensor values may be
-numerically invalid and can produce NaN or Inf outputs.
-
-
-</Indent>
-
-<Anchor id="aitune-torch-task-correctness-_resize_sample_to_shape">
-
-<CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"../module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec"}} showLineNumbers={false} wordWrap={true}>
-
-```python
-aitune.torch.task.correctness._resize_sample_to_shape(
-    sample: tuple[tuple, dict],
-    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
-    shape_attr: str
-) -> tuple[tuple, dict]
-```
-
-</CodeBlock>
-</Anchor>
-
-<Indent>
-
-Resize each tensor input in a sample to the requested TensorSpec shape attribute.
-
-Note: These samples are intended only for validating min and max shapes. Their tensor values may be
-numerically invalid and can produce NaN or Inf outputs.
-
-
-</Indent>
-
-<Anchor id="aitune-torch-task-correctness-_resize_tensor">
-
-<CodeBlock showLineNumbers={false} wordWrap={true}>
-
-```python
-aitune.torch.task.correctness._resize_tensor(
-    tensor: torch.Tensor,
-    target_shape: list[int]
-) -> torch.Tensor
-```
-
-</CodeBlock>
-</Anchor>
-
-<Indent>
-
-Resize a tensor by slicing or repeating each axis to match a target shape.
 
 Note: These samples are intended only for validating min and max shapes. Their tensor values may be
 numerically invalid and can produce NaN or Inf outputs.

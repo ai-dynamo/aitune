@@ -25,13 +25,12 @@ Max throughput tune strategy.
 
 <Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputProfilingResult">
 
-<CodeBlock showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.task.profiling.metrics.BoundaryLatencies":"../task/profiling/metrics.mdx#aitune-torch-task-profiling-metrics-BoundaryLatencies"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 class aitune.torch.tune_strategy.max_throughput_strategy.MaxThroughputProfilingResult(
     selected_batch_size: int,
-    throughput: float,
-    latency: float
+    boundary_latencies: aitune.torch.task.profiling.metrics.BoundaryLatencies | None
 )
 ```
 
@@ -47,17 +46,14 @@ class aitune.torch.tune_strategy.max_throughput_strategy.MaxThroughputProfilingR
 Profiling result for max-throughput selection.
 
 
-<ParamField path="latency" type="float">
+<ParamField path="boundary_latencies" type="BoundaryLatencies | None = field(repr=False)">
 </ParamField>
 
 <ParamField path="metric" type="float">
-Returns throughput as the comparison metric.
+Return the aggregate throughput used for selection, reports, and speedup.
 </ParamField>
 
 <ParamField path="selected_batch_size" type="int">
-</ParamField>
-
-<ParamField path="throughput" type="float">
 </ParamField>
 <Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputProfilingResult-to_json_dict">
 
@@ -74,7 +70,7 @@ aitune.torch.tune_strategy.max_throughput_strategy.MaxThroughputProfilingResult.
 
 <Indent>
 
-Return throughput and mean latency for the selected batch size.
+Return aggregate throughput and latency for the selected batch size.
 
 
 </Indent>
@@ -120,6 +116,44 @@ select and configure candidates for each module.
 
 <ParamField path="_value_fmt" type="= '.2f'">
 </ParamField>
+<Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy-_boundary_speedup">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MaxThroughputStrategy._boundary_speedup(
+    candidate_latency: float,
+    eager_latency: float,
+    candidate_batch_size: int,
+    eager_batch_size: int
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy-_get_discovery_batch_bound">
+
+<CodeBlock links={{"aitune.torch.task.profiling.profiling.ProfilingResults":"../task/profiling/profiling.mdx#aitune-torch-task-profiling-profiling-ProfilingResults"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MaxThroughputStrategy._get_discovery_batch_bound(
+    selected_batch_size: int,
+    results: aitune.torch.task.profiling.profiling.ProfilingResults
+) -> int
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
 <Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy-_is_better">
 
 <CodeBlock links={{"aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult":"./profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-BackendProfilingResult"}} showLineNumbers={false} wordWrap={true}>
@@ -157,7 +191,7 @@ aitune.torch.MaxThroughputStrategy._measure(
 
 <Indent>
 
-Profiles the backend and returns throughput with the selected batch size.
+Choose a batch using aggregate throughput across the boundary shapes.
 
 
 </Indent>

@@ -48,6 +48,9 @@ Each sample is a serialized ``(args, kwargs)`` pair in a sequentially numbered
 The sample directory must not contain other entries. Iteration loads one sample
 file at a time.
 
+A calibration-only store can be attached through ``calibration``. It is not
+included in checkpoint state.
+
 ``iter_samples(device=...)`` restores CUDA-recorded tensors on the requested
 device. CPU-recorded tensors remain on CPU. Tuning consumers share the completed
 sample files and receive newly loaded sample objects.
@@ -66,6 +69,8 @@ Example:
     tensor([2.])
 
 
+<ParamField path="calibration" type="SampleStore | None = None">
+</ParamField>
 <Anchor id="aitune-torch-module-sample_store-SampleStore-__getitem__">
 
 <CodeBlock links={{"aitune.torch.module.sample_store.Sample":"#aitune-torch-module-sample_store-Sample"}} showLineNumbers={false} wordWrap={true}>
@@ -297,6 +302,26 @@ aitune.torch.module.sample_store.SampleStore.iter_samples(
 <Indent>
 
 Load one sample at a time without retaining the iterator's reference.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-sample_store-SampleStore-replace">
+
+<CodeBlock links={{"aitune.torch.module.sample_store.Sample":"#aitune-torch-module-sample_store-Sample"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.module.sample_store.SampleStore.replace(
+    index: int,
+    sample: aitune.torch.module.sample_store.Sample
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Overwrite an existing sample.
 
 
 </Indent>

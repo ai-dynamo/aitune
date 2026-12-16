@@ -37,7 +37,7 @@ NVIDIA ModelOpt PyTorch quantization module for TensorRT backend.
 
 ```python
 class aitune.torch.backend.TorchQuantizationConfig(
-    quantization_config: aitune.torch.backend.tensorrt.torch_quantization.QuantizationConfig = 'FP8_DEFAULT_CFG',
+    quantization_config: aitune.torch.backend.tensorrt.torch_quantization.QuantizationConfig | dict[str, typing.Any] = 'FP8_DEFAULT_CFG',
     device: str = 'cuda'
 )
 ```
@@ -53,23 +53,19 @@ Configuration for Torch quantization.
 
 **Parameters:**
 
-<ParamField path="quantization_config" type="QuantizationConfig" default="'FP8_DEFAULT_CFG'">
-[`QuantizationConfig`](#aitune-torch-backend-tensorrt-torch_quantization-QuantizationConfig) — ModelOpt quantization configuration name.
+<ParamField path="quantization_config" type="QuantizationConfig | dict[str, Any]" default="'FP8_DEFAULT_CFG'">
+[`QuantizationConfig`](#aitune-torch-backend-tensorrt-torch_quantization-QuantizationConfig) `| dict[str, Any]` — ModelOpt preset name or custom configuration dictionary.
 </ParamField>
 
 <ParamField path="device" type="str" default="'cuda'">
 Target device for quantization (default: "cuda")
 </ParamField>
 
-<ParamField path="verbose">
-Enable verbose logging
-</ParamField>
-
 
 <ParamField path="device" type="str = 'cuda'">
 </ParamField>
 
-<ParamField path="quantization_config" type="QuantizationConfig = 'FP8_DEFAULT_CFG'">
+<ParamField path="quantization_config" type="QuantizationConfig | dict[str, Any] = 'FP8_DEFAULT_CFG'">
 </ParamField>
 <Anchor id="aitune-torch-backend-tensorrt-torch_quantization-TorchQuantizationConfig-__post_init__">
 
@@ -217,7 +213,7 @@ Forward loop function for calibration
 
 ```python
 aitune.torch.backend.tensorrt.torch_quantization.TorchQuantizer._get_quantization_config(
-    config_name: str
+    config_name: str | dict[str, typing.Any]
 ) -> dict[str, typing.Any]
 ```
 
@@ -226,12 +222,12 @@ aitune.torch.backend.tensorrt.torch_quantization.TorchQuantizer._get_quantizatio
 
 <Indent>
 
-Get quantization configuration by name.
+Resolve a preset name or pass a custom configuration through to ModelOpt.
 
 **Parameters:**
 
-<ParamField path="config_name" type="str">
-Name of the quantization configuration
+<ParamField path="config_name" type="str | dict[str, Any]">
+ModelOpt preset name or custom configuration dictionary.
 </ParamField>
 
 **Returns:** `dict[str, Any]`

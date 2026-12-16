@@ -24,6 +24,8 @@ Non-owning integration with an application-managed distributed runtime.
 | [`distributed_cache_dir`](#aitune-torch-distributed-distributed_cache_dir) | Return a reusable topology- and rank-isolated cache path. |
 | [`distributed_context`](#aitune-torch-distributed-distributed_context) | Return the current non-owning distributed context. |
 | [`distributed_output_path`](#aitune-torch-distributed-distributed_output_path) | Return a rank-specific output filename for multi-process execution. |
+| [`has_distributed_placement`](#aitune-torch-distributed-has_distributed_placement) | Return whether a module holds state whose placement the application owns. |
+| [`is_distributed_module`](#aitune-torch-distributed-is_distributed_module) | Return whether a module requires distributed backend execution. |
 | [`resolve_tuning_device`](#aitune-torch-distributed-resolve_tuning_device) | Resolve a tuning device without moving a module or changing CUDA state. |
 
 ### Data
@@ -472,6 +474,55 @@ aitune.torch.distributed.distributed_output_path(
 <Indent>
 
 Return a rank-specific output filename for multi-process execution.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-distributed-has_distributed_placement">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.distributed.has_distributed_placement(
+    module: torch.nn.Module
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return whether a module holds state whose placement the application owns.
+
+DistributedDataParallel wrappers, DTensor parameters or buffers, and modules
+implemented by ``torch.distributed`` must not be moved by AITune. Modules that
+are only recognized by an integration (for example Diffusers context
+parallelism) replicate ordinary tensors on every rank and can be moved between
+the rank device, host memory, and ``meta``.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-distributed-is_distributed_module">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.distributed.is_distributed_module(
+    module: torch.nn.Module
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return whether a module requires distributed backend execution.
+
+DTensor state, modules implemented by ``torch.distributed``, and structures
+recognized by enabled integrations are detected automatically.
 
 
 </Indent>

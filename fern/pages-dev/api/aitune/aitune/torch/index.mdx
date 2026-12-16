@@ -871,11 +871,10 @@ class aitune.torch.LatencyBudgetStrategy(
 
 Searches for max throughput while satisfying a latency budget.
 
-Each backend is profiled across the configured batch-size sweep. For each backend,
-the strategy keeps only batch sizes whose mean latency is less than or equal to
-``latency_budget_ms``, then uses the highest-throughput remaining batch size as
-that backend's score. The selected backend is the one with maximum throughput
-among all latency-compliant candidates.
+Each backend is profiled across the configured batch-size sweep. Both shape
+latencies must be at most ``latency_budget_ms`` before a batch is scored.
+Eligible batches are ranked by aggregate throughput, which is also used in
+reports and speedup. Reported latency is the geometric mean of both boundaries.
 
 TorchEager is profiled as a performance-validation baseline when validation is enabled.
 If no user-provided backend satisfies the latency budget, the strategy raises.
@@ -895,12 +894,50 @@ If no user-provided backend satisfies the latency budget, the strategy raises.
 
 <ParamField path="_value_fmt" type="= '.2f'">
 </ParamField>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_boundary_speedup">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LatencyBudgetStrategy._boundary_speedup(
+    candidate_latency: float,
+    eager_latency: float,
+    candidate_batch_size: int,
+    eager_batch_size: int
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
 <Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_describe_parts">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
 
 ```python
 aitune.torch.LatencyBudgetStrategy._describe_parts() -> list[str]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_get_discovery_batch_bound">
+
+<CodeBlock links={{"aitune.torch.task.profiling.ProfilingResults":"./task/profiling/profiling.mdx#aitune-torch-task-profiling-profiling-ProfilingResults"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LatencyBudgetStrategy._get_discovery_batch_bound(
+    selected_batch_size: int,
+    results: aitune.torch.task.profiling.ProfilingResults
+) -> int
 ```
 
 </CodeBlock>
@@ -1111,6 +1148,44 @@ select and configure candidates for each module.
 
 <ParamField path="_value_fmt" type="= '.2f'">
 </ParamField>
+<Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy-_boundary_speedup">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MaxThroughputStrategy._boundary_speedup(
+    candidate_latency: float,
+    eager_latency: float,
+    candidate_batch_size: int,
+    eager_batch_size: int
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy-_get_discovery_batch_bound">
+
+<CodeBlock links={{"aitune.torch.task.profiling.profiling.ProfilingResults":"./task/profiling/profiling.mdx#aitune-torch-task-profiling-profiling-ProfilingResults"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MaxThroughputStrategy._get_discovery_batch_bound(
+    selected_batch_size: int,
+    results: aitune.torch.task.profiling.profiling.ProfilingResults
+) -> int
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
 <Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy-_is_better">
 
 <CodeBlock links={{"aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult":"./tune_strategy/profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-BackendProfilingResult"}} showLineNumbers={false} wordWrap={true}>
@@ -1148,7 +1223,7 @@ aitune.torch.MaxThroughputStrategy._measure(
 
 <Indent>
 
-Profiles the backend and returns throughput with the selected batch size.
+Choose a batch using aggregate throughput across the boundary shapes.
 
 
 </Indent>
@@ -1212,6 +1287,26 @@ and the strategy raises if all user backends fail.
 
 <ParamField path="_value_fmt" type="= '.3f'">
 </ParamField>
+<Anchor id="aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy-_boundary_speedup">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MinLatencyStrategy._boundary_speedup(
+    candidate_latency: float,
+    eager_latency: float,
+    candidate_batch_size: int,
+    eager_batch_size: int
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
 <Anchor id="aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy-_get_profiling_config">
 
 <CodeBlock links={{"aitune.torch.task.profiling.ProfilingConfig":"./task/profiling/config.mdx#aitune-torch-task-profiling-config-ProfilingConfig"}} showLineNumbers={false} wordWrap={true}>
@@ -1268,7 +1363,7 @@ aitune.torch.MinLatencyStrategy._measure(
 
 <Indent>
 
-Profile the backend at the smallest allowed batch size and return latency.
+Profile shape boundaries at the smallest allowed batch size and return latency.
 
 
 </Indent>
@@ -1435,6 +1530,23 @@ aitune.torch.Module._activate_wrapper()
 </Anchor>
 
 <Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_calibrates">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._calibrates() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return whether any configured tune strategy calibrates.
 
 
 </Indent>
@@ -2365,6 +2477,23 @@ aitune.torch.OneBackendStrategy._tune(
 <Indent>
 
 Tune a torch module with the provided graph specification and samples.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-one_backend_strategy-OneBackendStrategy-calibrates">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.OneBackendStrategy.calibrates() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return whether the configured backend calibrates on recorded samples.
 
 
 </Indent>
@@ -3782,6 +3911,23 @@ The tuned and activated backend.
 **Raises:**
 
 - `RuntimeError`: if the backend fails any check.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-calibrates">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy.calibrates() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return whether this strategy calibrates on recorded samples.
 
 
 </Indent>

@@ -13,6 +13,7 @@ Inplace wrap modules.
 | Name | Description |
 |------|-------------|
 | [`RecordingModule`](#aitune-torch-module-recording_module-RecordingModule) | Module that records samples for tuning. |
+| [`_CalibrationReservoir`](#aitune-torch-module-recording_module-_CalibrationReservoir) | Keep a uniform random sample of a graph's calls with a fixed seed (reservoir sampling). |
 
 ### Data
 
@@ -34,7 +35,8 @@ class aitune.torch.module.recording_module.RecordingModule(
     name: str,
     config: aitune.torch.config.AITuneConfig | None = None,
     dynamic_shapes: aitune.torch.dynamic_shapes.DynamicShapes | None = None,
-    cache_dir_resolver: collections.abc.Callable[[], pathlib.Path]
+    cache_dir_resolver: collections.abc.Callable[[], pathlib.Path],
+    record_calibration_samples: bool = False
 )
 ```
 
@@ -45,6 +47,9 @@ class aitune.torch.module.recording_module.RecordingModule(
 
 Module that records samples for tuning.
 
+
+<ParamField path="_calibration" type="dict[SampleMetadata, _CalibrationReservoir] = &#123;&#125;">
+</ParamField>
 
 <ParamField path="_config" type="= config if config is not None else global_config">
 </ParamField>
@@ -77,12 +82,6 @@ Get the forward signature used to normalize inputs.
 
 <ParamField path="graph_specs" type="list[GraphSpec]">
 Get the graph specs.
-</ParamField>
-
-<ParamField path="is_ready_for_optimization" type="bool">
-Check if the module is ready for tuning.
-
-All graphs would have proper amount of samples.
 </ParamField>
 <Anchor id="aitune-torch-module-recording_module-RecordingModule-__call__">
 
@@ -230,6 +229,51 @@ aitune.torch.module.recording_module.RecordingModule.validate_dynamic_shape_path
 <Indent>
 
 Validate that every configured input path matched a tensor during recording.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-module-recording_module-_CalibrationReservoir">
+
+<CodeBlock links={{"aitune.torch.module.sample_store.SampleStore":"./sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.module.recording_module._CalibrationReservoir(
+    store: aitune.torch.module.sample_store.SampleStore,
+    capacity: int | float
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Keep a uniform random sample of a graph's calls with a fixed seed (reservoir sampling).
+
+
+<ParamField path="_calls_seen" type="= 0">
+</ParamField>
+
+<ParamField path="_random" type="= random.Random(0)">
+</ParamField>
+<Anchor id="aitune-torch-module-recording_module-_CalibrationReservoir-offer">
+
+<CodeBlock links={{"aitune.torch.module.sample_store.Sample":"./sample_store.mdx#aitune-torch-module-sample_store-Sample"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.module.recording_module._CalibrationReservoir.offer(
+    sample: aitune.torch.module.sample_store.Sample
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Record ``sample`` with the probability that keeps every call equally likely.
 
 
 </Indent>

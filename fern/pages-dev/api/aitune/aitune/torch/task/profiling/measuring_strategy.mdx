@@ -43,7 +43,7 @@ Strategy how do the measurement and create a ProfilingResultEvent(s).
 aitune.torch.task.MeasuringStrategy.do_measurement(
     batch_size: int,
     model: collections.abc.Callable,
-    sample: tuple[list, dict],
+    sample: tuple[list | tuple, dict],
     kwargs = {}
 ) -> list[aitune.torch.task.profiling.events.ProfilingResultEvent]
 ```
@@ -67,7 +67,7 @@ Batch size of the measurement.
 Model to measure.
 </ParamField>
 
-<ParamField path="sample" type="tuple[list, dict]">
+<ParamField path="sample" type="tuple[list | tuple, dict]">
 Sample to measure.
 </ParamField>
 
@@ -111,7 +111,7 @@ Strategy to measure execution time.
 aitune.torch.task.ModelExecutionTimeMeasuringStrategy.do_measurement(
     batch_size: int,
     model: collections.abc.Callable,
-    sample: tuple[list, dict],
+    sample: tuple[list | tuple, dict],
     measurement_kwargs = {}
 ) -> list[aitune.torch.task.profiling.events.ProfilingResultEvent]
 ```

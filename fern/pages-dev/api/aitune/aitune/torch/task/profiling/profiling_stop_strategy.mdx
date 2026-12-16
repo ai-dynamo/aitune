@@ -108,6 +108,25 @@ True if the profiling should be stopped, False otherwise.
 
 
 </Indent>
+<Anchor id="aitune-torch-task-profiling-profiling_stop_strategy-ProfilingStopStrategy-should_stop_samples">
+
+<CodeBlock links={{"aitune.torch.task.profiling.events.ProfilingResultEvent":"./events.mdx#aitune-torch-task-profiling-events-ProfilingResultEvent"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.task.profiling.ProfilingStopStrategy.should_stop_samples(
+    samples: collections.abc.Sequence[list[aitune.torch.task.profiling.events.ProfilingResultEvent]]
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Use the caller-designated primary sample after the whole batch is measured.
+
+
+</Indent>
 </Indent>
 
 <Anchor id="aitune-torch-task-profiling-profiling_stop_strategy-ThroughputSaturatedProfilingStopStrategy">

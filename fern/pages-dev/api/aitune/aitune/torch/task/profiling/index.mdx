@@ -21,14 +21,15 @@ title: aitune.torch.task.profiling
 | Name | Description |
 |------|-------------|
 | [`AllSamplesProfilingStopStrategy`](#aitune-torch-task-profiling-profiling_stop_strategy-AllSamplesProfilingStopStrategy) | Strategy to do not stop profiling until all samples are processed. |
+| [`BatchProfilingResults`](#aitune-torch-task-profiling-profiling-BatchProfilingResults) | Measurements of one or more samples at one batch size, in caller-defined order. |
 | [`MeasuringStopStrategy`](#aitune-torch-task-profiling-measuring_stop_strategy-MeasuringStopStrategy) | Strategy when to stop collecting measurements for given batch size. |
 | [`MeasuringStrategy`](#aitune-torch-task-profiling-measuring_strategy-MeasuringStrategy) | Strategy how do the measurement and create a ProfilingResultEvent(s). |
 | [`ModelExecutionTimeMeasuringStrategy`](#aitune-torch-task-profiling-measuring_strategy-ModelExecutionTimeMeasuringStrategy) | Strategy to measure execution time. |
 | [`NumStepsMeasuringStopStrategy`](#aitune-torch-task-profiling-measuring_stop_strategy-NumStepsMeasuringStopStrategy) | Strategy to stop collecting measurements after a given number of steps. |
 | [`ProfilingConfig`](#aitune-torch-task-profiling-config-ProfilingConfig) | Configuration for profiling. |
 | [`ProfilingResultEvent`](#aitune-torch-task-profiling-events-ProfilingResultEvent) | Profiling result event. |
-| [`ProfilingResults`](#aitune-torch-task-profiling-profiling-ProfilingResults) | Profiling results. |
-| [`ProfilingStatus`](#aitune-torch-task-profiling-profiling-ProfilingStatus) | Profiling status. |
+| [`ProfilingResults`](#aitune-torch-task-profiling-profiling-ProfilingResults) | Flat events for existing callers, with complete per-batch sample groups. |
+| [`ProfilingStatus`](#aitune-torch-task-profiling-profiling-ProfilingStatus) | Profiling outcome and any complete batches collected before it finished. |
 | [`ProfilingStopStrategy`](#aitune-torch-task-profiling-profiling_stop_strategy-ProfilingStopStrategy) | Strategy when to stop profiling. |
 | [`StableWindowMeasuringStopStrategy`](#aitune-torch-task-profiling-measuring_stop_strategy-StableWindowMeasuringStopStrategy) | Strategy to stop collecting measurements after a stable sliding window has been collected. |
 | [`ThroughputSaturatedProfilingStopStrategy`](#aitune-torch-task-profiling-profiling_stop_strategy-ThroughputSaturatedProfilingStopStrategy) | Strategy to stop profiling when throughput is saturated. |
@@ -79,6 +80,56 @@ aitune.torch.task.profiling.AllSamplesProfilingStopStrategy.should_stop(
 <Indent>
 
 Check if the profiling should be stopped.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-task-profiling-profiling-BatchProfilingResults">
+
+<CodeBlock links={{"aitune.torch.task.profiling.events.ProfilingResultEvent":"./events.mdx#aitune-torch-task-profiling-events-ProfilingResultEvent"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.task.profiling.BatchProfilingResults(
+    batch_size: int,
+    sample_events: list[list[aitune.torch.task.profiling.events.ProfilingResultEvent]]
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Measurements of one or more samples at one batch size, in caller-defined order.
+
+The first sample is primary for reporting and default saturation decisions.
+The profiler does not assign shape meanings to the remaining samples.
+
+
+<ParamField path="batch_size" type="int">
+</ParamField>
+
+<ParamField path="sample_events" type="list[list[ProfilingResultEvent]]">
+</ParamField>
+<Anchor id="aitune-torch-task-profiling-profiling-BatchProfilingResults-latencies">
+
+<CodeBlock links={{"aitune.torch.task.profiling.measuring_stop_strategy.MeasuringStopStrategy":"./measuring_stop_strategy.mdx#aitune-torch-task-profiling-measuring_stop_strategy-MeasuringStopStrategy"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.task.profiling.BatchProfilingResults.latencies(
+    measuring_stop_strategy: aitune.torch.task.profiling.measuring_stop_strategy.MeasuringStopStrategy
+) -> tuple[float, ...]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Reduce each sample independently using its own warmup or stability window.
 
 
 </Indent>
@@ -182,7 +233,7 @@ Strategy how do the measurement and create a ProfilingResultEvent(s).
 aitune.torch.task.MeasuringStrategy.do_measurement(
     batch_size: int,
     model: collections.abc.Callable,
-    sample: tuple[list, dict],
+    sample: tuple[list | tuple, dict],
     kwargs = {}
 ) -> list[aitune.torch.task.profiling.events.ProfilingResultEvent]
 ```
@@ -206,7 +257,7 @@ Batch size of the measurement.
 Model to measure.
 </ParamField>
 
-<ParamField path="sample" type="tuple[list, dict]">
+<ParamField path="sample" type="tuple[list | tuple, dict]">
 Sample to measure.
 </ParamField>
 
@@ -250,7 +301,7 @@ Strategy to measure execution time.
 aitune.torch.task.ModelExecutionTimeMeasuringStrategy.do_measurement(
     batch_size: int,
     model: collections.abc.Callable,
-    sample: tuple[list, dict],
+    sample: tuple[list | tuple, dict],
     measurement_kwargs = {}
 ) -> list[aitune.torch.task.profiling.events.ProfilingResultEvent]
 ```
@@ -338,7 +389,7 @@ Check if the measurement should be stopped.
 
 ```python
 class aitune.torch.task.ProfilingConfig(
-    batch_sizes: list[int] | collections.abc.Generator[int, None, None],
+    batch_sizes: collections.abc.Sequence[int],
     batching: bool = True,
     measuring_strategy: aitune.torch.task.profiling.measuring_strategy.MeasuringStrategy | None = None,
     measurement_stop_strategy: aitune.torch.task.profiling.measuring_stop_strategy.MeasuringStopStrategy | None = None,
@@ -355,45 +406,26 @@ class aitune.torch.task.ProfilingConfig(
 
 Configuration for profiling.
 
-Note: all profiling configuration strategies are deepcopied before use.
+Each scan copies the profiling stop policy, and each boundary measurement
+copies the measurement stop policy. Their counters and windows are isolated;
+the measuring_strategy instance itself is reused.
 
 
-<ParamField path="batch_sizes" type="list[int] | Generator[int, None, None]">
+<ParamField path="batch_sizes" type="list[int] = list(batch_sizes)">
 List of batch sizes to profile.
 </ParamField>
 
-<ParamField path="batching" type="bool = True">
-Whether profiling should batch samples together.
-</ParamField>
-
-<ParamField path="measurement_stop_strategy" type="MeasuringStopStrategy | None = None">
+<ParamField path="measurement_stop_strategy" type="MeasuringStopStrategy">
 Strategy to stop collecting measurements.
 </ParamField>
 
-<ParamField path="measuring_strategy" type="MeasuringStrategy | None = None">
+<ParamField path="measuring_strategy" type="MeasuringStrategy">
 Strategy to measure the model.
 </ParamField>
 
-<ParamField path="profiling_stop_strategy" type="ProfilingStopStrategy | None = None">
+<ParamField path="profiling_stop_strategy" type="ProfilingStopStrategy">
 Strategy to stop profiling.
 </ParamField>
-<Anchor id="aitune-torch-task-profiling-config-ProfilingConfig-__post_init__">
-
-<CodeBlock showLineNumbers={false} wordWrap={true}>
-
-```python
-aitune.torch.task.ProfilingConfig.__post_init__()
-```
-
-</CodeBlock>
-</Anchor>
-
-<Indent>
-
-Post-init.
-
-
-</Indent>
 </Indent>
 
 <Anchor id="aitune-torch-task-profiling-events-ProfilingResultEvent">
@@ -452,11 +484,12 @@ Timestamp of the measurement.
 
 <Anchor id="aitune-torch-task-profiling-profiling-ProfilingResults">
 
-<CodeBlock links={{"aitune.torch.task.profiling.events.ProfilingResultEvent":"./events.mdx#aitune-torch-task-profiling-events-ProfilingResultEvent"}} showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.task.profiling.events.ProfilingResultEvent":"./events.mdx#aitune-torch-task-profiling-events-ProfilingResultEvent","aitune.torch.task.profiling.profiling.BatchProfilingResults":"#aitune-torch-task-profiling-profiling-BatchProfilingResults"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 class aitune.torch.task.ProfilingResults(
-    entries: list[aitune.torch.task.profiling.events.ProfilingResultEvent] = list()
+    entries: list[aitune.torch.task.profiling.events.ProfilingResultEvent] = list(),
+    batches: list[aitune.torch.task.profiling.profiling.BatchProfilingResults] = list()
 )
 ```
 
@@ -467,11 +500,55 @@ class aitune.torch.task.ProfilingResults(
 
 <Badge>Dataclass</Badge>
 
-Profiling results.
+Flat events for existing callers, with complete per-batch sample groups.
 
+entries preserves the original flat result API. batches retains the grouping
+needed by callers that explicitly profile multiple samples per batch.
+
+
+<ParamField path="batches" type="list[BatchProfilingResults] = field(default_factory=list)">
+</ParamField>
 
 <ParamField path="entries" type="list[ProfilingResultEvent] = field(default_factory=list)">
 </ParamField>
+<Anchor id="aitune-torch-task-profiling-profiling-ProfilingResults-add_batch">
+
+<CodeBlock links={{"aitune.torch.task.profiling.profiling.BatchProfilingResults":"#aitune-torch-task-profiling-profiling-BatchProfilingResults"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.task.ProfilingResults.add_batch(
+    batch: aitune.torch.task.profiling.profiling.BatchProfilingResults
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Retain a complete batch in both the flat and grouped result views.
+
+
+</Indent>
+<Anchor id="aitune-torch-task-profiling-profiling-ProfilingResults-batch_latencies">
+
+<CodeBlock links={{"aitune.torch.task.profiling.measuring_stop_strategy.MeasuringStopStrategy":"./measuring_stop_strategy.mdx#aitune-torch-task-profiling-measuring_stop_strategy-MeasuringStopStrategy"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.task.ProfilingResults.batch_latencies(
+    measuring_stop_strategy: aitune.torch.task.profiling.measuring_stop_strategy.MeasuringStopStrategy
+) -> dict[int, tuple[float, ...]]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return sample means for each batch, supporting original flat-only results.
+
+
+</Indent>
 </Indent>
 
 <Anchor id="aitune-torch-task-profiling-profiling-ProfilingStatus">
@@ -482,7 +559,7 @@ Profiling results.
 class aitune.torch.task.ProfilingStatus(
     status: aitune.torch.task.profiling.profiling.ProfilingStatus.Status,
     error: typing.Any | None = None,
-    results: aitune.torch.task.profiling.profiling.ProfilingResults | None = None
+    results: aitune.torch.task.profiling.profiling.ProfilingResults = ProfilingResults()
 )
 ```
 
@@ -493,13 +570,13 @@ class aitune.torch.task.ProfilingStatus(
 
 <Badge>Dataclass</Badge>
 
-Profiling status.
+Profiling outcome and any complete batches collected before it finished.
 
 
 <ParamField path="error" type="Any | None = None">
 </ParamField>
 
-<ParamField path="results" type="ProfilingResults | None = None">
+<ParamField path="results" type="ProfilingResults = field(default_factory=ProfilingResults)">
 </ParamField>
 
 <ParamField path="status" type="Status">
@@ -552,6 +629,25 @@ Check if the profiling should be stopped.
 **Returns:** `bool`
 
 True if the profiling should be stopped, False otherwise.
+
+
+</Indent>
+<Anchor id="aitune-torch-task-profiling-profiling_stop_strategy-ProfilingStopStrategy-should_stop_samples">
+
+<CodeBlock links={{"aitune.torch.task.profiling.events.ProfilingResultEvent":"./events.mdx#aitune-torch-task-profiling-events-ProfilingResultEvent"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.task.profiling.ProfilingStopStrategy.should_stop_samples(
+    samples: collections.abc.Sequence[list[aitune.torch.task.profiling.events.ProfilingResultEvent]]
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Use the caller-designated primary sample after the whole batch is measured.
 
 
 </Indent>

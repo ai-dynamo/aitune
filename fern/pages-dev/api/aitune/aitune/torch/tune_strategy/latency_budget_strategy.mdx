@@ -14,25 +14,24 @@ Latency budget tune strategy.
 |------|-------------|
 | [`LatencyBudgetProfilingResult`](#aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetProfilingResult) | Profiling result for latency-budget selection. |
 | [`LatencyBudgetStrategy`](#aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy) | Searches for max throughput while satisfying a latency budget. |
-| [`_LatencyBudgetProfilingStopStrategy`](#aitune-torch-tune_strategy-latency_budget_strategy-_LatencyBudgetProfilingStopStrategy) | - |
+| [`_LatencyBudgetProfilingStopStrategy`](#aitune-torch-tune_strategy-latency_budget_strategy-_LatencyBudgetProfilingStopStrategy) | Stop on any sample's budget violation, otherwise consult primary-sample saturation. |
 
 ### Functions
 
 | Name | Description |
 |------|-------------|
-| [`_find_best_latency_budget_candidate`](#aitune-torch-tune_strategy-latency_budget_strategy-_find_best_latency_budget_candidate) | Find the highest-throughput profiled batch size that satisfies the latency budget. |
+| [`_find_best_latency_budget_candidate`](#aitune-torch-tune_strategy-latency_budget_strategy-_find_best_latency_budget_candidate) | Rank batches that meet the budget at both boundaries on all ranks. |
 
 ### API
 
 <Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetProfilingResult">
 
-<CodeBlock showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.task.profiling.metrics.BoundaryLatencies":"../task/profiling/metrics.mdx#aitune-torch-task-profiling-metrics-BoundaryLatencies"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 class aitune.torch.tune_strategy.latency_budget_strategy.LatencyBudgetProfilingResult(
     selected_batch_size: int,
-    throughput: float,
-    latency: float
+    boundary_latencies: aitune.torch.task.profiling.metrics.BoundaryLatencies | None
 )
 ```
 
@@ -48,17 +47,14 @@ class aitune.torch.tune_strategy.latency_budget_strategy.LatencyBudgetProfilingR
 Profiling result for latency-budget selection.
 
 
-<ParamField path="latency" type="float">
+<ParamField path="boundary_latencies" type="BoundaryLatencies | None = field(repr=False)">
 </ParamField>
 
 <ParamField path="metric" type="float">
-Returns throughput as the comparison metric.
+Return the aggregate throughput used for selection, reports, and speedup.
 </ParamField>
 
 <ParamField path="selected_batch_size" type="int">
-</ParamField>
-
-<ParamField path="throughput" type="float">
 </ParamField>
 <Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetProfilingResult-to_json_dict">
 
@@ -75,7 +71,7 @@ aitune.torch.tune_strategy.latency_budget_strategy.LatencyBudgetProfilingResult.
 
 <Indent>
 
-Returns strategy result fields for latency-budget profiling.
+Return aggregate throughput and latency for the selected batch size.
 
 
 </Indent>
@@ -102,11 +98,10 @@ class aitune.torch.LatencyBudgetStrategy(
 
 Searches for max throughput while satisfying a latency budget.
 
-Each backend is profiled across the configured batch-size sweep. For each backend,
-the strategy keeps only batch sizes whose mean latency is less than or equal to
-``latency_budget_ms``, then uses the highest-throughput remaining batch size as
-that backend's score. The selected backend is the one with maximum throughput
-among all latency-compliant candidates.
+Each backend is profiled across the configured batch-size sweep. Both shape
+latencies must be at most ``latency_budget_ms`` before a batch is scored.
+Eligible batches are ranked by aggregate throughput, which is also used in
+reports and speedup. Reported latency is the geometric mean of both boundaries.
 
 TorchEager is profiled as a performance-validation baseline when validation is enabled.
 If no user-provided backend satisfies the latency budget, the strategy raises.
@@ -126,12 +121,50 @@ If no user-provided backend satisfies the latency budget, the strategy raises.
 
 <ParamField path="_value_fmt" type="= '.2f'">
 </ParamField>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_boundary_speedup">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LatencyBudgetStrategy._boundary_speedup(
+    candidate_latency: float,
+    eager_latency: float,
+    candidate_batch_size: int,
+    eager_batch_size: int
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
 <Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_describe_parts">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
 
 ```python
 aitune.torch.LatencyBudgetStrategy._describe_parts() -> list[str]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_get_discovery_batch_bound">
+
+<CodeBlock links={{"aitune.torch.task.profiling.ProfilingResults":"../task/profiling/profiling.mdx#aitune-torch-task-profiling-profiling-ProfilingResults"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LatencyBudgetStrategy._get_discovery_batch_bound(
+    selected_batch_size: int,
+    results: aitune.torch.task.profiling.ProfilingResults
+) -> int
 ```
 
 </CodeBlock>
@@ -276,6 +309,9 @@ class aitune.torch.tune_strategy.latency_budget_strategy._LatencyBudgetProfiling
 
 **Bases:** [ProfilingStopStrategy](../task/profiling/profiling_stop_strategy.mdx#aitune-torch-task-profiling-profiling_stop_strategy-ProfilingStopStrategy)
 
+Stop on any sample's budget violation, otherwise consult primary-sample saturation.
+
+
 <ParamField path="base_strategy" type="ProfilingStopStrategy">
 </ParamField>
 
@@ -299,18 +335,38 @@ aitune.torch.tune_strategy.latency_budget_strategy._LatencyBudgetProfilingStopSt
 
 <Indent>
 
+Apply the same policy to a single-shape caller.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-_LatencyBudgetProfilingStopStrategy-should_stop_samples">
+
+<CodeBlock links={{"aitune.torch.task.profiling.events.ProfilingResultEvent":"../task/profiling/events.mdx#aitune-torch-task-profiling-events-ProfilingResultEvent"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.tune_strategy.latency_budget_strategy._LatencyBudgetProfilingStopStrategy.should_stop_samples(
+    samples: collections.abc.Sequence[list[aitune.torch.task.profiling.events.ProfilingResultEvent]]
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Require every sample to meet the budget; saturation uses the primary one.
+
 
 </Indent>
 </Indent>
 
 <Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-_find_best_latency_budget_candidate">
 
-<CodeBlock links={{"aitune.torch.task.profiling.events.ProfilingResultEvent":"../task/profiling/events.mdx#aitune-torch-task-profiling-events-ProfilingResultEvent","aitune.torch.task.profiling.measuring_stop_strategy.MeasuringStopStrategy":"../task/profiling/measuring_stop_strategy.mdx#aitune-torch-task-profiling-measuring_stop_strategy-MeasuringStopStrategy","aitune.torch.tune_strategy.latency_budget_strategy.LatencyBudgetProfilingResult":"#aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetProfilingResult"}} showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.task.profiling.metrics.BoundaryLatencies":"../task/profiling/metrics.mdx#aitune-torch-task-profiling-metrics-BoundaryLatencies","aitune.torch.tune_strategy.latency_budget_strategy.LatencyBudgetProfilingResult":"#aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetProfilingResult"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 aitune.torch.tune_strategy.latency_budget_strategy._find_best_latency_budget_candidate(
-    profiling_results: list[aitune.torch.task.profiling.events.ProfilingResultEvent],
-    measuring_stop_strategy: aitune.torch.task.profiling.measuring_stop_strategy.MeasuringStopStrategy,
+    gathered_latencies: list[dict[int, aitune.torch.task.profiling.metrics.BoundaryLatencies]],
     latency_budget_ms: float
 ) -> aitune.torch.tune_strategy.latency_budget_strategy.LatencyBudgetProfilingResult | None
 ```
@@ -320,7 +376,7 @@ aitune.torch.tune_strategy.latency_budget_strategy._find_best_latency_budget_can
 
 <Indent>
 
-Find the highest-throughput profiled batch size that satisfies the latency budget.
+Rank batches that meet the budget at both boundaries on all ranks.
 
 
 </Indent>

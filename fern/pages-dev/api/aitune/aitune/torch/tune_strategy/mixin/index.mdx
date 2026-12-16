@@ -51,6 +51,26 @@ Note:
 
 <ParamField path="_find_max_batch_size_backend_class" type="type[Backend] = TorchEagerBackend">
 </ParamField>
+<Anchor id="aitune-torch-tune_strategy-mixin-find_max_batch_size_mixin-FindMaxBatchSizeMixin-_get_discovery_batch_bound">
+
+<CodeBlock links={{"aitune.torch.task.profiling.ProfilingResults":"../../task/profiling/profiling.mdx#aitune-torch-task-profiling-profiling-ProfilingResults"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.tune_strategy.mixin.FindMaxBatchSizeMixin._get_discovery_batch_bound(
+    selected_batch_size: int,
+    results: aitune.torch.task.profiling.ProfilingResults
+) -> int
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Use the discovery winner as the graph bound unless the strategy needs the wider sweep.
+
+
+</Indent>
 <Anchor id="aitune-torch-tune_strategy-mixin-find_max_batch_size_mixin-FindMaxBatchSizeMixin-_pre_tune">
 
 <CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"../../module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"../../module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>

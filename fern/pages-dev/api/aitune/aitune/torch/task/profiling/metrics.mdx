@@ -8,17 +8,162 @@ Metrics for profiling.
 
 ## Module Contents
 
+### Classes
+
+| Name | Description |
+|------|-------------|
+| [`BoundaryLatencies`](#aitune-torch-task-profiling-metrics-BoundaryLatencies) | Mean latencies in milliseconds at the two shapes of a single batch. |
+
 ### Functions
 
 | Name | Description |
 |------|-------------|
+| [`aggregate_throughput_per_batch_size`](#aitune-torch-task-profiling-metrics-aggregate_throughput_per_batch_size) | Rank scalar batch-throughput scores by the worst rank, breaking ties by batch size. |
 | [`get_batch_size`](#aitune-torch-task-profiling-metrics-get_batch_size) | Get batch size from profiling results. |
 | [`get_latency`](#aitune-torch-task-profiling-metrics-get_latency) | Get mean latency from profiling results. |
+| [`get_matching_batch_sizes`](#aitune-torch-task-profiling-metrics-get_matching_batch_sizes) | Return the profiled batch sizes and raise if any rank measured a different set. |
 | [`get_mean_executions_per_second`](#aitune-torch-task-profiling-metrics-get_mean_executions_per_second) | Get execution time per second from profiling results. |
 | [`get_throughput`](#aitune-torch-task-profiling-metrics-get_throughput) | Get throughput from profiling results. |
 | [`is_throughput_saturated`](#aitune-torch-task-profiling-metrics-is_throughput_saturated) | Validate if throughput saturated between consecutive samples. |
+| [`throughput_speedup`](#aitune-torch-task-profiling-metrics-throughput_speedup) | Compare throughput at each backend's selected batch size. |
 
 ### API
+
+<Anchor id="aitune-torch-task-profiling-metrics-BoundaryLatencies">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.task.profiling.metrics.BoundaryLatencies(
+    min_shape: float,
+    max_shape: float
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Mean latencies in milliseconds at the two shapes of a single batch.
+
+Static shapes have equal values. The aggregate latency is their geometric
+mean, so one sample and two boundary samples use the same calculation.
+Raw boundary latencies remain available for independent validation.
+
+
+<ParamField path="latency" type="float">
+Return the aggregate latency used for selection, reports, and speedup.
+</ParamField>
+
+<ParamField path="max_shape" type="float">
+</ParamField>
+
+<ParamField path="min_shape" type="float">
+</ParamField>
+<Anchor id="aitune-torch-task-profiling-metrics-BoundaryLatencies-from_samples">
+
+<CodeBlock links={{"aitune.torch.task.profiling.metrics.BoundaryLatencies":"#aitune-torch-task-profiling-metrics-BoundaryLatencies"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.task.profiling.metrics.BoundaryLatencies.from_samples(
+    latencies: tuple[float, ...]
+) -> aitune.torch.task.profiling.metrics.BoundaryLatencies
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>classmethod</Badge>
+
+Interpret the boundary workflow's primary sample and optional maximum sample.
+
+
+</Indent>
+<Anchor id="aitune-torch-task-profiling-metrics-BoundaryLatencies-throughput">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.task.profiling.metrics.BoundaryLatencies.throughput(
+    batch_size: int
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return aggregate throughput for selection, reports, and speedup.
+
+Both shapes use the same batch size, so the geometric mean of their
+throughputs equals batch_size / geometric_mean(latencies). Convert the
+millisecond latencies to samples per second.
+
+
+</Indent>
+<Anchor id="aitune-torch-task-profiling-metrics-BoundaryLatencies-worst_across_ranks">
+
+<CodeBlock links={{"aitune.torch.task.profiling.metrics.BoundaryLatencies":"#aitune-torch-task-profiling-metrics-BoundaryLatencies"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.task.profiling.metrics.BoundaryLatencies.worst_across_ranks(
+    latencies: collections.abc.Sequence[aitune.torch.task.profiling.metrics.BoundaryLatencies]
+) -> aitune.torch.task.profiling.metrics.BoundaryLatencies
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>classmethod</Badge>
+
+Return the slowest latency at each shape, which may come from different ranks.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-task-profiling-metrics-aggregate_throughput_per_batch_size">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.task.profiling.metrics.aggregate_throughput_per_batch_size(
+    gathered_throughputs: list[dict[int, float]]
+) -> list[tuple[int, float]]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Rank scalar batch-throughput scores by the worst rank, breaking ties by batch size.
+
+**Parameters:**
+
+<ParamField path="gathered_throughputs" type="list[dict[int, float]]">
+One batch-size-to-throughput mapping per rank. Each
+rank must have measured the same batch sizes.
+</ParamField>
+
+**Returns:** `list[tuple[int, float]]`
+
+Batch size and worst-rank throughput pairs, ordered by decreasing
+
+**Raises:**
+
+- `RuntimeError`: If ranks report different sets of batch sizes.
+
+
+</Indent>
 
 <Anchor id="aitune-torch-task-profiling-metrics-get_batch_size">
 
@@ -76,6 +221,26 @@ Get mean latency from profiling results.
 **Returns:** `float`
 
 Mean latency in milliseconds.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-task-profiling-metrics-get_matching_batch_sizes">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.task.profiling.metrics.get_matching_batch_sizes(
+    gathered_measurements: collections.abc.Sequence[collections.abc.Mapping[int, object]]
+) -> set[int]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return the profiled batch sizes and raise if any rank measured a different set.
 
 
 </Indent>
@@ -181,6 +346,31 @@ Minimum relative throughput gain required to continue profiling.
 **Returns:** `bool`
 
 True when throughput saturated between consecutive samples.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-task-profiling-metrics-throughput_speedup">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.task.profiling.metrics.throughput_speedup(
+    candidate_latency: float,
+    eager_latency: float,
+    candidate_batch_size: int,
+    eager_batch_size: int
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Compare throughput at each backend's selected batch size.
+
+Both latencies use the same units, so the conversion to seconds cancels out.
 
 
 </Indent>

@@ -19,9 +19,13 @@ class attributes and implementing a small set of hooks; ``MaxThroughputStrategy`
 | Name | Description |
 |------|-------------|
 | [`BackendPerfResult`](#aitune-torch-tune_strategy-profiling_tune_strategy-BackendPerfResult) | Profiled metric and speedup result for a single backend. |
-| [`BackendProfilingResult`](#aitune-torch-tune_strategy-profiling_tune_strategy-BackendProfilingResult) | Profiled backend result returned by profiling strategies. |
+| [`BackendProfilingResult`](#aitune-torch-tune_strategy-profiling_tune_strategy-BackendProfilingResult) | A selected batch's metric and boundary measurements for validation. |
 | [`ProfilingTuneStrategy`](#aitune-torch-tune_strategy-profiling_tune_strategy-ProfilingTuneStrategy) | Base class for strategies that select a backend by a profiled metric. |
 | [`_TuneCandidate`](#aitune-torch-tune_strategy-profiling_tune_strategy-_TuneCandidate) | - |
+
+### Data
+
+[`_MIN_BOUNDARY_SPEEDUP`](#aitune-torch-tune_strategy-profiling_tune_strategy-_MIN_BOUNDARY_SPEEDUP)
 
 ### API
 
@@ -67,11 +71,12 @@ Profiled metric and speedup result for a single backend.
 
 <Anchor id="aitune-torch-tune_strategy-profiling_tune_strategy-BackendProfilingResult">
 
-<CodeBlock showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.task.profiling.metrics.BoundaryLatencies":"../task/profiling/metrics.mdx#aitune-torch-task-profiling-metrics-BoundaryLatencies"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 class aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult(
-    selected_batch_size: int
+    selected_batch_size: int,
+    boundary_latencies: aitune.torch.task.profiling.metrics.BoundaryLatencies | None = None
 )
 ```
 
@@ -82,8 +87,11 @@ class aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult(
 
 <Badge>Dataclass</Badge> <Badge>Abstract</Badge>
 
-Profiled backend result returned by profiling strategies.
+A selected batch's metric and boundary measurements for validation.
 
+
+<ParamField path="boundary_latencies" type="BoundaryLatencies | None = field(default=None, repr=False)">
+</ParamField>
 
 <ParamField path="metric" type="float">
 Returns the scalar metric used to compare candidates.
@@ -190,6 +198,30 @@ aitune.torch.tune_strategy.profiling_tune_strategy.ProfilingTuneStrategy._aggreg
 <Indent>
 
 Aggregate profiling results into a deterministic distributed result.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-profiling_tune_strategy-ProfilingTuneStrategy-_boundary_speedup">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.tune_strategy.profiling_tune_strategy.ProfilingTuneStrategy._boundary_speedup(
+    candidate_latency: float,
+    eager_latency: float,
+    candidate_batch_size: int,
+    eager_batch_size: int
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Compare one measured boundary using the strategy's performance metric.
+
+Strategies that attach boundary measurements must supply this comparison.
 
 
 </Indent>
@@ -377,6 +409,30 @@ Measure locally and return an aggregated result only if every rank succeeds.
 
 
 </Indent>
+<Anchor id="aitune-torch-tune_strategy-profiling_tune_strategy-ProfilingTuneStrategy-_passes_boundary_validation">
+
+<CodeBlock links={{"aitune.torch.task.profiling.metrics.BoundaryLatencies":"../task/profiling/metrics.mdx#aitune-torch-task-profiling-metrics-BoundaryLatencies"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.tune_strategy.profiling_tune_strategy.ProfilingTuneStrategy._passes_boundary_validation(
+    batch_size: int,
+    latencies: aitune.torch.task.profiling.metrics.BoundaryLatencies
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Compare both boundaries against eager after measurements are available.
+
+Keep main's baseline policy: compare with eager's selected result. The
+caller records this outcome in every comparison mode; only enabled mode
+excludes a failing result from selection.
+
+
+</Indent>
 <Anchor id="aitune-torch-tune_strategy-profiling_tune_strategy-ProfilingTuneStrategy-_post_tune">
 
 <CodeBlock links={{"aitune.torch.backend.Backend":"../backend/backend.mdx#aitune-torch-backend-backend-Backend","aitune.torch.module.graph_spec.GraphSpec":"../module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"../module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
@@ -439,7 +495,12 @@ aitune.torch.tune_strategy.profiling_tune_strategy.ProfilingTuneStrategy._record
 
 <Indent>
 
-Records and returns the eager comparison so profiling logs use the same speedup.
+Record eager speedup and the separate boundary-validation outcome.
+
+Each strategy calculates speedup from the same metric used in reports.
+When both results include boundaries, require each boundary to reach the
+validation threshold independently of the reported speedup.
+The caller applies that gate only in enabled mode, after reporting.
 
 
 </Indent>
@@ -574,6 +635,8 @@ Set how eager-baseline performance data affects backend selection.
 <ParamField path="mode" type="PerformanceValidationMode | str | bool" default="PerformanceValidationMode.ENABLED">
 [`PerformanceValidationMode`](./performance_validation.mdx#aitune-torch-tune_strategy-performance_validation-PerformanceValidationMode) `| str | bool` — ``ENABLED`` applies the eager comparison as a selection gate, ``DIAGNOSTIC`` records the
 comparison without affecting selection, and ``DISABLED`` skips eager-baseline profiling.
+If eager baseline profiling fails in ``ENABLED`` mode, the strategy logs the failure
+and selects among successful user backends without the eager comparison.
 For compatibility, ``True`` maps to ``ENABLED`` and ``False`` maps to ``DISABLED``.
 </ParamField>
 
@@ -622,3 +685,15 @@ class aitune.torch.tune_strategy.profiling_tune_strategy._TuneCandidate(
 <ParamField path="result" type="BackendProfilingResult">
 </ParamField>
 </Indent>
+
+<Anchor id="aitune-torch-tune_strategy-profiling_tune_strategy-_MIN_BOUNDARY_SPEEDUP">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.tune_strategy.profiling_tune_strategy._MIN_BOUNDARY_SPEEDUP = 0.95
+```
+
+</CodeBlock>
+</Anchor>
+

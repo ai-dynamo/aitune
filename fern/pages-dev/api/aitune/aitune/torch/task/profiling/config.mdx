@@ -22,7 +22,7 @@ Profiling configuration.
 
 ```python
 class aitune.torch.task.ProfilingConfig(
-    batch_sizes: list[int] | collections.abc.Generator[int, None, None],
+    batch_sizes: collections.abc.Sequence[int],
     batching: bool = True,
     measuring_strategy: aitune.torch.task.profiling.measuring_strategy.MeasuringStrategy | None = None,
     measurement_stop_strategy: aitune.torch.task.profiling.measuring_stop_strategy.MeasuringStopStrategy | None = None,
@@ -39,43 +39,24 @@ class aitune.torch.task.ProfilingConfig(
 
 Configuration for profiling.
 
-Note: all profiling configuration strategies are deepcopied before use.
+Each scan copies the profiling stop policy, and each boundary measurement
+copies the measurement stop policy. Their counters and windows are isolated;
+the measuring_strategy instance itself is reused.
 
 
-<ParamField path="batch_sizes" type="list[int] | Generator[int, None, None]">
+<ParamField path="batch_sizes" type="list[int] = list(batch_sizes)">
 List of batch sizes to profile.
 </ParamField>
 
-<ParamField path="batching" type="bool = True">
-Whether profiling should batch samples together.
-</ParamField>
-
-<ParamField path="measurement_stop_strategy" type="MeasuringStopStrategy | None = None">
+<ParamField path="measurement_stop_strategy" type="MeasuringStopStrategy">
 Strategy to stop collecting measurements.
 </ParamField>
 
-<ParamField path="measuring_strategy" type="MeasuringStrategy | None = None">
+<ParamField path="measuring_strategy" type="MeasuringStrategy">
 Strategy to measure the model.
 </ParamField>
 
-<ParamField path="profiling_stop_strategy" type="ProfilingStopStrategy | None = None">
+<ParamField path="profiling_stop_strategy" type="ProfilingStopStrategy">
 Strategy to stop profiling.
 </ParamField>
-<Anchor id="aitune-torch-task-profiling-config-ProfilingConfig-__post_init__">
-
-<CodeBlock showLineNumbers={false} wordWrap={true}>
-
-```python
-aitune.torch.task.ProfilingConfig.__post_init__()
-```
-
-</CodeBlock>
-</Anchor>
-
-<Indent>
-
-Post-init.
-
-
-</Indent>
 </Indent>

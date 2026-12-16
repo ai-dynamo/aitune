@@ -92,13 +92,9 @@ import aitune.torch as ait
 ait.config.strict_mode = False  # by default this is turned on.
 ```
 
-- For a particular graph, there is only a limited number of samples collected to limit memory usage. This threshold can be set with:
-
-```python
-import aitune.torch as ait
-
-ait.config.max_num_samples_stored = 10
-```
+AITune observes every recorded call for graph discovery. By default, it keeps the first input sample per
+graph for correctness checks and warmup. A calibrating TensorRT backend can use up to 100 calls per graph
+in a separate calibration set. See [Choosing sample limits for calibration](../backends/tensorrt_backend.md#choosing-sample-limits-for-calibration).
 
 Each unique graph is represented by a `GraphSpec` containing:
 
@@ -172,7 +168,7 @@ Performance validation has three modes:
 
 | Mode | Eager baseline | Comparison metrics | Effect on backend selection |
 |---|---|---|---|
-| `ENABLED` (default) | Profiled | Reported | The eager comparison is used as a selection gate. |
+| `ENABLED` (default) | Profiled | Reported when available | Uses the eager comparison as a selection gate when the baseline succeeds. |
 | `DIAGNOSTIC` | Profiled | Reported | The comparison is recorded but does not affect selection. |
 | `DISABLED` | Skipped | Not reported | Backend selection is independent of eager. |
 
@@ -209,11 +205,49 @@ does not exceed the eager baseline by the configured threshold. The default thre
 `min_speedup_threshold_percent`.
 
 For `MaxThroughputStrategy`, `MinLatencyStrategy`, and `LatencyBudgetStrategy`, `ENABLED` includes eager in the final
-selection decision. `DIAGNOSTIC` records the eager comparison but selects the best successful user backend.
+selection decision. If the eager baseline fails to build or profile, AITune logs the failure and selects among
+successful user backends without the eager comparison. `DIAGNOSTIC` records the eager comparison but selects the
+best successful user backend.
 `DISABLED` skips eager profiling and also selects among successful user backends only.
+
+The profiler can measure one or more caller-prepared samples within each batch size. `profile()` and
+`profile_backend()` keep their original single-sample defaults. A backend caller can explicitly provide a
+`sample_preparer` to expand the recorded input into a group of samples; the profiler measures that group in order.
+The first sample is primary for default saturation decisions.
+
+`MaxThroughputStrategy`, `MinLatencyStrategy`, and `LatencyBudgetStrategy` explicitly prepare minimum and maximum
+recorded non-batch shapes, with minimum first. Identical shapes produce one sample. Profiling retains the measurements
+normally; at backend comparison time, enabled validation
+requires both boundary speedups to reach at least 0.95 relative to the matching boundary of eager's selected result.
+Rejected backends retain their reported metrics and speedup. Diagnostic mode records the same comparison without
+excluding the backend. Latency-budget tuning requires both latencies to satisfy the budget before scoring a batch.
+Batches and eligible backends are ranked by geometric-mean throughput or latency.
+Geometric-mean batch ranking belongs to the tuning strategy. The shared max-batch discovery helper continues
+to choose its batch using min-shape throughput.
+Selection, reported metrics, and speedups use the same aggregate measurements.
+Saturation uses only minimum-shape measurements, after both shapes are collected;
+either shape exceeding the latency budget on any rank stops a latency-budget scan on all ranks.
+Saturation decisions continue to use rank zero's measurements.
+The existing flat `ProfilingResults.entries` remains available. Grouped measurements are in `ProfilingResults.batches`;
+each `BatchProfilingResults` contains its `batch_size` and `sample_events`, one event list per input sample. A batch is
+retained only after every supplied sample has been measured. Warmup and stability windows are applied independently
+to each sample. Shape-specific interpretation and combined scoring belong to the strategy, not the profiler.
 
 In `DIAGNOSTIC` mode, profiling strategies can still use eager as a fallback when no user backend succeeds. The mode
 prevents performance comparison from affecting selection; it does not remove the available fallback.
+
+`MinLatencyStrategy` uses one aggregate latency for selection, reports, and speedup. For a single input shape, this
+is the measured latency; for minimum and maximum shapes, it is their geometric mean. Speedup is the eager aggregate
+latency divided by the backend aggregate latency. For example, boundary speedups of `2x` and `0.5x` produce a speedup
+of `1.00x`. Performance validation checks each boundary independently, so the geometric mean cannot hide a boundary
+regression.
+
+`MaxThroughputStrategy` and `LatencyBudgetStrategy` follow the same aggregation rule at each batch size. Throughput
+is the batch size times 1000 divided by the aggregate latency in milliseconds. They select the batch and backend with the highest
+aggregate throughput and uses that value for reports and speedup. The reported `latency` is the aggregate latency
+at the selected batch size. Eager and candidate results may select different batch sizes; speedup compares their
+aggregate throughputs, while validation checks throughput at each boundary independently. In distributed tuning,
+all three strategies take the slowest rank at each boundary before calculating the aggregate metric.
 
 `ENABLED` and `DIAGNOSTIC` add the cost of building and profiling the eager baseline. Tuning telemetry records the
 baseline and backend performance metrics, from which speedup can be derived; AITune also writes the calculated speedup

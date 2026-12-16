@@ -19,15 +19,16 @@ Inplace configuration.
 
 | Name | Description |
 |------|-------------|
+| [`_validate_sample_limit`](#aitune-torch-config-_validate_sample_limit) | Validate a per-graph sample count before recording starts. |
 | [`aitune_cache_dir`](#aitune-torch-config-aitune_cache_dir) | Configure cache dir location based on environment variable. |
 
 ### Data
 
 [`DEFAULT_DEVICE_AFTER_TUNING`](#aitune-torch-config-DEFAULT_DEVICE_AFTER_TUNING)
 
-[`DEFAULT_MAX_NUM_SAMPLES_STORED`](#aitune-torch-config-DEFAULT_MAX_NUM_SAMPLES_STORED)
+[`DEFAULT_MAX_NUM_CALIBRATION_SAMPLES`](#aitune-torch-config-DEFAULT_MAX_NUM_CALIBRATION_SAMPLES)
 
-[`DEFAULT_MIN_NUM_SAMPLES`](#aitune-torch-config-DEFAULT_MIN_NUM_SAMPLES)
+[`DEFAULT_MAX_NUM_SAMPLES_STORED`](#aitune-torch-config-DEFAULT_MAX_NUM_SAMPLES_STORED)
 
 [`DEFAULT_TUNING_DATA_OUTPUT_PATH`](#aitune-torch-config-DEFAULT_TUNING_DATA_OUTPUT_PATH)
 
@@ -54,7 +55,10 @@ AITune configuration.
 <ParamField path="_cache_dir" type="Path | None = None">
 </ParamField>
 
-<ParamField path="_min_num_samples" type="int = DEFAULT_MIN_NUM_SAMPLES">
+<ParamField path="_max_num_calibration_samples" type="int | float = DEFAULT_MAX_NUM_CALIBRATION_SAMPLES">
+</ParamField>
+
+<ParamField path="_max_num_samples_stored" type="int | float = DEFAULT_MAX_NUM_SAMPLES_STORED">
 </ParamField>
 
 <ParamField path="_tuning_data_output_path" type="Path | None">
@@ -73,11 +77,18 @@ Get the cache directory.
 <ParamField path="enable_transformers_integration" type="bool = AITUNE_TRANSFORMERS_INTEGRATION">
 </ParamField>
 
-<ParamField path="max_num_samples_stored" type="int | float = DEFAULT_MAX_NUM_SAMPLES_STORED">
+<ParamField path="max_num_calibration_samples" type="int | float">
+Limit calibration samples per graph independently of the regular sample limit.
+
+More samples can improve calibration accuracy by covering a wider range of
+activations, but they use more disk space in the tuning cache.
+Set to ``float("inf")`` to keep every recorded call for calibration.
 </ParamField>
 
-<ParamField path="min_num_samples" type="int">
-Get the minimum number of samples to collect before optimizing.
+<ParamField path="max_num_samples_stored" type="int | float">
+Limit samples per graph for correctness checks, warmup and backend checkpoints.
+
+Set to ``float("inf")`` to keep every recorded call.
 </ParamField>
 
 <ParamField path="strict_mode" type="bool = True">
@@ -134,6 +145,27 @@ AITune execution mode used for tuning.
 
 </Indent>
 
+<Anchor id="aitune-torch-config-_validate_sample_limit">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.config._validate_sample_limit(
+    name: str,
+    value: int | float
+) -> int | float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Validate a per-graph sample count before recording starts.
+
+
+</Indent>
+
 <Anchor id="aitune-torch-config-aitune_cache_dir">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
@@ -168,24 +200,24 @@ aitune.torch.config.DEFAULT_DEVICE_AFTER_TUNING = 'meta'
 </Anchor>
 
 
-<Anchor id="aitune-torch-config-DEFAULT_MAX_NUM_SAMPLES_STORED">
+<Anchor id="aitune-torch-config-DEFAULT_MAX_NUM_CALIBRATION_SAMPLES">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
 
 ```python
-aitune.torch.config.DEFAULT_MAX_NUM_SAMPLES_STORED = 1
+aitune.torch.config.DEFAULT_MAX_NUM_CALIBRATION_SAMPLES = 100
 ```
 
 </CodeBlock>
 </Anchor>
 
 
-<Anchor id="aitune-torch-config-DEFAULT_MIN_NUM_SAMPLES">
+<Anchor id="aitune-torch-config-DEFAULT_MAX_NUM_SAMPLES_STORED">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
 
 ```python
-aitune.torch.config.DEFAULT_MIN_NUM_SAMPLES = 100
+aitune.torch.config.DEFAULT_MAX_NUM_SAMPLES_STORED = 1
 ```
 
 </CodeBlock>
