@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 from enum import Enum
+from types import MemberDescriptorType
 from typing import Any
 
 import torch
@@ -287,6 +288,11 @@ def _argument_copy_items(value: Any, path: tuple[int | str, ...]) -> tuple[_Argu
     if dataclasses.is_dataclass(value):
         attributes = {field.name: getattr(value, field.name) for field in dataclasses.fields(value)}
         attributes.update(getattr(value, "__dict__", {}))
+        # Non-dataclass bases can own initialized slots that dataclass fields do not describe.
+        for base in type(value).__mro__:
+            for name, descriptor in vars(base).items():
+                if isinstance(descriptor, MemberDescriptorType) and hasattr(value, name):
+                    attributes[name] = getattr(value, name)
         return _ArgumentCopy("object", type(value)), attributes.items()
     # ABC declares empty slots, which its dictionary-backed subclasses inherit.
     # Only nonempty declarations need slot restoration; inspect every base so an
