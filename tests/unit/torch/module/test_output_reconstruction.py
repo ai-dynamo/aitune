@@ -5,7 +5,7 @@
 import gc
 import pickle
 import weakref
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 from dataclasses import dataclass
 
 import pytest
@@ -330,3 +330,23 @@ def test_graph_recipe_is_rebuilt_after_serialization_and_kept_separate_between_g
     assert first["result"][0] is first_tensor
     assert restored["result"][0] is second_tensor
     assert separate["result"][0] is first_tensor
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_ordered_output_keeps_independent_none_attribute(nested):
+    """Preserve constants independently of same-named tensor entries.
+
+    Args:
+        nested: Whether to restore the mapping below another container.
+    """
+    value = OrderedDict(result=torch.ones(2), mirrored=torch.zeros(2))
+    vars(value)["result"] = None
+    vars(value)["mirrored"] = value["mirrored"]
+    graph = _graph({"nested": value} if nested else value)
+    graph = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+    replacements = (torch.full((2,), 3.0), torch.full((2,), 4.0))
+    output = graph.restore_outputs(replacements, {})
+    restored = output["nested"] if nested else output
+    assert vars(restored)["result"] is None
+    assert restored["result"] is replacements[0]
+    assert vars(restored)["mirrored"] is restored["mirrored"] is replacements[1]

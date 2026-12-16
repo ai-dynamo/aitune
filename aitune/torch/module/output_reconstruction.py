@@ -213,11 +213,12 @@ class _OrderedMapping:
     mirrored_keys: tuple[str, ...]
 
     @classmethod
-    def prepare(cls, value: OrderedDict) -> "_OrderedMapping":
+    def prepare(cls, value: OrderedDict, tensor_aliases: tuple[str, ...] | None) -> "_OrderedMapping":
         """Record how to restore ordering and mirrored mapping attributes.
 
         Args:
             value: Ordered mapping from the recorded output.
+            tensor_aliases: Original tensor attribute aliases, or None for older metadata.
 
         Returns:
             The recipe for rebuilding the ordered mapping.
@@ -229,6 +230,13 @@ class _OrderedMapping:
         mirrored_keys = []
         for name, attribute in vars(value).items():
             if name in value:
+                # None can be either an original constant or a removed tensor alias.
+                if attribute is None and value[name] is None:
+                    if tensor_aliases is None:
+                        raise _UnsupportedOrderedMapping
+                    if name not in tensor_aliases:
+                        constants[name] = None
+                        continue
                 if attribute is not value[name]:
                     raise _UnsupportedOrderedMapping
                 mirrored_keys.append(name)
@@ -282,7 +290,9 @@ def _prepare_container_tree(
     mappings: list[tuple[Locator, _OrderedMapping]] = []
     if orders:
         try:
-            template = _prepare_ordered_mappings(template, (), orders, mappings)
+            template = _prepare_ordered_mappings(
+                template, (), orders, mappings, dict(output_spec.ordered_mapping_tensor_aliases)
+            )
         except _UnsupportedOrderedMapping:
             return None
     return template, mappings
@@ -293,6 +303,7 @@ def _prepare_ordered_mappings(
     path: tuple[tuple[int | str, ObjectType], ...],
     orders: dict[Locator, tuple[Any, ...]],
     mappings: list[tuple[Locator, _OrderedMapping]],
+    tensor_aliases: dict[Locator, tuple[str, ...]],
 ) -> Any:
     """Convert ordered mappings recursively and save recipes in child-first order.
 
@@ -301,6 +312,7 @@ def _prepare_ordered_mappings(
         path: Access path to the current object.
         orders: Recorded entry orders keyed by ordered mapping path.
         mappings: Ordered mapping recipes accumulated in child-first order.
+        tensor_aliases: Original attributes that alias tensor entries, keyed by mapping path.
 
     Returns:
         The template with ordered mappings represented as plain dictionaries.
@@ -314,15 +326,17 @@ def _prepare_ordered_mappings(
                 raise _UnsupportedOrderedMapping
             keys = recorded
         result = {
-            key: _prepare_ordered_mappings(value[key], (*path, (key, ObjectType.DICT)), orders, mappings)
+            key: _prepare_ordered_mappings(
+                value[key], (*path, (key, ObjectType.DICT)), orders, mappings, tensor_aliases
+            )
             for key in keys
         }
         if isinstance(value, OrderedDict):
-            mappings.append((locator, _OrderedMapping.prepare(value)))
+            mappings.append((locator, _OrderedMapping.prepare(value, tensor_aliases.get(locator))))
         return result
     if type(value) in (tuple, list):
         return type(value)(
-            _prepare_ordered_mappings(child, (*path, (index, ObjectType.SEQUENCE)), orders, mappings)
+            _prepare_ordered_mappings(child, (*path, (index, ObjectType.SEQUENCE)), orders, mappings, tensor_aliases)
             for index, child in enumerate(value)
         )
     return value
