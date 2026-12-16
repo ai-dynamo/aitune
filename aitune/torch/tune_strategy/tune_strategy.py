@@ -57,6 +57,10 @@ class TuneStrategy(ABC):
         )
         self.backend_results = None
 
+    def calibrates(self) -> bool:
+        """Return whether this strategy calibrates on recorded samples."""
+        return False
+
     def tune_dry_run(
         self,
         module: nn.Module,

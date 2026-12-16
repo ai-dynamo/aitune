@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for model state storage functionality."""
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 import torch
 
+from aitune.exceptions import AITuneUserInputError
+from aitune.torch.backend import Backend
 from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackend
 from aitune.torch.backend.torch_inductor_jit_backend import TorchInductorJitBackend
 from aitune.torch.checkpoint.local_torch_storage import LocalTorchStorage
@@ -49,6 +52,21 @@ def sample(model_factory):
     yield model_factory().sample().to("cuda")
 
 
+def _make_checkpoint_strategy(backend: Backend) -> OneBackendStrategy:
+    """Keep checkpoint round trips independent of performance measurements.
+
+    Args:
+        backend: Backend whose state the checkpoint must preserve.
+
+    Returns:
+        A strategy that retains the recorded batch range and selects the requested backend.
+    """
+    strategy = OneBackendStrategy(backend)
+    strategy.enable_find_max_batch_size(False)
+    strategy.enable_performance_validation(False)
+    return strategy
+
+
 def _tune_save_load_helper(model_factory, samples, output_dir, wrap_model_fn, checkpoint, device_map=None):
     """Helper function to handle common tune-save-load-verify workflow.
 
@@ -66,7 +84,7 @@ def _tune_save_load_helper(model_factory, samples, output_dir, wrap_model_fn, ch
         AssertionError: If model predictions after load don't match expected results.
     """
     model = model_factory()
-    test_data = samples.repeat(10, 1)  # make a bs=10
+    test_data = samples.repeat(2, 1)  # Stay within the explicitly tuned batch range.
     with torch.no_grad():
         expected = model(test_data)
 
@@ -95,7 +113,7 @@ def test_tune_save_load_whole_model(model_factory, sample, backend, checkpoint):
     """Test tuning, saving and loading a whole model wrapped in a single Module."""
 
     def wrap_whole_model(model):
-        return Module(model, "demo-simple", strategy=OneBackendStrategy(backend))
+        return Module(model, "demo-simple", strategy=_make_checkpoint_strategy(backend))
 
     _tune_save_load_helper(model_factory, sample, "top_model_test.ait", wrap_whole_model, checkpoint)
 
@@ -105,7 +123,7 @@ def test_tune_save_load_whole_model_with_device_map(model_factory, sample, torch
     """Test tuning, saving and loading a whole model wrapped in a single Module."""
 
     def wrap_whole_model(model):
-        return Module(model, "demo-simple", strategy=OneBackendStrategy(TorchInductorJitBackend()))
+        return Module(model, "demo-simple", strategy=_make_checkpoint_strategy(TorchInductorJitBackend()))
 
     _tune_save_load_helper(
         model_factory,
@@ -122,7 +140,7 @@ def test_tune_save_load_whole_model_with_invalid_device_map(model_factory, sampl
     """Test tuning, saving and loading a whole model wrapped in a single Module."""
 
     def wrap_whole_model(model):
-        return Module(model, "demo-simple", strategy=OneBackendStrategy(TorchInductorJitBackend()))
+        return Module(model, "demo-simple", strategy=_make_checkpoint_strategy(TorchInductorJitBackend()))
 
     with pytest.raises(ValueError, match="Some modules in the device_map were not found: .*"):
         _tune_save_load_helper(
@@ -140,8 +158,12 @@ def test_tune_save_load_part_of_model(model_factory, sample, checkpoint):
     """Test tuning, saving and loading a model with individual layers wrapped in Modules."""
 
     def wrap_partial_model(model):
-        model.linear1 = Module(model.linear1, "demo-simple1", strategy=OneBackendStrategy(TorchInductorJitBackend()))
-        model.linear2 = Module(model.linear2, "demo-simple2", strategy=OneBackendStrategy(TorchInductorJitBackend()))
+        model.linear1 = Module(
+            model.linear1, "demo-simple1", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
+        )
+        model.linear2 = Module(
+            model.linear2, "demo-simple2", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
+        )
         return model
 
     _tune_save_load_helper(model_factory, sample, "partial_model_test.ait", wrap_partial_model, checkpoint)
@@ -152,8 +174,12 @@ def test_tune_save_load_part_of_model_with_full_device_map(model_factory, sample
     """Test tuning, saving and loading a model with individual layers wrapped in Modules."""
 
     def wrap_partial_model(model):
-        model.linear1 = Module(model.linear1, "demo-simple1", strategy=OneBackendStrategy(TorchInductorJitBackend()))
-        model.linear2 = Module(model.linear2, "demo-simple2", strategy=OneBackendStrategy(TorchInductorJitBackend()))
+        model.linear1 = Module(
+            model.linear1, "demo-simple1", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
+        )
+        model.linear2 = Module(
+            model.linear2, "demo-simple2", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
+        )
         return model
 
     _tune_save_load_helper(
@@ -171,8 +197,12 @@ def test_tune_save_load_part_of_model_with_partial_device_map(model_factory, sam
     """Test tuning, saving and loading a model with individual layers wrapped in Modules."""
 
     def wrap_partial_model(model):
-        model.linear1 = Module(model.linear1, "demo-simple1", strategy=OneBackendStrategy(TorchInductorJitBackend()))
-        model.linear2 = Module(model.linear2, "demo-simple2", strategy=OneBackendStrategy(TorchInductorJitBackend()))
+        model.linear1 = Module(
+            model.linear1, "demo-simple1", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
+        )
+        model.linear2 = Module(
+            model.linear2, "demo-simple2", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
+        )
         return model
 
     _tune_save_load_helper(
@@ -190,8 +220,12 @@ def test_tune_save_load_part_of_model_with_invalid_device_map(model_factory, sam
     """Test tuning, saving and loading a model with individual layers wrapped in Modules."""
 
     def wrap_partial_model(model):
-        model.linear1 = Module(model.linear1, "demo-simple1", strategy=OneBackendStrategy(TorchInductorJitBackend()))
-        model.linear2 = Module(model.linear2, "demo-simple2", strategy=OneBackendStrategy(TorchInductorJitBackend()))
+        model.linear1 = Module(
+            model.linear1, "demo-simple1", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
+        )
+        model.linear2 = Module(
+            model.linear2, "demo-simple2", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
+        )
         return model
 
     with pytest.raises(ValueError, match="Some modules in the device_map were not found: .*"):
@@ -211,10 +245,10 @@ def test_tune_save_load_pipeline(pipeline_factory, sample, checkpoint):
 
     def wrap_pipeline(pipeline):
         pipeline.linear1 = Module(
-            pipeline.linear1, "demo-simple3", strategy=OneBackendStrategy(TorchInductorJitBackend())
+            pipeline.linear1, "demo-simple3", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
         )
         pipeline.linear2 = Module(
-            pipeline.linear2, "demo-simple4", strategy=OneBackendStrategy(TorchInductorJitBackend())
+            pipeline.linear2, "demo-simple4", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
         )
         return pipeline
 
@@ -227,10 +261,10 @@ def test_tune_save_load_pipeline_with_full_device_map(pipeline_factory, sample, 
 
     def wrap_pipeline(pipeline):
         pipeline.linear1 = Module(
-            pipeline.linear1, "demo-simple3", strategy=OneBackendStrategy(TorchInductorJitBackend())
+            pipeline.linear1, "demo-simple3", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
         )
         pipeline.linear2 = Module(
-            pipeline.linear2, "demo-simple4", strategy=OneBackendStrategy(TorchInductorJitBackend())
+            pipeline.linear2, "demo-simple4", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
         )
         return pipeline
 
@@ -250,10 +284,10 @@ def test_tune_save_load_pipeline_with_partial_device_map(pipeline_factory, sampl
 
     def wrap_pipeline(pipeline):
         pipeline.linear1 = Module(
-            pipeline.linear1, "demo-simple3", strategy=OneBackendStrategy(TorchInductorJitBackend())
+            pipeline.linear1, "demo-simple3", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
         )
         pipeline.linear2 = Module(
-            pipeline.linear2, "demo-simple4", strategy=OneBackendStrategy(TorchInductorJitBackend())
+            pipeline.linear2, "demo-simple4", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
         )
         return pipeline
 
@@ -273,10 +307,10 @@ def test_tune_save_load_pipeline_with_invalid_device_map(pipeline_factory, sampl
 
     def wrap_pipeline(pipeline):
         pipeline.linear1 = Module(
-            pipeline.linear1, "demo-simple3", strategy=OneBackendStrategy(TorchInductorJitBackend())
+            pipeline.linear1, "demo-simple3", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
         )
         pipeline.linear2 = Module(
-            pipeline.linear2, "demo-simple4", strategy=OneBackendStrategy(TorchInductorJitBackend())
+            pipeline.linear2, "demo-simple4", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
         )
         return pipeline
 
@@ -295,15 +329,15 @@ def test_tune_save_load_pipeline_with_invalid_device_map(pipeline_factory, sampl
 def test_tune_save_load_complex_pipeline(complex_pipeline_factory, sample, torch_device, checkpoint):
     """Test tuning, saving and loading a pipeline."""
     pipeline = complex_pipeline_factory()
-    test_data = sample.repeat(10, 1)  # make a bs=10
+    test_data = sample.repeat(2, 1)  # Stay within the explicitly tuned batch range.
     with torch.no_grad():
         expected = pipeline(test_data)
 
     pipeline.net.linear1 = Module(
-        pipeline.net.linear1, "demo-simple3", strategy=OneBackendStrategy(TorchInductorJitBackend())
+        pipeline.net.linear1, "demo-simple3", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
     )
     pipeline.net.linear2 = Module(
-        pipeline.net.linear2, "demo-simple4", strategy=OneBackendStrategy(TorchInductorJitBackend())
+        pipeline.net.linear2, "demo-simple4", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
     )
 
     tune(pipeline, sample, batch_sizes=[1, 2], dry_run=False, disable_external_logging=False)
@@ -325,15 +359,15 @@ def test_tune_save_load_complex_pipeline(complex_pipeline_factory, sample, torch
 def test_tune_save_load_complex_pipeline_with_device_map(complex_pipeline_factory, sample, torch_device, checkpoint):
     """Test tuning, saving and loading a pipeline."""
     pipeline = complex_pipeline_factory()
-    test_data = sample.repeat(10, 1)  # make a bs=10
+    test_data = sample.repeat(2, 1)  # Stay within the explicitly tuned batch range.
     with torch.no_grad():
         expected = pipeline(test_data)
 
     pipeline.net.linear1 = Module(
-        pipeline.net.linear1, "demo-simple3", strategy=OneBackendStrategy(TorchInductorJitBackend())
+        pipeline.net.linear1, "demo-simple3", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
     )
     pipeline.net.linear2 = Module(
-        pipeline.net.linear2, "demo-simple4", strategy=OneBackendStrategy(TorchInductorJitBackend())
+        pipeline.net.linear2, "demo-simple4", strategy=_make_checkpoint_strategy(TorchInductorJitBackend())
     )
 
     tune(pipeline, sample, batch_sizes=[1, 2], dry_run=False, disable_external_logging=False)
@@ -515,6 +549,19 @@ def test_aliased_nested_pipeline_wrapper_load_ignores_duplicate_keys(monkeypatch
     assert restored.decoder is replacement
     assert restored.vae.decoder is replacement
     assert device_map == {}
+
+
+def test_save_rejects_empty_module_state():
+    class Root(torch.nn.Module):
+        service: SimpleNamespace
+
+    root = Root()
+    root.service = SimpleNamespace(decoder=Module(torch.nn.Linear(2, 2), "decoder"))
+    storage = Mock()
+
+    with pytest.raises(AITuneUserInputError, match="empty state_dict.*registered submodules"):
+        TorchCheckpoint(storage).save(root, "empty.ait")
+    storage.save.assert_not_called()
 
 
 @requires_cuda

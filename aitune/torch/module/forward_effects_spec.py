@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Record the Python behavior that must surround a flat compiled module call.
+"""Record input changes, input/output aliases, and output contents around a flat compiled call.
 
 For example, a module can update a cache without returning it::
 
@@ -128,7 +128,11 @@ class OutputInputAlias:
 
 @dataclass(frozen=True)
 class ForwardEffectsSpec:
-    """Recorded output structure and input changes for one graph.
+    """Recorded output contents, input changes, and aliases for one graph.
+
+    SampleMetadata owns tensor paths, flat tensor order, and ordered-container schema. This
+    specification supplies template contents and observable effects; output reconstruction uses
+    the metadata passed to restore_outputs rather than deriving schema from those contents.
 
     Recording creates this contract on the first call for an input graph. Later
     calls must agree on which inputs change, how they change, and which outputs
@@ -159,7 +163,8 @@ class ForwardEffectsSpec:
         operation. Strict matching can reject different starting values but cannot make that update dynamic.
 
     Attributes:
-        output_template: Python output structure with tensor and aliased-object placeholders.
+        output_template: Copied output contents with tensor and aliased-object placeholders.
+            SampleMetadata owns the recorded ordered-container schema used during reconstruction.
         input_mutations: Input leaf changes and the compiled output indices or constants that restore them.
         output_input_aliases: Outputs that must reuse current input objects after their state is restored.
         ignored_input_paths: Post-call ignored objects whose paths and descendants are excluded from
@@ -401,6 +406,49 @@ class ForwardEffectsCapture:
             output_input_aliases=output_input_aliases,
             ignored_input_paths=ignored_input_paths,
         )
+
+
+def identity_mismatch_hint(expected: SampleMetadata, actual: SampleMetadata, *, allow_unrecorded: bool = False) -> str:
+    """Explain input differences caused solely by object identity.
+
+    Args:
+        expected: Recorded inputs.
+        actual: Inputs that failed validation or dispatch.
+        allow_unrecorded: Include inputs that may have been ignored during tuning.
+
+    Returns:
+        A hint for each affected type, or an empty string for other mismatches.
+    """
+    if expected.llm_phase != actual.llm_phase:
+        return ""
+    if not actual.llm_phase and dict(expected.tensor_data) != dict(actual.tensor_data):
+        return ""
+
+    recorded = dict(expected.other_data)
+    hints = {}
+    for path, value in actual.other_data:
+        cls = type(value)
+        if path in recorded:
+            previous = recorded.pop(path)
+            if _values_equal(previous, value):
+                continue
+            if type(previous) is not cls:
+                return ""
+            reason = "compares by identity"
+        elif allow_unrecorded:
+            reason = "compares by identity and may have been ignored during tuning"
+        else:
+            return ""
+        if callable(value) or cls.__eq__ is not object.__eq__ or value is None or isinstance(value, Enum):
+            return ""
+        name = cls.__name__
+        hints[cls] = (
+            f"\n{path} {reason}. Use Locator.register_user_type({name}) to track its fields "
+            f"or Locator.ignore_type({name}) if its state can safely be ignored."
+        )
+    if recorded or not hints:
+        return ""
+    return "".join(hints.values()) + "\nImport Locator with `from aitune.torch.module.locator import Locator`."
 
 
 def _find_output_input_aliases(arguments: dict[str, Any], output: Any) -> tuple[OutputInputAlias, ...]:

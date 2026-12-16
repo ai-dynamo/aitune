@@ -12,6 +12,7 @@ from aitune.records import DeploymentArtifact
 from aitune.torch.backend.backend import Backend, BuildMode
 from aitune.torch.config import AITuneConfig
 from aitune.torch.config import config as global_config
+from aitune.torch.module.forward_effects_spec import identity_mismatch_hint
 from aitune.torch.module.forward_signature import ForwardSignature
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample
@@ -103,7 +104,12 @@ class TunedModule:
         forward_inputs = self._forward_signature.normalize(args, kwargs)
         sample_metadata = SampleMetadata.from_inputs(forward_inputs.arguments, strict=self._config.strict_mode)
         if sample_metadata not in self._backends:
-            raise RuntimeError(self.ERROR_NO_BACKEND_FOUND.format(sample_metadata))
+            message = self.ERROR_NO_BACKEND_FOUND.format(sample_metadata)
+            for recorded in self._backends:
+                hint = identity_mismatch_hint(recorded, sample_metadata, allow_unrecorded=True)
+                if hint:
+                    raise RuntimeError(message + hint)
+            raise RuntimeError(message)
 
         backend = self._backends[sample_metadata]
         return backend.infer(*args, **kwargs)
