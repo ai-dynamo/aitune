@@ -36,15 +36,6 @@ jobs:
     needs: ci
     uses: ./.github/workflows/dispatch.compatibility.yml
 
-  functional:
-    name: Functional tests
-    needs: ci
-    uses: ./.github/workflows/dispatch.functional.yml
-    with:
-      dist_run_id: ${{ needs.ci.outputs.dist_run_id }}
-    secrets:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
-
   integration:
     name: Integration tests
     needs: ci

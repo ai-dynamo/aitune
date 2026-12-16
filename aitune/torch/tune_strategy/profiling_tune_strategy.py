@@ -13,7 +13,7 @@ import logging
 import shutil
 import traceback
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -26,12 +26,15 @@ from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.task.profiling import ProfilingConfig
+from aitune.torch.task.profiling.metrics import BoundaryLatencies
 from aitune.torch.tune_data.reporting import report_backend_metric, report_graph_baseline_metric
 from aitune.torch.tune_strategy.formatting import fmt_speedup_comparison, fmt_speedup_msg
 from aitune.torch.tune_strategy.multi_backend_strategy import MultiBackendStrategy
 from aitune.torch.tune_strategy.performance_validation import PerformanceValidationMode
 from aitune.torch.utils.module import get_default_backend_for_module
 from aitune.utils.logging import log
+
+_MIN_BOUNDARY_SPEEDUP = 0.95
 
 
 @dataclass
@@ -42,9 +45,12 @@ class _TuneCandidate:
 
 @dataclass(kw_only=True)
 class BackendProfilingResult(ABC):
-    """Profiled backend result returned by profiling strategies."""
+    """A selected batch's metric and boundary measurements for validation."""
 
     selected_batch_size: int
+    # Optional for strategies that still produce a single metric. Boundary means
+    # support selection and eager validation; raw timing events stay in the profiler.
+    boundary_latencies: BoundaryLatencies | None = field(default=None, repr=False)
 
     @property
     @abstractmethod
@@ -119,6 +125,8 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
         Args:
             mode: ``ENABLED`` applies the eager comparison as a selection gate, ``DIAGNOSTIC`` records the
                 comparison without affecting selection, and ``DISABLED`` skips eager-baseline profiling.
+                If eager baseline profiling fails in ``ENABLED`` mode, the strategy logs the failure
+                and selects among successful user backends without the eager comparison.
                 For compatibility, ``True`` maps to ``ENABLED`` and ``False`` maps to ``DISABLED``.
         """
         if isinstance(mode, bool):
@@ -161,9 +169,43 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
         """Returns the speedup of ``result`` relative to ``baseline_result`` (>1 is faster)."""
         ...
 
+    def _boundary_speedup(
+        self, candidate_latency: float, eager_latency: float, *, candidate_batch_size: int, eager_batch_size: int
+    ) -> float:
+        """Compare one measured boundary using the strategy's performance metric.
+
+        Strategies that attach boundary measurements must supply this comparison.
+        """
+        raise NotImplementedError(f"{type(self).__name__} must define how to compare boundary measurements")
+
     def _fmt(self, value: float) -> str:
         """Formats a metric value with its unit, e.g. ``12.34 samples/s``."""
         return f"{format(value, self._value_fmt)} {self._metric_unit}"
+
+    def _passes_boundary_validation(self, batch_size: int, latencies: BoundaryLatencies) -> bool:
+        """Compare both boundaries against eager after measurements are available.
+
+        Keep main's baseline policy: compare with eager's selected result. The
+        caller records this outcome in every comparison mode; only enabled mode
+        excludes a failing result from selection.
+        """
+        baseline = self._baseline_result
+        if baseline is None or baseline.boundary_latencies is None:
+            return True
+        eager = baseline.boundary_latencies
+        return all(
+            self._boundary_speedup(
+                candidate_latency,
+                eager_latency,
+                candidate_batch_size=batch_size,
+                eager_batch_size=baseline.selected_batch_size,
+            )
+            >= _MIN_BOUNDARY_SPEEDUP
+            for candidate_latency, eager_latency in (
+                (latencies.min_shape, eager.min_shape),
+                (latencies.max_shape, eager.max_shape),
+            )
+        )
 
     def _fmt_result(self, result: BackendProfilingResult) -> str:
         """Include mean latency when a throughput result also records it."""
@@ -184,11 +226,16 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
             details = ", ".join(f"rank {rank}: {batch_size!r}" for rank, batch_size in enumerate(batch_sizes))
             raise RuntimeError(f"Distributed selected profiling batch size differs across ranks: {details}")
 
-        updates = {}
+        updates: dict[str, Any] = {}
         if hasattr(result, "throughput"):
             updates["throughput"] = min(candidate.throughput for candidate in gathered_results)
         if hasattr(result, "latency"):
             updates["latency"] = max(candidate.latency for candidate in gathered_results)
+        boundaries = [
+            candidate.boundary_latencies for candidate in gathered_results if candidate.boundary_latencies is not None
+        ]
+        if len(boundaries) == len(gathered_results):
+            updates["boundary_latencies"] = BoundaryLatencies.worst_across_ranks(boundaries)
         if updates:
             return replace(result, **updates)
 
@@ -246,9 +293,7 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
                 sink=self._sink,
             )
 
-        batching = graph_spec.input_spec.has_batch_axis() and graph_spec.get_max_batch_size() > 1
-        max_batch_size = graph_spec.get_max_batch_size()
-        profiling_cfg = self._get_profiling_config(batching, max_batch_size)
+        profiling_cfg = self._get_graph_profiling_config(graph_spec)
 
         baseline_cache_dir = cache_dir / "baseline"
         shutil.rmtree(baseline_cache_dir, ignore_errors=True)
@@ -306,10 +351,7 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
             graph_spec.name,
             sink=self._sink,
         )
-        batching = graph_spec.input_spec.has_batch_axis() and graph_spec.get_max_batch_size() > 1
-        max_batch_size = graph_spec.get_max_batch_size()
-
-        best = self._run_backends(module, name, graph_spec, samples, device, cache_dir, batching, max_batch_size)
+        best = self._run_backends(module, name, graph_spec, samples, device, cache_dir)
         winner = self._resolve_winner(best)
         winner.backend.activate()
         log("🎯 Strategy %s execution finished:", self.__class__.__name__, sink=self._sink)
@@ -343,13 +385,12 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
         samples: SampleStore,
         device: torch.device,
         cache_dir: Path,
-        batching: bool,
-        max_batch_size: int,
     ) -> _TuneCandidate | None:
         """Builds, validates, and profiles each backend; returns the best candidate but inactive."""
         best: _TuneCandidate | None = None
 
         for backend in self._backends:
+            profiling_cfg = self._get_graph_profiling_config(graph_spec)
             log_file = self._log_file(cache_dir / backend.key(), "build.log")
             built = self._build_and_validate_backend(backend, module, name, graph_spec, samples, device, cache_dir)
             if built is None:
@@ -359,7 +400,7 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
                 name,
                 graph_spec,
                 samples,
-                self._get_profiling_config(batching, max_batch_size),
+                profiling_cfg,
             )
             if built.is_active:
                 built.deactivate()
@@ -375,7 +416,7 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
                 batch_size = result.selected_batch_size
                 perf_result = self._record_perf_result(built, result)
                 speedup = (
-                    fmt_speedup_comparison(perf_result.speedup, perf_result.passed)
+                    fmt_speedup_comparison(perf_result.speedup, perf_result.speedup >= 1.0)
                     if perf_result is not None
                     else "n/a"
                 )
@@ -388,6 +429,14 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
                     depth=2,
                     sink=self._sink,
                 )
+                if (
+                    self.performance_validation_mode is PerformanceValidationMode.ENABLED
+                    and perf_result is not None
+                    and not perf_result.passed
+                ):
+                    # Measurements and speedup have already been reported.
+                    # Only eligibility changes here; diagnostic mode keeps the backend.
+                    continue
                 if best is None or self._is_better(result, best.result):
                     log(
                         "🎯 new best %s for %s is %s, speedup=%s, batch size: %s",
@@ -405,7 +454,13 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
         return best
 
     def _record_perf_result(self, backend: Backend, result: BackendProfilingResult) -> BackendPerfResult | None:
-        """Records and returns the eager comparison so profiling logs use the same speedup."""
+        """Record eager speedup and the separate boundary-validation outcome.
+
+        Each strategy calculates speedup from the same metric used in reports.
+        When both results include boundaries, require each boundary to reach the
+        validation threshold independently of the reported speedup.
+        The caller applies that gate only in enabled mode, after reporting.
+        """
         metric = result.metric
         if self._baseline_result is None or self._baseline_result.metric <= 0 or metric <= 0:
             return None
@@ -415,7 +470,11 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
             metric=metric,
             baseline_metric=self._baseline_result.metric,
             speedup=speedup,
-            passed=speedup >= 1.0,
+            passed=(
+                self._passes_boundary_validation(result.selected_batch_size, result.boundary_latencies)
+                if result.boundary_latencies is not None and self._baseline_result.boundary_latencies is not None
+                else speedup >= 1.0
+            ),
         )
         self.perf_validation_results.append(perf_result)
         return perf_result
@@ -490,10 +549,22 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
             return
         log(msg, sink=self._sink)
 
-    def _get_profiling_config(self, batching: bool, max_batch_size: int) -> ProfilingConfig:
-        """Gets profiling configuration."""
+    def _get_graph_profiling_config(self, graph_spec: GraphSpec) -> ProfilingConfig:
+        """Use the same logical input bounds as export-sample preparation."""
+        shared_range = graph_spec.batch_size_range() if graph_spec.input_spec.has_batch_axis() else None
+        min_batch_size, max_batch_size = shared_range or (1, 1)
+        return self._get_profiling_config(
+            batching=shared_range is not None and max_batch_size > 1,
+            min_batch_size=min_batch_size,
+            max_batch_size=max_batch_size,
+        )
+
+    def _get_profiling_config(self, batching: bool, min_batch_size: int, max_batch_size: int) -> ProfilingConfig:
+        """Keep sweep candidates inside the shared logical range, falling back to its maximum."""
         batch_sizes = sorted({
-            batch_size for batch_size in self.profiling_config.batch_sizes if batch_size <= max_batch_size
+            batch_size
+            for batch_size in self.profiling_config.batch_sizes
+            if min_batch_size <= batch_size <= max_batch_size
         })
         return replace(
             self.profiling_config,

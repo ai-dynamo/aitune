@@ -112,6 +112,20 @@ def test_build_dynamic_shapes_preserves_flat_tensor_order_for_nested_inputs():
     assert all(0 in axes for axes in shapes)
 
 
+def test_build_dynamic_shapes_uses_valid_distinct_names_for_nested_paths():
+    sample = (({"a.b": torch.randn(2), "a_b": torch.randn(3)},), {})
+    graph_spec = make_graph_spec(single_input, sample)
+    update_input_spec(graph_spec, (({"a.b": torch.randn(4), "a_b": torch.randn(6)},), {}))
+
+    (first,), (second,) = (tuple(axes.values()) for axes in flat_shapes(graph_spec, use_dynamic=False))
+
+    assert first.__name__.isidentifier()
+    assert second.__name__.isidentifier()
+    assert first.__name__ != second.__name__
+    assert (first.min, first.max) == (2, 4)
+    assert (second.min, second.max) == (3, 6)
+
+
 @pytest.mark.parametrize("use_dynamic", [True, False], ids=["dynamic-hints", "bounded"])
 def test_build_dynamic_shapes_shares_matching_dimensions(use_dynamic):
     sample = ((torch.randn(2, 5), torch.randn(2, 5)), {})
@@ -215,6 +229,30 @@ def test_prepare_export_sample_preserves_keyword_call_layout():
 
     assert args == ()
     assert kwargs["x"].shape == (2, 4)
+
+
+def test_prepare_export_sample_normalizes_doubled_batch_axis():
+    sample = ((torch.randn(4, 3),), {})
+    graph_spec = make_graph_spec(single_input, sample, batch_size=2)
+    update_input_spec(graph_spec, ((torch.randn(6, 3),), {}), batch_size=3)
+
+    (x,), _ = prepare_export_sample(sample, graph_spec)
+
+    assert x.shape == (4, 3)
+
+
+def test_prepare_export_sample_intersects_explicit_physical_batch_bounds():
+    sample = ((torch.randn(4, 3), torch.randn(2, 5)), {})
+    graph_spec = make_graph_spec(two_inputs, sample, batch_size=2)
+    update_input_spec(graph_spec, ((torch.randn(6, 3), torch.randn(3, 5)), {}), batch_size=3)
+    graph_spec.dynamic_shapes = {
+        "x": (BatchDim("x_batch", min=4, max=6), 3),
+        "y": (BatchDim("y_batch", min=2, max=8), 5),
+    }
+
+    (x, y), _ = prepare_export_sample(sample, graph_spec)
+
+    assert (x.shape, y.shape) == ((4, 3), (2, 5))
 
 
 def test_prepare_export_sample_expands_keyword_sequence_axis():

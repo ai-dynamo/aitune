@@ -96,8 +96,10 @@ Run `make lint` before you push. It runs these checks:
 - **SPDX header**: every new file must begin with this header, written as comments for its file
   type. If the file starts with a shebang (`#!`) or a Dockerfile `# syntax=` line, put the header
   after it, because that line must stay first. In Markdown, put the header in the front matter, as
-  in `AGENTS.md`. Files without comment syntax, such as JSON, do not need it. ruff (`CPY`) checks
-  Python files. The "License headers" job in `.github/workflows/ci.yml` checks the other file types,
+  in `AGENTS.md`. In GitHub pull request templates, wrap the header in an HTML comment because
+  GitHub copies the template into the PR description. Files without comment syntax, such as JSON,
+  do not need it. Ruff (`CPY`) checks Python files. The "License headers" job in
+  `.github/workflows/ci.yml` checks the other file types,
   for example shell, Markdown, YAML, TOML, HTML, CSS, and `Makefile`. `make lint` does not run that
   job.
 
@@ -467,17 +469,31 @@ The functional workflows validate the examples.
 
 ## Comments and docstrings
 
-- Write Google-style docstrings for public modules, classes, and functions.
-- Keep docstrings and comments concise. Say each thing once. A simple function needs only a
-  one-line docstring. If you add an `Args:` section, ruff (`D417`) requires an entry for every
-  parameter.
+- Write Google-style docstrings for public modules and classes, and for all functions and methods.
+  This includes private helpers, constructors, properties, and test functions.
+- Include an `Args:` section when the function or method accepts arguments other than implicit
+  `self` or `cls`. Document every argument, including `*args` and `**kwargs` when present. Omit
+  the section when there are no arguments to document.
+- Include a `Returns:` section when the function or method explicitly returns a value. Describe
+  what the value means, including possible `None` results. Omit the section when it only performs
+  an action and returns implicitly, uses a bare `return`, or only returns `None`. Constructors
+  therefore do not need a `Returns:` section.
+- Use `Yields:` to describe values produced by generators, rather than `Returns:`.
+- Include a `Raises:` section for exceptions that are part of the function's contract. Document
+  each exception type and the condition that triggers it, including relevant exceptions propagated
+  from other calls. Omit incidental implementation errors and omit the section when no exceptions
+  need documenting.
+- Keep docstrings and comments concise. Say each thing once. A function without arguments or a
+  returned value and without exceptions to document can have a one-line docstring. Do not add
+  empty sections or `None.` placeholders.
 - Add an `Examples:` section to the docstring of each name in `aitune.torch.__all__`. For other
   public functions, add an example when the usage is not obvious from the signature.
 - Make examples runnable doctests (`>>>`). Pytest runs them on CPU in CI. If a statement needs a GPU
   or an optional backend, mark it with `# doctest: +SKIP`. Also mark every later statement that uses
   its result, because `+SKIP` skips only the statement it is on.
 - Keep examples short: show the common call and its result, not every option.
-- Code in `tests/`, `docs/`, `tools/`, and `examples/` does not need docstrings and can use `print`.
+- Code in `tests/`, `docs/`, `tools/`, and `examples/` can use `print`; its functions and methods
+  follow the same docstring rules.
 - Write a comment only to explain why the code does something. Do not describe what the code does.
 - Explain each workaround or special-case fix in a comment. Say which problem it avoids, link the
   issue, bug, or upstream pull request if one exists, and say when the code can be removed.

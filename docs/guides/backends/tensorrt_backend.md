@@ -10,7 +10,7 @@ The TensorRT backend provides highly optimized inference using NVIDIA's TensorRT
 
 `TensorRTBackend` accepts an existing ONNX file through `OnnxModule` and builds an engine without PyTorch export. Export settings such as `use_dynamo` and `opset_version` do not apply to this path.
 
-Only `TensorRTBackend` and `ONNXRuntimeBackend` support tuning `OnnxModule`. Configure an explicit backend list, as shown in [ONNX Model Tuning](../onnx_tuning.md).
+Only `TensorRTBackend` and `ONNXRuntimeBackend` support tuning `OnnxModule`. Configure an explicit backend list, as shown in [Tune an existing ONNX model](../onnx_tuning.md).
 
 ## Overview
 
@@ -222,31 +222,9 @@ config = TensorRTBackendConfig(
 
 ### profiles
 
-Optimization profiles for dynamic shapes.
-
-```python
-from aitune.torch.backend.tensorrt import TensorRTProfile, TensorRTProfileMode
-
-# Single profile (default)
-config = TensorRTBackendConfig(
-    profiles=TensorRTProfileMode.SINGLE,
-)
-
-# Multiple profiles from samples
-config = TensorRTBackendConfig(
-    profiles=TensorRTProfileMode.SAMPLES_USED,
-)
-
-# Custom profiles
-config = TensorRTBackendConfig(
-    profiles=[
-        TensorRTProfile()
-            .add_input_shape("input", (1, 3, 224, 224), (4, 3, 224, 224), (8, 3, 224, 224)),
-    ]
-)
-```
-
-See [Optimization Profiles](#optimization-profiles) section for details.
+Controls how TensorRT configures the minimum, preferred, and maximum input shapes. The default is
+`TensorRTProfileMode.SINGLE`. See [TensorRT Optimization Profiles](tensorrt_optimization_profiles.md) for
+profile modes, sample collection, and custom shape ranges.
 
 ### device
 
@@ -274,7 +252,11 @@ config = TensorRTBackendConfig(
 
 # ONNX quantization
 config = TensorRTBackendConfig(
-    quantization_config=ONNXQuantizationConfig(precision="int8", calibration_method="max"),
+    quantization_config=ONNXQuantizationConfig(
+        precision="int8",
+        calibration_method="max",
+        modelopt_kwargs={"nodes_to_exclude": [".*time_embedder.*"]},
+    ),
 )
 
 # or
@@ -285,7 +267,63 @@ config = TensorRTBackendConfig(
 )
 ```
 
-For current ModelOpt preset names and version-specific support, use the Model Optimizer [documentation](https://github.com/NVIDIA/Model-Optimizer) for the installed version instead of copying preset lists into AITune docs.
+**ONNX.** Use `modelopt_kwargs` to pass additional options to [ModelOpt's ONNX quantizer](https://nvidia.github.io/Model-Optimizer/reference/generated/modelopt.onnx.quantization.quantize.html).
+In the INT8 example above, `nodes_to_exclude` uses a regular expression to skip quantization for
+ONNX nodes whose names contain `time_embedder`. Check the node names in the exported graph, as
+they can differ from PyTorch module names.
+
+To skip nodes during INT4 quantization, use `nodes_to_exclude`. With `calibration_method="rtn_dq"`,
+this requires ModelOpt 0.35.0 or later. ModelOpt 0.33.0 through 0.47.1 ignore `op_types_to_exclude` for INT4.
+
+Set `precision` and `calibration_method` directly on `ONNXQuantizationConfig`. AITune rejects
+overrides for `quantize_mode`, `calibration_method`, model paths and calibration inputs in `modelopt_kwargs`.
+
+**PyTorch.** `TorchQuantizationConfig` accepts a ModelOpt preset name or a configuration dictionary.
+For example, to [skip specific layers](https://nvidia.github.io/Model-Optimizer/guides/_quant_cfg.html#skipping-specific-layers),
+copy the FP8 preset and append the exclusion last so it takes precedence over earlier matching rules.
+
+```python
+from copy import deepcopy
+
+import modelopt.torch.quantization as mtq
+
+custom = deepcopy(mtq.FP8_DEFAULT_CFG)
+custom["quant_cfg"].append({"quantizer_name": "*time_embedder*", "enable": False})
+config = TensorRTBackendConfig(quantization_config=TorchQuantizationConfig(quantization_config=custom))
+```
+
+For ModelOpt versions before 0.44, use `custom["quant_cfg"]["*time_embedder*"] = {"enable": False}` instead of appending a rule.
+
+### Choosing sample limits for calibration
+
+For ModelOpt calibration, pass the quantizing strategy to `ait.Module` or `ait.wrap` before recording.
+Each limit applies **per execution graph** and accepts a positive integer or `float("inf")` for all calls.
+Each call counts as one sample, even if it contains a batch.
+
+| Setting | Default | What AITune keeps |
+| --- | ---: | --- |
+| `max_num_samples_stored` | 1 | The first calls for correctness checks, warmup and sample-based TensorRT profiles. Backends can include these samples in checkpoints. |
+| `max_num_calibration_samples` | 100 | A separate sample of calls for calibration only. These inputs use disk space in the tuning cache and are excluded from checkpoints. |
+
+By default, if a graph runs 200 times, AITune keeps the first call for regular use and randomly
+selects 100 calls for calibration using a fixed seed. AITune still observes every call for graph discovery.
+
+More samples can improve calibration accuracy by covering a wider range of activations, but they
+use more disk space in `AITUNE_CACHE_DIR` and can increase host memory use and tuning time.
+
+```python
+import aitune.torch as ait
+
+# Keep more calls for calibration without increasing warmup or checkpoint size.
+ait.config.max_num_calibration_samples = 128
+```
+
+With JIT tuning or a strategy supplied only at `Module.tune(strategy=...)`, TensorRT warns and
+calibrates on regular samples. ONNX autocast always uses regular samples because it requires a
+single batch matching the ONNX input shape. The weight-only `rtn_dq` method skips calibration.
+
+To apply a new limit to a tuned module, call `module.enable_recording(force=True)` and run `ait.tune`
+again. This keeps the original strategy. To change strategies, wrap the model again.
 
 ### enable_tf32
 
@@ -393,106 +431,8 @@ capture overhead observed when the working set exceeds cache capacity. It is not
 
 ## Optimization Profiles
 
-Optimization profiles define the range of input shapes TensorRT will optimize for. They are essential for models with dynamic input sizes.
-
-### Profile Modes
-
-#### SINGLE (Default)
-
-Automatically generates a single profile from recorded samples:
-
-```python
-config = TensorRTBackendConfig(
-    profiles=TensorRTProfileMode.SINGLE,
-)
-```
-
-- **Min shape**: Minimum observed across all samples
-- **Opt shape**: Maximum observed across all samples
-- **Max shape**: Maximum observed across all samples
-
-#### SAMPLES_USED
-
-Generates one exact profile per unique recorded input shape. For dynamic inputs, a wide fallback follows the exact
-profiles and covers the observed range. If find-max-batch-size is enabled, it also covers the discovered batch bound.
-
-When the module defines explicit dynamic shapes, those definitions take precedence and produce one graph-derived
-profile instead of sample profiles.
-
-```python
-config = TensorRTBackendConfig(
-    profiles=TensorRTProfileMode.SAMPLES_USED,
-)
-```
-
-**Important**: Increase `max_num_samples_stored`:
-
-```python
-from aitune.torch.config import config as global_config
-
-global_config.max_num_samples_stored = 100  # Or float("inf")
-```
-
-**Use case**: When you have distinct input shape categories that need separate optimization.
-
-### Custom Profiles
-
-Define exact optimization profiles:
-
-These profiles assume the module defines `forward(input)`, so `input` is the path of its top-level tensor parameter:
-
-```python
-from aitune.torch.backend.tensorrt import TensorRTProfile
-
-profiles = [
-    # Profile for small inputs
-    TensorRTProfile()
-        .add_input_shape(
-            "input",
-            min_shape=(1, 3, 224, 224),
-            opt_shape=(4, 3, 224, 224),
-            max_shape=(8, 3, 224, 224),
-        ),
-    # Profile for large inputs
-    TensorRTProfile()
-        .add_input_shape(
-            "input",
-            min_shape=(1, 3, 512, 512),
-            opt_shape=(4, 3, 512, 512),
-            max_shape=(8, 3, 512, 512),
-        ),
-]
-
-config = TensorRTBackendConfig(profiles=profiles)
-```
-
-### Finding Input Paths
-
-Input tensor paths are shown in tuning logs. Top-level paths are forward parameter names; nested paths include all
-dictionary keys, sequence indices, or attributes:
-
-```text
-INFO - 🚀 Tuning graph `0` for module `my-model`:
-INFO -   graph_spec:
-INFO -     input_spec:
- Tensors:
-╒═══════════════╤═════════════════╤═══════════════════════════════╤══════════════════╤══════════════════╤═══════════════╕
-│ Access Path   │ Semantic Path   │ Shape                         │ Min Shape        │ Max Shape        │ Dtype         │
-╞═══════════════╪═════════════════╪═══════════════════════════════╪══════════════════╪══════════════════╪═══════════════╡
-│ input         │ input           │ ['batch0', 3, 'dim2', 'dim3'] │ [2, 3, 224, 224] │ [8, 3, 448, 448] │ torch.float32 │
-╘═══════════════╧═════════════════╧═══════════════════════════════╧══════════════════╧══════════════════╧═══════════════╛
-```
-
-Use the string shown in the `Path` column as the profile key. For example, the top-level path `input` uses `"input"`,
-while a nested dictionary path uses `inputs["tokens"]`.
-
-### Best Practices for Profiles
-
-1. **Min < Opt < Max**: Ensure min ≤ opt ≤ max for all dimensions
-2. **Opt = Typical**: Set opt to your most common input size
-3. **Range Coverage**: Ensure your runtime inputs fall within [min, max]
-4. **Multiple Profiles**: Use for distinct size categories, not slight variations
-5. **Test Runtime Shapes**: Verify your production shapes are covered
+See the [TensorRT Optimization Profiles guide](tensorrt_optimization_profiles.md) to configure shape ranges
+for your workload.
 
 ## ONNX Export Patches
 
@@ -522,7 +462,6 @@ A patch can define any of these fixes:
 
 A patch that you register replaces a built-in patch's translation of the same operator, for example with your
 own `aten::rms_norm` translation. AITune rejects two registered patches that translate the same operator.
-
 
 ## Troubleshooting
 

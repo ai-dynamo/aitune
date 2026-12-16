@@ -23,9 +23,9 @@ ait.save(model, "model.ait")
 The default storage directory is `checkpoints/`, so this writes `checkpoints/model.ait`. Pass the filename without
 adding that directory again.
 
-By default, saving also retains the unpacked `checkpoints/model/` directory and writes checksum information.
-When deploying to another machine or container, make the checkpoint available there with the model code and the
-dependencies required by its tuned backends.
+By default, saving also retains the unpacked `checkpoints/model/` directory. The `.ait` archive includes the
+checksums used to verify it. When deploying to another machine or container, copy `model.ait` and make the model
+code and the dependencies required by its tuned backends available there.
 
 ## Load before serving
 

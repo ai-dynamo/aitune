@@ -7,17 +7,14 @@ title: "Contributing"
 Contributions are welcome, and they are much appreciated! Every little
 helps, and we will always give credit.
 
+When opening an issue, pull request, or discussion, follow the prompts in the applicable GitHub
+form or template.
+
 ## Types of Contributions
 
 ### Report Bugs
 
-Report bugs at [https://github.com/ai-dynamo/aitune/issues](https://github.com/ai-dynamo/aitune/issues).
-
-If you are reporting a bug, include:
-
-* Your operating system name and version.
-* Any details about your local setup that might be helpful in troubleshooting.
-* Detailed steps to reproduce the bug.
+Report bugs using the [bug report form](https://github.com/ai-dynamo/aitune/issues/new?template=bug_report.yml).
 
 ### Fix Bugs
 
@@ -36,7 +33,10 @@ articles, and such.
 
 ### Submit Feedback
 
-The best way to send feedback is to file an issue at [https://github.com/ai-dynamo/aitune/issues](https://github.com/ai-dynamo/aitune/issues).
+The best way to propose a feature is to use the
+[feature request form](https://github.com/ai-dynamo/aitune/issues/new?template=feature_request.yml).
+For questions or general feedback, use
+[GitHub Discussions](https://github.com/ai-dynamo/aitune/discussions).
 
 If you are proposing a feature:
 
@@ -73,24 +73,36 @@ Developer Certificate of Origin
 Version 1.1
 
 Copyright (C) 2004, 2006 The Linux Foundation and its contributors.
-1 Letterman Drive
-Suite D4700
-San Francisco, CA, 94129
 
-Everyone is permitted to copy and distribute verbatim copies of this license document, but changing it is not allowed.
+Everyone is permitted to copy and distribute verbatim copies of this
+license document, but changing it is not allowed.
 
 
 Developer's Certificate of Origin 1.1
 
 By making a contribution to this project, I certify that:
 
-(a) The contribution was created in whole or in part by me and I have the right to submit it under the open source license indicated in the file; or
+(a) The contribution was created in whole or in part by me and I
+    have the right to submit it under the open source license
+    indicated in the file; or
 
-(b) The contribution is based upon previous work that, to the best of my knowledge, is covered under an appropriate open source license and I have the right under that license to submit that work with modifications, whether created in whole or in part by me, under the same open source license (unless I am permitted to submit under a different license), as indicated in the file; or
+(b) The contribution is based upon previous work that, to the best
+    of my knowledge, is covered under an appropriate open source
+    license and I have the right under that license to submit that
+    work with modifications, whether created in whole or in part
+    by me, under the same open source license (unless I am
+    permitted to submit under a different license), as indicated
+    in the file; or
 
-(c) The contribution was provided directly to me by some other person who certified (a), (b) or (c) and I have not modified it.
+(c) The contribution was provided directly to me by some other
+    person who certified (a), (b) or (c) and I have not modified
+    it.
 
-(d) I understand and agree that this project and the contribution are public and that a record of the contribution (including all personal information I submit with it, including my sign-off) is maintained indefinitely and may be redistributed consistent with this project or the open source license(s) involved.
+(d) I understand and agree that this project and the contribution
+    are public and that a record of the contribution (including all
+    personal information I submit with it, including my sign-off) is
+    maintained indefinitely and may be redistributed consistent with
+    this project or the open source license(s) involved.
 ```
 
 ## Get Started!
@@ -130,24 +142,12 @@ $ make lint  # pre-commit, pyrefly, and functional-test metadata validation
 $ make test  # unit tests and doctests in the active virtual environment
 ```
 
-Unit tests and `tests/functional_ci/` share the `test` dependency group, including
-Transformers 5. The `functional_ci` suite requires CUDA and runs against real
-backends with small local models.
+Unit tests and [`tests/functional_ci/`](tests/functional_ci/AGENTS.md) share the `test` dependency group,
+including Transformers 5. Add small-model GPU coverage to `tests/functional_ci/`, which requires CUDA
+and runs against real backends.
 
-The legacy `tests/functional/` catalog uses the independent `functional-test`
-dependency group, with Transformers 4 by default. Scripts that require newer
-versions declare them in their own dependency metadata. Install the two groups in
-separate environments; they cannot be selected together. Add new small-model GPU
-coverage to `tests/functional_ci/` as the legacy catalog is retired.
-
-Functional tests under `tests/functional/` run separately and require an NVIDIA
-GPU, Docker, and the NVIDIA Container Toolkit. Build the test image, then select
-a functional test with the current Makefile targets:
-
-```shell
-$ make build-functional-image
-$ make run-functional-test TEST=tests/functional/pytorch/002_aitune_torch_wrap_module_resnet_test.py
-```
+For runnable examples, follow the README in the [example catalog](examples/README.md) and use the
+[example integration workflow](.github/workflows/dispatch.integration.yml) for CI coverage.
 
 6. Commit your changes and push your branch to GitHub:
 
@@ -180,7 +180,39 @@ Use `$aitune-docs-update` for full documentation refreshes so docs changes follo
 
 Follow [CODING_GUIDELINES.md](https://github.com/ai-dynamo/aitune/blob/main/CODING_GUIDELINES.md). `make lint` checks the rules that tools can enforce.
 
+## Validation and CI
+
+Use the [pull request template](.github/pull_request_template.md) to record local commands and results.
+GitHub already shows routine CI results. If CI covers all relevant checks, a brief note that you relied on CI
+is enough.
+
+- For a fix, include the smallest reproducible case and the expected and observed behavior.
+- For a local GPU check, include the tuning workflow, backend, and GPU. Include dependency versions when they
+  affect the result.
+- If a relevant check could not run, explain why. If a maintainer needs to approve or start a run, name the
+  job and the action needed. For example, an external pull request may need approval for the
+  [Functional CI GPU job](.github/workflows/ci.yml) or a maintainer may need to start the
+  [example integration workflow](.github/workflows/dispatch.integration.yml).
+
+### Contributing a backend or tuning strategy
+
+For changes to AITune itself, use this checklist alongside the implementation examples in
+[Extending AITune](docs/guides/advanced/extending_aitune.md).
+
+- For a backend, declare its build mode and supported execution modes. Check its supported input formats and give
+  distinct configurations distinct cache keys. Describe compiler or runtime requirements in the backend guide.
+- Check the backend lifecycle through the public tuning workflow. Verify activation, inference, and deactivation
+  where applicable. If the backend supports checkpoint reload or artifact export, test those paths as well.
+- For a strategy, keep defaults with the strategy that owns candidate selection. Expose workflow-specific
+  configuration explicitly and test candidate selection, rejection, and failure behavior with controlled backends.
+- Add focused unit coverage for the contract. Use [`tests/functional_ci/`](tests/functional_ci/AGENTS.md)
+  when the change depends on a real backend. Identify the affected tuning workflows separately from the backend
+  build modes they exercise.
+
 ## Pull Requests
+
+Use the pull request template to explain the problem, the resulting behavior, and relevant
+validation. Link related issues and state any compatibility changes or checks that were not run.
 
 Keep each pull request small and focused:
 
@@ -237,7 +269,8 @@ gh stack merge <pr-number>       # merge this pull request and all unmerged ones
 
 ## Documentation
 
-Add/update docstrings as defined in the [Google Style Guide](https://github.com/google/styleguide/blob/gh-pages/pyguide.md#38-comments-and-docstrings).
+Follow the [docstring guidelines](CODING_GUIDELINES.md#comments-and-docstrings)
+when adding or updating functions and methods.
 
 Keep each documentation topic in one source location. Backend guides live under `docs/guides/backends/`, and runnable example documentation lives in `examples/*/README.md` with `examples/README.md` as the catalog. Do not hand-maintain duplicate copies under `docs/examples/`.
 

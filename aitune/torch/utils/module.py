@@ -4,14 +4,13 @@
 
 import weakref
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn as nn
 from torch.distributed.tensor import DTensor
-from torch.nn.parallel import DistributedDataParallel
 
-from aitune.torch.integrations import is_integration_distributed_module
+from aitune.torch.distributed import has_distributed_placement
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.utils.memory import cleanup_memory
@@ -67,54 +66,6 @@ def count_parameters(module: nn.Module) -> int:
     return num_params
 
 
-def get_module_device(module: nn.Module) -> Optional["torch.device"]:
-    """Get the device of the given module.
-
-    Args:
-        module: Module to get the device of.
-
-    Returns:
-        The device of module based on parameters. If not parameters, returns None.
-    """
-    try:
-        return next(module.parameters()).device
-    except StopIteration:
-        return None
-
-
-def has_distributed_placement(module: nn.Module) -> bool:
-    """Return whether a module holds state whose placement the application owns.
-
-    DistributedDataParallel wrappers, DTensor parameters or buffers, and modules
-    implemented by ``torch.distributed`` must not be moved by AITune. Modules that
-    are only recognized by an integration (for example Diffusers context
-    parallelism) replicate ordinary tensors on every rank and can be moved between
-    the rank device, host memory, and ``meta``.
-    """
-    if isinstance(module, DistributedDataParallel):
-        return True
-
-    tensors = (*module.parameters(recurse=True), *module.buffers(recurse=True))
-    if any(
-        isinstance(tensor, DTensor) or type(tensor).__module__.startswith("torch.distributed") for tensor in tensors
-    ):
-        return True
-
-    return any(
-        isinstance(child, DistributedDataParallel) or type(child).__module__.startswith("torch.distributed")
-        for child in module.modules()
-    )
-
-
-def is_distributed_module(module: nn.Module) -> bool:
-    """Return whether a module requires distributed backend execution.
-
-    DTensor state, modules implemented by ``torch.distributed``, and structures
-    recognized by enabled integrations are detected automatically.
-    """
-    return has_distributed_placement(module) or is_integration_distributed_module(module)
-
-
 def move_module_to_device(module: nn.Module, device: str | torch.device) -> None:
     """Move a module while preserving application-owned distributed placement."""
     if not has_distributed_placement(module):
@@ -123,13 +74,16 @@ def move_module_to_device(module: nn.Module, device: str | torch.device) -> None
 
 def move_tensors_to_device(value: Any, device: str | torch.device) -> Any:
     """Recursively move ordinary tensor leaves while preserving distributed tensors."""
+    replacements = []
     for locator, tensor in Locator.find_leaves(value, only_tensors=True):
         # Registered types can expose non-tensor metadata even when traversal requests tensors only.
         if not isinstance(tensor, torch.Tensor) or isinstance(tensor, DTensor):
             continue
 
-        value = locator.set_value(value, tensor.to(device))
-    return value
+        moved_tensor = tensor.to(device)
+        if moved_tensor is not tensor:
+            replacements.append((locator, moved_tensor))
+    return Locator.set_values(value, replacements) if replacements else value
 
 
 # Weights that offloading must leave where they are, because something outside the offloaded module still uses or

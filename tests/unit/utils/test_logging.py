@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for logging utilities."""
 
+import logging
+import os
+import sys
 import warnings
 from contextlib import nullcontext
 
 import pytest
 
-from aitune.utils.logging import libraries_logging, log_to_file, write_exception_log
+import aitune.utils.logging as aitune_logging
+from aitune.utils.logging import control_output, libraries_logging, log_to_file, write_exception_log
 
 
 @pytest.mark.parametrize("raise_error", [False, True])
@@ -87,3 +91,50 @@ def test_write_exception_log_uses_cache_directory(tmp_path):
     assert error_log == cache_dir / "error.log"
     assert "Traceback (most recent call last)" in error_log.read_text()
     assert "RuntimeError: tuning failed" in error_log.read_text()
+
+
+@pytest.mark.parametrize("console_output_enabled", [False, True], ids=["file-only", "tee"])
+def test_control_output_preserves_late_stream_handlers(tmp_path, monkeypatch, capsys, console_output_enabled):
+    """A handler attached to the captured stdout keeps working after the capture closes."""
+    monkeypatch.setattr(aitune_logging, "CONSOLE_OUTPUT_ENABLE", console_output_enabled)
+    logger = logging.getLogger("tests.unit.utils.late_stream_handler")
+    monkeypatch.setattr(logger, "propagate", False)
+    handler = None
+    try:
+        with control_output(tmp_path / "first.log"):
+            handler = logging.StreamHandler(sys.stdout)
+            logger.addHandler(handler)
+
+        second_log = tmp_path / "second.log"
+        with control_output(second_log):
+            logger.warning("late handler warning")
+
+        captured = capsys.readouterr()
+        log_text = second_log.read_text(encoding="utf-8")
+        # File-only capture redirects the rebound handler into the log; tee keeps it on stdout
+        assert "late handler warning" in (captured.out if console_output_enabled else log_text)
+        output = log_text + captured.out + captured.err
+        assert "--- Logging error ---" not in output
+    finally:
+        if handler is not None:
+            logger.removeHandler(handler)
+
+
+def test_control_output_restores_descriptors_when_handler_cleanup_fails(tmp_path, monkeypatch):
+    """A failing handler cleanup does not leave fds 1 and 2 redirected to the capture file."""
+
+    def fail_rebind(stream_fallbacks):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(aitune_logging, "CONSOLE_OUTPUT_ENABLE", False)
+    monkeypatch.setattr(aitune_logging, "_rebind_late_handlers", fail_rebind)
+    descriptors_before = [os.fstat(fd) for fd in (1, 2)]
+
+    capture_log = tmp_path / "capture.log"
+    with pytest.raises(OSError, match="disk full"), control_output(capture_log):
+        captured_inodes = [os.fstat(fd).st_ino for fd in (1, 2)]
+
+    assert captured_inodes == [capture_log.stat().st_ino] * 2
+
+    descriptors_after = [os.fstat(fd) for fd in (1, 2)]
+    assert [(s.st_dev, s.st_ino) for s in descriptors_after] == [(s.st_dev, s.st_ino) for s in descriptors_before]

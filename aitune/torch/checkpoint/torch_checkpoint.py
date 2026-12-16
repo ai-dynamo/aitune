@@ -10,6 +10,7 @@ from typing import Any, TypeVar, cast
 import torch
 from torch.nn import Module as TorchModule
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.checkpoint.checkpoint import Checkpoint
 from aitune.torch.checkpoint.storage import Storage
 from aitune.torch.module.tuned_module import TunedModule
@@ -50,16 +51,24 @@ class TorchCheckpoint(Checkpoint):
         The pipeline is expected to be an object with attributes that are tuned modules (WrapperModule instances).
         Only tuned modules are saved in the state dictionary, as regular torch modules don't have tuning information.
 
-        If no tuned modules are found in the pipeline, a ValueError is raised.
-
         Args:
             module_or_pipeline: The module or pipeline to save. This can be either a torch.nn.Module
                 or a pipeline object with module attributes. For pipelines, only tuned modules
                 (WrapperModule instances) will be saved.
             path: The path where the module state should be saved.
+
+        Raises:
+            AITuneUserInputError: If the module's state dictionary is empty.
+            ValueError: If the pipeline has no tuned modules.
         """
         if isinstance(module_or_pipeline, TorchModule):
             state_dict = module_or_pipeline.state_dict()
+            if not state_dict:
+                raise AITuneUserInputError(
+                    f"Cannot save {type(module_or_pipeline).__name__} with an empty state_dict. "
+                    "PyTorch only follows registered submodules. If a plain Python object holds "
+                    "your tuned module, pass the tuned module directly to ait.save()."
+                )
             module_states = {"": state_dict}
         else:
             state_dict = TorchCheckpoint.state_dict_from_pipeline(module_or_pipeline)

@@ -3,6 +3,7 @@
 """NVIDIA ModelOpt PyTorch quantization module for TensorRT backend."""
 
 import logging
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
@@ -47,17 +48,17 @@ class TorchQuantizationConfig:
     """Configuration for Torch quantization.
 
     Args:
-        quantization_config: ModelOpt quantization configuration name.
+        quantization_config: ModelOpt preset name or custom configuration dictionary.
         device: Target device for quantization (default: "cuda")
-        verbose: Enable verbose logging
     """
 
-    quantization_config: QuantizationConfig = "FP8_DEFAULT_CFG"
+    quantization_config: QuantizationConfig | dict[str, Any] = "FP8_DEFAULT_CFG"
     device: str = "cuda"
 
     def __post_init__(self):
         """Validate quantization_config after initialization."""
-        _validate_torch_quantization_config(self.quantization_config)
+        if not isinstance(self.quantization_config, dict):
+            _validate_torch_quantization_config(self.quantization_config)
 
     @classmethod
     def from_dict(cls, state_dict: dict):
@@ -76,7 +77,7 @@ class TorchQuantizer:
     def quantize(
         self,
         module: nn.Module,
-        sample: Sample,
+        samples: Sequence[Sample],
         config: TorchQuantizationConfig,
     ) -> nn.Module:
         """Quantize the module using NVIDIA ModelOpt.
@@ -86,7 +87,7 @@ class TorchQuantizer:
 
         Args:
             module: PyTorch module to export
-            sample: Example input for the model
+            samples: Calibration inputs for the model. ModelOpt sets the static quantization scales from all of them.
             config: TorchQuantizationConfig
 
         Returns:
@@ -111,14 +112,11 @@ class TorchQuantizer:
             # Move model to target device
             model_copy = model_copy.to(config.device)
 
-        # Prepare calibration data
-        calibration_sample = self._prepare_calibration_sample(sample=sample, device=config.device)
-
         # Get quantization configuration
         quant_config = self._get_quantization_config(config.quantization_config)
 
         # Create forward loop for calibration
-        forward_loop = self._create_forward_loop(calibration_samples=[calibration_sample])
+        forward_loop = self._create_forward_loop(samples=samples, device=config.device)
 
         # Quantize the model
         logger.info("Starting model quantization with config: %s", config.quantization_config)
@@ -138,30 +136,39 @@ class TorchQuantizer:
 
         return quantized_model
 
-    def _create_forward_loop(self, calibration_samples: list[Any]):
+    def _create_forward_loop(self, samples: Sequence[Sample], device: str):
         """Create forward loop function for model calibration.
 
         Args:
-            calibration_samples: List of calibration samples
+            samples: Calibration samples for the model
+            device: Target device for calibration
 
         Returns:
             Forward loop function for calibration
         """
 
+        def run_sample(model, cal_sample):
+            with torch.no_grad():
+                if isinstance(cal_sample, tuple) and len(cal_sample) == 2:
+                    # Handle Sample tuple format (args, kwargs)
+                    args, kwargs = cal_sample
+                    model(*args, **kwargs)
+                elif isinstance(cal_sample, list | tuple):
+                    model(*cal_sample)
+                elif isinstance(cal_sample, dict):
+                    model(**cal_sample)
+                else:
+                    model(cal_sample)
+
         def forward_loop(model):
             """Forward loop for model calibration."""
-            for cal_sample in calibration_samples:
-                with torch.no_grad():
-                    if isinstance(cal_sample, tuple) and len(cal_sample) == 2:
-                        # Handle Sample tuple format (args, kwargs)
-                        args, kwargs = cal_sample
-                        model(*args, **kwargs)
-                    elif isinstance(cal_sample, list | tuple):
-                        model(*cal_sample)
-                    elif isinstance(cal_sample, dict):
-                        model(**cal_sample)
-                    else:
-                        model(cal_sample)
+            # Prepare each sample when the loop reaches it and release it before the
+            # next one loads, so only one prepared sample sits on the device at a time.
+            # Re-iterating on every pass keeps multi-pass algorithms such as AWQ and
+            # SmoothQuant working.
+            for sample in samples:
+                run_sample(model, self._prepare_calibration_sample(sample=sample, device=device))
+                del sample
 
         return forward_loop
 
@@ -194,11 +201,11 @@ class TorchQuantizer:
         # Return as Sample tuple
         return (device_args, device_kwargs)
 
-    def _get_quantization_config(self, config_name: str) -> dict[str, Any]:
-        """Get quantization configuration by name.
+    def _get_quantization_config(self, config_name: str | dict[str, Any]) -> dict[str, Any]:
+        """Resolve a preset name or pass a custom configuration through to ModelOpt.
 
         Args:
-            config_name: Name of the quantization configuration
+            config_name: ModelOpt preset name or custom configuration dictionary.
 
         Returns:
             Quantization configuration dictionary
@@ -207,6 +214,9 @@ class TorchQuantizer:
             ImportError: If ModelOpt is not available
             ValueError: If configuration name is not supported
         """
+        if isinstance(config_name, dict):
+            return config_name
+
         import modelopt.torch.quantization as mtq
 
         config_mapping = {
