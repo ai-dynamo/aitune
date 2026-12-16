@@ -20,7 +20,21 @@ from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.libs.exporting import torch_exporter
 from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.tuned_module import TunedModule
-from tests.functional_ci.backends import BACKENDS, BackendCase, with_backends
+from tests.functional_ci.backends import (
+    BACKENDS,
+    TORCH_TENSORRT_2_11,
+    TORCH_TENSORRT_SYMINT_REASON,
+    TORCH_TENSORRT_SYMINT_XFAIL,
+    TORCH_TENSORRT_VERSION,
+    BackendCase,
+    with_backends,
+)
+from tests.functional_ci.known_failures import (
+    TORCH_TENSORRT_SYMINT_REMOVAL_FALLBACK_XFAIL,
+    TORCH_TENSORRT_SYMINT_REMOVAL_XFAIL,
+    TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL,
+    TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL,
+)
 from tests.functional_ci.lifecycle import TENSORRT_FP32, assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import IN_FEATURES, make_image_model, make_input, make_mlp, seeded
 from tests.functional_ci.test_jit import JitMLP
@@ -90,7 +104,20 @@ def check_query_memory_shapes(model, case, device, backend_type, inputs):
 
 
 @pytest.mark.matrix("aot_tuning.models.dynamic-batch-recorded")
-@with_backends("base")
+@with_backends(
+    "base",
+    marks={
+        "torch-tensorrt-jit": (
+            pytest.mark.xfail(
+                TORCH_TENSORRT_2_11,
+                reason=TORCH_TENSORRT_SYMINT_REASON,
+                raises=pytest.RaisesExc(AssertionError, match=r"^expected one selected backend, found 0\b"),
+                strict=True,
+            ),
+            TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL,
+        ),
+    },
+)
 def test_recorded_batch_range(case: BackendCase, device: torch.device):
     """Batch bounds come from recorded batch sizes; seen and unseen in-range batch sizes match eager."""
     backend = case.factory()
@@ -104,7 +131,7 @@ def test_recorded_batch_range(case: BackendCase, device: torch.device):
 
 
 @pytest.mark.matrix("jit_tuning.models.dynamic-batch-recorded")
-@with_backends("base")
+@with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL})
 def test_recorded_batch_range_jit(case: BackendCase, device: torch.device):
     """Infer batch bounds from live traffic and serve unseen in-range batch sizes."""
     backend = case.factory()
@@ -134,7 +161,9 @@ def test_recorded_batch_range_jit(case: BackendCase, device: torch.device):
 
 
 @pytest.mark.matrix("aot_tuning.models.dynamic-batch-user")
-@with_backends("base")
+@with_backends(
+    "base", marks={"torch-tensorrt-jit": (TORCH_TENSORRT_SYMINT_XFAIL, TORCH_TENSORRT_UNBOUNDED_RANGE_XFAIL)}
+)
 def test_explicit_batch_dim(case: BackendCase, device: torch.device):
     """A user `BatchDim` makes the batch dimension dynamic beyond the single recorded batch size."""
     backend = case.factory()
@@ -158,7 +187,8 @@ def test_explicit_batch_dim(case: BackendCase, device: torch.device):
             reason="PyTorch 2.8–2.10's exported-program loader rejects symbolic 4D image strides (aitune#118)",
             raises=ValueError,
             strict=True,
-        )
+        ),
+        "torch-tensorrt-jit": (TORCH_TENSORRT_SYMINT_XFAIL, TORCH_TENSORRT_SYMINT_REMOVAL_XFAIL),
     },
 )
 def test_explicit_spatial_dims(case: BackendCase, device: torch.device, tmp_path):
@@ -208,7 +238,8 @@ def test_explicit_spatial_dims(case: BackendCase, device: torch.device, tmp_path
             reason="PyTorch 2.8–2.10's exported-program loader rejects symbolic 4D image strides (aitune#118)",
             raises=AssertionError,
             strict=True,
-        )
+        ),
+        "torch-tensorrt-jit": TORCH_TENSORRT_SYMINT_REMOVAL_FALLBACK_XFAIL,
     },
 )
 def test_explicit_spatial_dims_jit(case: BackendCase, device: torch.device):
@@ -329,7 +360,17 @@ def test_dynamic_sequence_mutation_lifecycle(case: BackendCase, device: torch.de
 
 
 @pytest.mark.matrix("aot_tuning.models.dynamic-non-batch")
-@with_backends("base")
+@with_backends(
+    "base",
+    marks={
+        "torch-tensorrt-jit": pytest.mark.xfail(
+            TORCH_TENSORRT_VERSION is not None and Version("2.13") <= TORCH_TENSORRT_VERSION < Version("2.14"),
+            reason="Torch-TensorRT Python runtime releases shape inputs before infer_shapes (pytorch/TensorRT#4995)",
+            raises=RuntimeError,
+            strict=True,
+        ),
+    },
+)
 def test_independent_sequence_lengths_lifecycle(case: BackendCase, device: torch.device, tmp_path):
     """Equal sequence bounds do not force query and memory lengths to match after compilation or reload."""
     backend = case.factory()
