@@ -49,6 +49,7 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
     STATE_ORIG_MODULE = "orig_module"
     STATE_DEVICE = "device"
     STATE_OUTPUT_DTYPE = "output_dtype"
+    STATE_OUTPUT_CAST_LOCATORS = "output_cast_locators"
 
     def __init__(self, config: TorchEagerBackendConfig | None = None):
         """Initializes backend."""
@@ -56,6 +57,9 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
         self._orig_module = None
         self._graph_spec = None
         self._required_casting_dtype = None
+        # Output locations whose dtype autocast changes; None when unknown (single tensor output,
+        # or a checkpoint saved before locations were recorded).
+        self._cast_locators: list[Locator] | None = None
 
     def key(self) -> str:
         """Returns the key of the backend."""
@@ -65,19 +69,23 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
         """Returns the description of the backend."""
         return f"{self.__class__.__name__}({self._config.describe()})"
 
-    def _get_required_casting_dtype(self, module: nn.Module, samples: Sequence[Sample]) -> torch.dtype | None:
+    def _get_required_casting_dtype(
+        self, module: nn.Module, samples: Sequence[Sample]
+    ) -> tuple[torch.dtype | None, list[Locator] | None]:
         """Get the required casting dtype of the module by running a sample inference with and without autocast.
 
         Tensors are compared at matching output locations, so structured outputs such as tuples and dicts are
         covered as well as a single tensor. If autocast changes the dtype of any output tensor and every changed
-        tensor had the same dtype without autocast, return that dtype. Otherwise, return None.
+        tensor had the same dtype without autocast, return that dtype and, for a structured output, the locations
+        of the changed tensors. Otherwise, return None and None.
 
         Args:
             module (nn.Module): The module to get the dtype from.
             samples: Recorded samples for the model.
 
         Returns:
-            torch.dtype: The required casting dtype. Returns None if no casting is required.
+            tuple[torch.dtype | None, list[Locator] | None]: The required casting dtype, None if no casting is
+            required, and the output locations to cast, None for a single tensor output or no casting.
         """
         with torch.no_grad():
             with torch.autocast(
@@ -90,11 +98,12 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
 
             autocast_tensors = dict(Locator.find_leaves(autocast_result, only_tensors=True, is_output=True))
             if not autocast_tensors:
-                return None
+                return None, None
             args, kwargs = deepcopy(samples[0])
             orig_result = self._orig_module(*args, **kwargs)
 
         changed_dtypes = set()
+        changed_locators = []
         for locator, orig_tensor in Locator.find_leaves(orig_result, only_tensors=True, is_output=True):
             autocast_tensor = autocast_tensors.get(locator)
             if (
@@ -103,13 +112,18 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
                 and orig_tensor.dtype != autocast_tensor.dtype
             ):
                 changed_dtypes.add(orig_tensor.dtype)
-        return changed_dtypes.pop() if len(changed_dtypes) == 1 else None
+                changed_locators.append(locator)
+        if len(changed_dtypes) != 1:
+            return None, None
+        return changed_dtypes.pop(), (None if isinstance(orig_result, torch.Tensor) else changed_locators)
 
     def _restore_output_dtype(self, output: Any) -> Any:
         """Cast autocast output tensors back to the dtype the module returns without autocast.
 
-        A single tensor output is cast as a whole. In structured outputs, only tensors in the autocast dtype are
-        cast, so integer and boolean outputs such as indices or masks keep their dtype.
+        A single tensor output is cast as a whole. In structured outputs, only the tensors at the locations
+        autocast was found to change are cast, so integer and boolean outputs such as indices or masks, and
+        tensors already in the autocast dtype without autocast, keep their dtype. A checkpoint saved without
+        those locations falls back to casting the tensors in the autocast dtype.
 
         Args:
             output: The module output produced under autocast.
@@ -120,12 +134,21 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
         required_dtype = cast(torch.dtype, self._required_casting_dtype)
         if isinstance(output, torch.Tensor):
             return output.to(required_dtype)
-        autocast_dtype = self._config.autocast_dtype or torch.get_autocast_dtype(self.device.type)
-        replacements = [
-            (locator, tensor.to(required_dtype))
-            for locator, tensor in Locator.find_leaves(output, only_tensors=True, is_output=True)
-            if isinstance(tensor, torch.Tensor) and tensor.dtype == autocast_dtype
-        ]
+        leaves = Locator.find_leaves(output, only_tensors=True, is_output=True)
+        if self._cast_locators is not None:
+            cast_locators = set(self._cast_locators)
+            replacements = [
+                (locator, tensor.to(required_dtype))
+                for locator, tensor in leaves
+                if locator in cast_locators and isinstance(tensor, torch.Tensor)
+            ]
+        else:
+            autocast_dtype = self._config.autocast_dtype or torch.get_autocast_dtype(self.device.type)
+            replacements = [
+                (locator, tensor.to(required_dtype))
+                for locator, tensor in leaves
+                if isinstance(tensor, torch.Tensor) and tensor.dtype == autocast_dtype
+            ]
         return Locator.set_values(output, replacements) if replacements else output
 
     def _build(self, module: nn.Module, graph_spec: GraphSpec, samples: SampleStore, cache_dir: Path) -> Self:
@@ -135,7 +158,7 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
         self._orig_module = module
         self._graph_spec = graph_spec
         if self._config.autocast_enabled:
-            self._required_casting_dtype = self._get_required_casting_dtype(module, samples)
+            self._required_casting_dtype, self._cast_locators = self._get_required_casting_dtype(module, samples)
 
         # must be activated before returning the backend
         self._activate()
@@ -204,6 +227,7 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
             self.STATE_CONFIG: self._config.to_dict(),
             self.STATE_ORIG_MODULE: self._orig_module.state_dict(),
             self.STATE_OUTPUT_DTYPE: self._required_casting_dtype,
+            self.STATE_OUTPUT_CAST_LOCATORS: self._cast_locators,
             self.STATE_DEVICE: self.device,
         }
 
@@ -220,6 +244,7 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
 
         backend = cls(config=config)
         backend._required_casting_dtype = state_dict[cls.STATE_OUTPUT_DTYPE]
+        backend._cast_locators = state_dict.get(cls.STATE_OUTPUT_CAST_LOCATORS)
         backend._set_device(state_dict[cls.STATE_DEVICE])
         backend._orig_module = module
         module.load_state_dict(state_dict[cls.STATE_ORIG_MODULE], strict=False)

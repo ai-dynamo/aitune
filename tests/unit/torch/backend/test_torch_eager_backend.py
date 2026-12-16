@@ -187,6 +187,61 @@ def test_autocast_keeps_structured_outputs_that_autocast_does_not_change(tmp_pat
     assert extras["labels"].dtype == torch.int64
 
 
+class MixedDtypeStructuredOutputModel(nn.Module):
+    """Return a float32 linear output beside a tensor that is bfloat16 with or without autocast."""
+
+    def __init__(self):
+        super().__init__()
+        self.linear = nn.Linear(IN_FEATURES, OUT_FEATURES)
+
+    def forward(self, x):
+        return self.linear(x), {"fixed": x.to(torch.bfloat16), "labels": x.argmax(-1)}
+
+
+def test_autocast_keeps_outputs_already_in_the_autocast_dtype(tmp_path):
+    """Only outputs autocast changes are cast back; a tensor that is bfloat16 in eager mode stays bfloat16."""
+    model = MixedDtypeStructuredOutputModel().eval()
+    sample_data = [((torch.randn(BATCH_SIZE, IN_FEATURES),), {})]
+    config = TorchEagerBackendConfig(autocast_enabled=True, autocast_dtype=torch.bfloat16)
+    backend = backend_build(TorchEagerBackend(config), torch.float32, model, sample_data, tmp_path, device="cpu")
+    args, kwargs = sample_data[0]
+
+    logits, extras = backend.infer(*args, **kwargs)
+
+    assert backend._required_casting_dtype == torch.float32
+    assert logits.dtype == torch.float32
+    assert extras["fixed"].dtype == torch.bfloat16
+    assert extras["labels"].dtype == torch.int64
+
+    backend.deactivate()
+    loaded_backend = TorchEagerBackend.from_dict(model, backend.to_dict())
+    loaded_backend.deploy(torch.device("cpu"))
+    loaded_logits, loaded_extras = loaded_backend.infer(*args, **kwargs)
+    assert loaded_logits.dtype == torch.float32
+    assert loaded_extras["fixed"].dtype == torch.bfloat16
+    assert loaded_extras["labels"].dtype == torch.int64
+
+
+def test_autocast_loads_checkpoints_without_cast_locations(tmp_path):
+    """A checkpoint saved before cast locations were recorded still casts autocast tensors back."""
+    model = StructuredOutputModel().eval()
+    sample_data = [((torch.randn(BATCH_SIZE, IN_FEATURES),), {})]
+    config = TorchEagerBackendConfig(autocast_enabled=True, autocast_dtype=torch.bfloat16)
+    backend = backend_build(TorchEagerBackend(config), torch.float32, model, sample_data, tmp_path, device="cpu")
+    args, kwargs = sample_data[0]
+
+    backend.deactivate()
+    state = backend.to_dict()
+    del state[TorchEagerBackend.STATE_OUTPUT_CAST_LOCATORS]
+    loaded_backend = TorchEagerBackend.from_dict(model, state)
+    loaded_backend.deploy(torch.device("cpu"))
+    logits, extras = loaded_backend.infer(*args, **kwargs)
+
+    assert logits.dtype == torch.float32
+    assert extras["pooled"].dtype == torch.float32
+    assert extras["labels"].dtype == torch.int64
+
+
 # --- TorchEagerBackendConfig.from_dict ---
 
 
