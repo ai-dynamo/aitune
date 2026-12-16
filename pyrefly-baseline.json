@@ -148,13 +148,6 @@
       "severity": "error"
     },
     {
-      "column": 55,
-      "path": "aitune/torch/backend/tensorrt/onnx_quantization.py",
-      "name": "bad-assignment",
-      "concise_description": "`dict[str, ndarray]` is not assignable to dict key `calibration_data` with type `Literal['awq_clip', 'awq_full', 'awq_lite', 'entropy', 'fp8', 'int4', 'int8', 'max', 'rtn_dq'] | str | None`",
-      "severity": "error"
-    },
-    {
       "column": 21,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",

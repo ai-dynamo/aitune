@@ -252,7 +252,11 @@ config = TensorRTBackendConfig(
 
 # ONNX quantization
 config = TensorRTBackendConfig(
-    quantization_config=ONNXQuantizationConfig(precision="int8", calibration_method="max"),
+    quantization_config=ONNXQuantizationConfig(
+        precision="int8",
+        calibration_method="max",
+        modelopt_kwargs={"nodes_to_exclude": [".*time_embedder.*"]},
+    ),
 )
 
 # or
@@ -263,9 +267,20 @@ config = TensorRTBackendConfig(
 )
 ```
 
-You can also pass a ModelOpt configuration dictionary. Following [ModelOpt's example for skipping specific layers](https://nvidia.github.io/Model-Optimizer/guides/_quant_cfg.html#skipping-specific-layers),
-copy the FP8 preset and append the time embedder exclusion last so it takes precedence over earlier
-matching rules.
+**ONNX.** Use `modelopt_kwargs` to pass additional options to [ModelOpt's ONNX quantizer](https://nvidia.github.io/Model-Optimizer/reference/generated/modelopt.onnx.quantization.quantize.html).
+In the INT8 example above, `nodes_to_exclude` uses a regular expression to skip quantization for
+ONNX nodes whose names contain `time_embedder`. Check the node names in the exported graph, as
+they can differ from PyTorch module names.
+
+To skip nodes during INT4 quantization, use `nodes_to_exclude`. With `calibration_method="rtn_dq"`,
+this requires ModelOpt 0.35.0 or later. ModelOpt 0.33.0 through 0.47.1 ignore `op_types_to_exclude` for INT4.
+
+Set `precision` and `calibration_method` directly on `ONNXQuantizationConfig`. AITune rejects
+overrides for `quantize_mode`, `calibration_method`, model paths and calibration inputs in `modelopt_kwargs`.
+
+**PyTorch.** `TorchQuantizationConfig` accepts a ModelOpt preset name or a configuration dictionary.
+For example, to [skip specific layers](https://nvidia.github.io/Model-Optimizer/guides/_quant_cfg.html#skipping-specific-layers),
+copy the FP8 preset and append the exclusion last so it takes precedence over earlier matching rules.
 
 ```python
 from copy import deepcopy
