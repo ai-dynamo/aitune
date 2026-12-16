@@ -106,6 +106,8 @@ class AbstractExportState(ABC):
             bias: Tensor used as the projected input bias.
             counts: Mutable list of call counters.
         """
+        self.bias = bias
+        self.counts = counts
 
 
 class DictionaryExportState(AbstractExportState):
@@ -119,8 +121,6 @@ class DictionaryExportState(AbstractExportState):
             counts: Mutable list of call counters.
         """
         super().__init__(bias, counts)
-        self.bias = bias
-        self.counts = counts
 
 
 class StructuredStateModule(torch.nn.Module):
