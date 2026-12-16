@@ -12,6 +12,7 @@ import pytest
 import torch
 from packaging.version import Version
 
+from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackendConfig
 from aitune.torch.backend.tensorrt.torch_quantization import TorchQuantizationConfig, TorchQuantizer
 from tests.toy_models.torch_models import ToyTorchModel
 from tests.utilities.helpers import requires_cuda
@@ -63,6 +64,15 @@ def test_get_quantization_config():
 
     if Version(modelopt.__version__) >= Version("0.35.0"):
         assert quantizer._get_quantization_config("NVFP4_FP8_MHA_CONFIG") == mtq.NVFP4_FP8_MHA_CONFIG
+
+
+def test_custom_quantization_config_round_trip():
+    custom = {"quant_cfg": [{"quantizer_name": "*time_embedder*", "enable": False}], "algorithm": "mse"}
+    config = TensorRTBackendConfig(quantization_config=TorchQuantizationConfig(quantization_config=custom))
+
+    restored = TensorRTBackendConfig.from_dict(config.to_dict()).quantization_config
+    assert isinstance(restored, TorchQuantizationConfig)
+    assert TorchQuantizer()._get_quantization_config(restored.quantization_config) == custom
 
 
 def test_get_quantization_config_invalid_config():

@@ -4,14 +4,16 @@
 
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 import modelopt
 import onnx
 from packaging.version import Version
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.backend.tensorrt.modelopt_calibration import prepare_calibration_data
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
@@ -58,16 +60,33 @@ class ONNXQuantizationConfig:
         precision: Quantization precision ("int8", "fp8", "int4")
         calibration_method: Calibration method to use ("max", "entropy", "awq_clip", "awq_lite", "awq_full", "rtn_dq")
         use_model_opt_post_processing: Whether to apply ModelOpt post-processing to the quantized model
+        modelopt_kwargs: Additional keyword arguments for ``modelopt.onnx.quantization.quantize``.
     """
 
     precision: QuantizationPrecision
     calibration_method: CalibrationMethod | None = None
     use_model_opt_post_processing: bool = False
+    modelopt_kwargs: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
-        """Validate precision and calibration_method after initialization."""
+        """Validate quantization settings before building the engine."""
         _validate_precision(self.precision)
         _validate_calibration_method(self.calibration_method)
+        self.validate_modelopt_kwargs()
+
+    def validate_modelopt_kwargs(self) -> None:
+        """Reject overrides of arguments supplied by AITune."""
+        reserved = {
+            "onnx_path",
+            "output_path",
+            "quantize_mode",
+            "calibration_method",
+            "calibration_data",
+            "calibration_data_reader",
+            "calibration_cache_path",
+        }
+        if conflicts := reserved.intersection(self.modelopt_kwargs):
+            raise AITuneUserInputError(f"Remove AITune-managed arguments from modelopt_kwargs: {sorted(conflicts)}")
 
     @classmethod
     def from_dict(cls, state_dict: dict):
@@ -173,6 +192,8 @@ class ONNXQuantizer:
             ValueError: If unsupported precision is specified
             RuntimeError: If quantization fails
         """
+        # Callers can mutate the options after constructing the config.
+        config.validate_modelopt_kwargs()
         if samples is not None and graph_spec is not None:
             calibration_data = prepare_calibration_data(samples, graph_spec)
         else:
@@ -188,7 +209,8 @@ class ONNXQuantizer:
             # Perform quantization
             logger.info("Performing %s quantization", config.precision.upper())
 
-            quantize_kwargs = {
+            quantize_kwargs: dict[str, Any] = {
+                **deepcopy(config.modelopt_kwargs),
                 "onnx_path": input_onnx_path.as_posix(),
                 "output_path": output_path.as_posix(),
                 "quantize_mode": config.precision,
