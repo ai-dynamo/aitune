@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for model state storage functionality."""
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 import torch
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.backend import Backend
 from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackend
 from aitune.torch.backend.torch_inductor_jit_backend import TorchInductorJitBackend
@@ -547,6 +549,19 @@ def test_aliased_nested_pipeline_wrapper_load_ignores_duplicate_keys(monkeypatch
     assert restored.decoder is replacement
     assert restored.vae.decoder is replacement
     assert device_map == {}
+
+
+def test_save_rejects_empty_module_state():
+    class Root(torch.nn.Module):
+        service: SimpleNamespace
+
+    root = Root()
+    root.service = SimpleNamespace(decoder=Module(torch.nn.Linear(2, 2), "decoder"))
+    storage = Mock()
+
+    with pytest.raises(AITuneUserInputError, match="empty state_dict.*registered submodules"):
+        TorchCheckpoint(storage).save(root, "empty.ait")
+    storage.save.assert_not_called()
 
 
 @requires_cuda

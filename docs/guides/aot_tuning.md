@@ -212,6 +212,16 @@ pipe = ait.load(pipe, "tuned_model.ait")
 # pipe is ready for use
 ```
 
+PyTorch's `state_dict()` only follows registered submodules. If a tuned decoder is reachable
+only through a plain Python object such as `model.service`, `ait.save(model, ...)` skips it.
+AITune raises `AITuneUserInputError` if the resulting state dictionary is empty.
+Save the decoder directly and assign the restored decoder to the fresh model.
+
+```python
+ait.save(model.service.decoder, "decoder.ait")
+fresh_model.service.decoder = ait.load(fresh_model.service.decoder, "decoder.ait")
+```
+
 ## Custom Inference Functions
 
 For complex pipelines, you can provide a custom inference function:
