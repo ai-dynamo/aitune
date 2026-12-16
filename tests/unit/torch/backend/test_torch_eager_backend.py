@@ -232,7 +232,7 @@ def test_autocast_loads_checkpoints_without_cast_locations(tmp_path):
 
     backend.deactivate()
     state = backend.to_dict()
-    del state[TorchEagerBackend.STATE_OUTPUT_CAST_LOCATORS]
+    del state[TorchEagerBackend.STATE_OUTPUT_CAST_DTYPES]
     loaded_backend = TorchEagerBackend.from_dict(model, state)
     loaded_backend.deploy(torch.device("cpu"))
     logits, extras = loaded_backend.infer(*args, **kwargs)
@@ -240,6 +240,47 @@ def test_autocast_loads_checkpoints_without_cast_locations(tmp_path):
     assert logits.dtype == torch.float32
     assert extras["pooled"].dtype == torch.float32
     assert extras["labels"].dtype == torch.int64
+
+
+class DifferentDtypeStructuredOutputModel(nn.Module):
+    """Return two linear outputs whose eager dtypes differ: float32 and bfloat16."""
+
+    def __init__(self):
+        super().__init__()
+        self.linear = nn.Linear(IN_FEATURES, OUT_FEATURES)
+
+    def forward(self, x):
+        low = nn.functional.linear(x.to(torch.bfloat16), self.linear.weight.to(torch.bfloat16))
+        return self.linear(x), {"low": low, "labels": x.argmax(-1)}
+
+
+def test_autocast_restores_each_output_to_its_own_eager_dtype(tmp_path):
+    """Outputs autocast changes from different eager dtypes are each cast back to their own dtype."""
+    model = DifferentDtypeStructuredOutputModel().eval()
+    sample_data = [((torch.randn(BATCH_SIZE, IN_FEATURES),), {})]
+    config = TorchEagerBackendConfig(autocast_enabled=True, autocast_dtype=torch.float16)
+    backend = backend_build(TorchEagerBackend(config), torch.float32, model, sample_data, tmp_path, device="cpu")
+    args, kwargs = sample_data[0]
+
+    with torch.autocast(device_type="cpu", dtype=torch.float16):
+        autocast_logits, autocast_extras = model(*args, **kwargs)
+    # Both linear outputs come back in float16 under autocast, so both need casting.
+    assert autocast_logits.dtype == torch.float16
+    assert autocast_extras["low"].dtype == torch.float16
+
+    logits, extras = backend.infer(*args, **kwargs)
+    assert backend._required_casting_dtype is None
+    assert logits.dtype == torch.float32
+    assert extras["low"].dtype == torch.bfloat16
+    assert extras["labels"].dtype == torch.int64
+
+    backend.deactivate()
+    loaded_backend = TorchEagerBackend.from_dict(model, backend.to_dict())
+    loaded_backend.deploy(torch.device("cpu"))
+    loaded_logits, loaded_extras = loaded_backend.infer(*args, **kwargs)
+    assert loaded_logits.dtype == torch.float32
+    assert loaded_extras["low"].dtype == torch.bfloat16
+    assert loaded_extras["labels"].dtype == torch.int64
 
 
 # --- TorchEagerBackendConfig.from_dict ---
