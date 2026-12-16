@@ -29,10 +29,10 @@ from aitune.torch.tune_strategy.tune_strategy import (
     DummyTuneStrategy,
     TuneStrategy,
 )
+from aitune.torch.utils.device import get_module_device
 from aitune.torch.utils.memory import gc_collect
 from aitune.torch.utils.module import (
     count_parameters,
-    get_module_device,
     is_kept_on_device,
     keep_on_device,
     offload_after_tuning,
@@ -225,6 +225,7 @@ class Module(wrapt.CallableObjectProxy):
                     self._self_name,
                     dynamic_shapes=self._self_dynamic_shapes,
                     cache_dir_resolver=self._module_cache_dir,
+                    record_calibration_samples=self._calibrates(),
                 )
             else:
                 # continue with previous recording
@@ -528,6 +529,19 @@ class Module(wrapt.CallableObjectProxy):
         else:
             raise ValueError("strategies should be a list or a dict")
 
+    def _calibrates(self) -> bool:
+        """Return whether any configured tune strategy calibrates."""
+        if self._self_strategy is not None:
+            strategies = [self._self_strategy]
+        elif self._self_strategy_list is not None:
+            strategies = self._self_strategy_list
+        elif self._self_strategy_map is not None:
+            strategies = list(self._self_strategy_map.values())
+        else:
+            return False
+
+        return any(strategy.calibrates() for strategy in strategies if isinstance(strategy, TuneStrategy))
+
     def _get_strategies_for_graph_specs(
         self,
         strategy: StrategyOption | None,
@@ -552,7 +566,9 @@ class Module(wrapt.CallableObjectProxy):
                     f"Expected at least {len(graph_specs)}, got {len(self._self_strategy_list)}.\n"
                     f"Captured graph specs:\n{graph_specs_description}"
                 )
-            return [materialize_strategy(item, self.__wrapped__) for item in self._self_strategy_list]
+            # Strategies beyond the recorded graphs have no graph to tune.
+            strategy_list = self._self_strategy_list[: len(graph_specs)]
+            return [materialize_strategy(item, self.__wrapped__) for item in strategy_list]
 
         if self._self_strategy_map:
             errors = []
@@ -561,7 +577,11 @@ class Module(wrapt.CallableObjectProxy):
                     errors.append(f"missing strategy for graph:{graph_spec.input_spec}")
             if errors:
                 raise RuntimeError("The are following errors:\n" + "\n- ".join(errors))
-            return [materialize_strategy(item, self.__wrapped__) for item in self._self_strategy_map.values()]
+            # Follow graph order, not dict order, and ignore keys for graphs that were not recorded.
+            return [
+                materialize_strategy(self._self_strategy_map[graph_spec.input_spec], self.__wrapped__)
+                for graph_spec in graph_specs
+            ]
 
         if self._self_strategy is not None:
             return [materialize_strategy(self._self_strategy, self.__wrapped__) for _ in graph_specs]

@@ -7,6 +7,7 @@ import onnx_ir as ir
 import onnxruntime as ort
 import pytest
 import torch
+from packaging.version import Version
 
 from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
 from aitune.torch.libs.exporting import ONNXExporter
@@ -55,6 +56,75 @@ def test_export_runs_nested_input_and_output_model(tmp_path, use_dynamo):
     torch.testing.assert_close(torch.from_numpy(actual), x + bias)
 
 
+def test_dynamo_export_preserves_names_for_aliased_outputs(mocker, tmp_path):
+    class AliasedOutputs(torch.nn.Module):
+        def forward(self, x):
+            hidden = x + 1
+            return {"hidden": hidden, "states": (hidden * 0.5, hidden), "passthrough": x}
+
+    model = AliasedOutputs().eval()
+    x = torch.ones(2)
+    sample = ((x,), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(x))
+    export = mocker.spy(torch.onnx, "export")
+
+    path = ONNXExporter(tmp_path / "aliased.onnx", use_dynamo=True).export(model, sample, graph_spec)
+
+    session = ort.InferenceSession(path.as_posix(), providers=["CPUExecutionProvider"])
+    names = list(graph_spec.output_names())
+    input_name = format_tensor_name("x", "input")
+    assert export.call_args.kwargs["input_names"] == [input_name]
+    assert export.call_args.kwargs["output_names"] == names
+    assert [input_.name for input_ in session.get_inputs()] == [input_name]
+    assert [output.name for output in session.get_outputs()] == names
+    hidden, reduced, alias, passthrough = session.run(names, {input_name: x.numpy()})
+    torch.testing.assert_close(torch.from_numpy(hidden), x + 1)
+    torch.testing.assert_close(torch.from_numpy(reduced), (x + 1) * 0.5)
+    torch.testing.assert_close(torch.from_numpy(alias), x + 1)
+    torch.testing.assert_close(torch.from_numpy(passthrough), x)
+
+
+@pytest.mark.skipif(
+    Version(torch.__version__).release[:2] >= (2, 11),
+    reason="Torch 2.11 and later reject duplicate names during export",
+)
+def test_dynamo_export_keeps_unique_names_for_colliding_output_paths(tmp_path):
+    """Keep the exporter's distinct output names when two paths format to the same name."""
+
+    class CollidingOutputs(torch.nn.Module):
+        def forward(self, x):
+            """Return distinct tensors under keys that format to the same ONNX name."""
+            return {"a-b": x + 1, "a_b": x + 2}
+
+    model = CollidingOutputs().eval()
+    x = torch.ones(2)
+    sample = ((x,), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(x))
+    assert graph_spec.output_names() == ("output_a_b", "output_a_b")
+
+    path = ONNXExporter(tmp_path / "colliding.onnx", use_dynamo=True).export(model, sample, graph_spec)
+
+    assert len({value.name for value in onnx.load(path).graph.output}) == 2
+
+
+@pytest.mark.parametrize("missing", ["inputs", "outputs"])
+def test_dynamo_export_rejects_incomplete_graph_interface(missing, mocker, tmp_path):
+    model = torch.nn.Identity().eval()
+    x = torch.ones(2)
+    sample = ((x,), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(x))
+    export = mocker.patch("torch.onnx.export")
+    mocker.patch("torch.__version__", "2.10.0")
+    graph = export.return_value.model.graph
+    graph.inputs = [ir.Value()]
+    graph.outputs = [ir.Value()]
+    setattr(graph, missing, [])
+
+    with pytest.raises(RuntimeError, match=rf"produced 0 graph {missing}; expected 1"):
+        ONNXExporter(tmp_path / "incomplete.onnx", use_dynamo=True).export(model, sample, graph_spec)
+    export.return_value.save.assert_not_called()
+
+
 @pytest.mark.skipif(
     tuple(int(component) for component in torch.__version__.split(".")[:2]) < (2, 10),
     reason="Requires PyTorch 2.10 or newer; PyTorch 2.9 generates invalid export guards referencing 'L'",
@@ -84,6 +154,8 @@ def test_dynamo_export_sorts_program_before_saving(mocker, tmp_path):
     graph_spec = make_graph_spec(model.forward, sample, model(x))
     output_path = tmp_path / "sorted.onnx"
     export = mocker.patch("torch.onnx.export")
+    export.return_value.model.graph.inputs = [ir.Value()]
+    export.return_value.model.graph.outputs = [ir.Value(name=graph_spec.output_names()[0])]
     sort = mocker.patch("aitune.torch.libs.exporting.onnx_exporter.TopologicalSortPass")
     mocker.patch("onnx.checker.check_model")
     operations = mocker.Mock()

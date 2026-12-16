@@ -43,9 +43,11 @@ def test_sample_store_evicts_linux_page_cache(mocker, tmp_path):
     store = SampleStore.create(tmp_path, "samples")
     store.append(((torch.tensor([1.0]),), {}))
     store.append(((torch.tensor([2.0]),), {}))
+    store.calibration = SampleStore.create(tmp_path, "calibration")
+    store.calibration.append(((torch.tensor([3.0]),), {}))
     mocker.patch("aitune.torch.module.sample_store.sys.platform", "linux")
     mocker.patch("aitune.torch.module.sample_store.os.POSIX_FADV_DONTNEED", 4, create=True)
-    open_file = mocker.patch("aitune.torch.module.sample_store.os.open", side_effect=[10, 11])
+    open_file = mocker.patch("aitune.torch.module.sample_store.os.open", side_effect=[10, 11, 12])
     fsync = mocker.patch("aitune.torch.module.sample_store.os.fsync")
     fadvise = mocker.patch("aitune.torch.module.sample_store.os.posix_fadvise", create=True)
     close = mocker.patch("aitune.torch.module.sample_store.os.close")
@@ -53,12 +55,13 @@ def test_sample_store_evicts_linux_page_cache(mocker, tmp_path):
     store.evict_page_cache()
 
     assert open_file.call_args_list == [
+        call(tmp_path / "calibration" / "sample-00000.pt", os.O_RDWR),
         call(tmp_path / "samples" / "sample-00000.pt", os.O_RDWR),
         call(tmp_path / "samples" / "sample-00001.pt", os.O_RDWR),
     ]
-    assert fsync.call_args_list == [call(10), call(11)]
-    assert fadvise.call_args_list == [call(10, 0, 0, 4), call(11, 0, 0, 4)]
-    assert close.call_args_list == [call(10), call(11)]
+    assert fsync.call_args_list == [call(10), call(11), call(12)]
+    assert fadvise.call_args_list == [call(10, 0, 0, 4), call(11, 0, 0, 4), call(12, 0, 0, 4)]
+    assert close.call_args_list == [call(10), call(11), call(12)]
 
 
 @pytest.mark.parametrize(
