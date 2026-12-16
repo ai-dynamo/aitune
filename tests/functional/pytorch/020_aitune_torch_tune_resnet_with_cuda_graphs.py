@@ -26,10 +26,11 @@ logger = logging.getLogger(Path(__file__).stem)
 BATCH_SIZES = [1, 2, 4, 8, 16, 32, 64]
 
 
-@patch.object(global_config, "max_num_samples_stored", len(BATCH_SIZES))
+@patch.dict(vars(global_config))
 def test_resnet50_with_cuda_graph_profiles():
     """Measure ResNet50 performance and verify graph reuse across static batch profiles."""
     # given
+    global_config.max_num_samples_stored = len(BATCH_SIZES)
     device = torch.device("cuda")
 
     data_bs2 = torch.randn((2, 3, 224, 224), device=device)
