@@ -4,7 +4,7 @@
 
 import copy
 import pickle
-from collections import OrderedDict
+from collections import OrderedDict, UserDict
 from collections.abc import Mapping
 from functools import cached_property
 from operator import itemgetter
@@ -160,7 +160,9 @@ class SampleMetadata:
         other_data: tuple[tuple[Locator, Any], ...],
         strict: bool = False,
         llm_phase: Literal["prefill", "decode"] | None = None,
+        container_types: tuple[tuple[Locator, type], ...] = (),
         ordered_mapping_keys: tuple[tuple[Locator, tuple[Any, ...]], ...] = (),
+        ordered_mapping_tensor_aliases: tuple[tuple[Locator, tuple[str, ...]], ...] = (),
     ) -> None:
         """Create SampleMetadata from provided tensor data and other data.
 
@@ -171,14 +173,18 @@ class SampleMetadata:
             other_data: Recorded non-tensor leaves used for strict matching.
             strict: Whether non-tensor leaves participate in matching.
             llm_phase: Optional prefill or decode identity for Transformers cache matching.
+            ordered_mapping_tensor_aliases: Attributes recorded as aliases of tensor mapping entries.
+            container_types: Concrete input container subclasses used for graph selection.
             ordered_mapping_keys: Ordered-container paths and key sequences from the original sample.
                 Used for reconstruction without changing existing graph equality or hashing rules.
         """
+        self._container_types = container_types
         self._tensor_data = tensor_data
         self._other_data = other_data
         self._strict = strict
         self._llm_phase = llm_phase
         self._ordered_mapping_keys = ordered_mapping_keys
+        self._ordered_mapping_tensor_aliases = ordered_mapping_tensor_aliases
 
     def __str__(self) -> str:
         """Convert sample metadata to string."""
@@ -195,7 +201,7 @@ class SampleMetadata:
 
         # Prefill, decode, and ordinary metadata (None) use distinct graph identities.
         # Check both phases before choosing a comparison mode so equality is symmetric.
-        if self._llm_phase != __value._llm_phase:
+        if self._llm_phase != __value._llm_phase or self.container_types != __value.container_types:
             return False
 
         if self._llm_phase is None:
@@ -208,8 +214,8 @@ class SampleMetadata:
     def __hash__(self) -> int:
         """Compute hash of sample metadata."""
         if self._llm_phase is None:
-            return hash(frozenset(self._tensor_data)) ^ self._hash_other_data()
-        return hash(self._llm_phase) ^ self._hash_other_data()
+            return hash(frozenset(self._tensor_data)) ^ self._hash_other_data() ^ hash(self.container_types)
+        return hash(self._llm_phase) ^ self._hash_other_data() ^ hash(self.container_types)
 
     def _hash_other_data(self) -> int:
         """Compute an order-independent hash for non-tensor data."""
@@ -239,6 +245,24 @@ class SampleMetadata:
             Recorded mapping paths and key orders, or an empty tuple for older checkpoints.
         """
         return getattr(self, "_ordered_mapping_keys", ())  # Older pickled samples lack this field.
+
+    @property
+    def ordered_mapping_tensor_aliases(self) -> tuple[tuple[Locator, tuple[str, ...]], ...]:
+        """Return tensor attribute aliases captured before template tensors were removed.
+
+        Returns:
+            Mapping paths and aliased attribute names, or no entries for older checkpoints.
+        """
+        return getattr(self, "_ordered_mapping_tensor_aliases", ())
+
+    @property
+    def container_types(self) -> frozenset[tuple[Locator, type]]:
+        """Return concrete container subclasses independently of traversal order.
+
+        Returns:
+            Input container paths and types, or an empty set for older metadata.
+        """
+        return frozenset(getattr(self, "_container_types", ()))
 
     @property
     def strict(self) -> bool:
@@ -384,6 +408,11 @@ class SampleMetadata:
             tuple(other_data),
             strict,
             llm_phase,
+            container_types=tuple(
+                (locator, type(value))
+                for locator, value in Locator.find_nodes(inputs)
+                if isinstance(value, (list, dict, UserDict)) and type(value) not in (list, dict, UserDict)
+            ),
             ordered_mapping_keys=_capture_ordered_mapping_keys(inputs, is_output=False),
         )
 
@@ -406,6 +435,7 @@ class SampleMetadata:
             strict,
             llm_phase=None,
             ordered_mapping_keys=_capture_ordered_mapping_keys(output, is_output=True),
+            ordered_mapping_tensor_aliases=_capture_ordered_mapping_tensor_aliases(output),
         )
 
     @staticmethod
@@ -423,7 +453,11 @@ class SampleMetadata:
             pickle.loads(data["other_data"]),
             data["strict"],
             data["llm_phase"],
+            container_types=pickle.loads(data["container_types"]) if "container_types" in data else (),
             ordered_mapping_keys=pickle.loads(data["ordered_mapping_keys"]) if "ordered_mapping_keys" in data else (),
+            ordered_mapping_tensor_aliases=pickle.loads(data["ordered_mapping_tensor_aliases"])
+            if "ordered_mapping_tensor_aliases" in data
+            else (),
         )
 
     def to_dict(self) -> dict:
@@ -437,7 +471,9 @@ class SampleMetadata:
             "other_data": pickle.dumps(self._other_data),
             "strict": self._strict,
             "llm_phase": self._llm_phase,
+            "container_types": pickle.dumps(tuple(self.container_types)),
             "ordered_mapping_keys": pickle.dumps(self.ordered_mapping_keys),
+            "ordered_mapping_tensor_aliases": pickle.dumps(self.ordered_mapping_tensor_aliases),
         }
 
     def to_json_dict(self) -> dict:
@@ -667,3 +703,24 @@ def _capture_ordered_mapping_keys(value: Any, *, is_output: bool) -> tuple[tuple
         for locator, node in Locator.find_nodes(value, is_output=is_output)
         if isinstance(node, OrderedDict)
     )
+
+
+def _capture_ordered_mapping_tensor_aliases(value: Any) -> tuple[tuple[Locator, tuple[str, ...]], ...]:
+    """Distinguish tensor aliases from independent None attributes before making a template.
+
+    Args:
+        value: Original module output.
+
+    Returns:
+        Each ordered mapping path and its attributes that alias tensor entries.
+    """
+    mappings = []
+    for locator, node in Locator.find_nodes(value, is_output=True):
+        if isinstance(node, OrderedDict):
+            names = tuple(
+                name
+                for name, attribute in vars(node).items()
+                if isinstance(attribute, torch.Tensor) and name in node and attribute is node[name]
+            )
+            mappings.append((locator, names))
+    return tuple(mappings)

@@ -480,3 +480,50 @@ def test_to_json_dict_is_json_serializable():
     result = metadata.to_json_dict()
     serialized = json.dumps(result)  # should not raise
     assert isinstance(serialized, str)
+
+
+class MetadataList(list):
+    """List subclass with a scalar used by forward."""
+
+    scale: int
+
+
+class MetadataDict(dict):
+    """Dictionary subclass with a scalar used by forward."""
+
+    scale: int
+
+
+@pytest.mark.parametrize("container_type, subclass", [(list, MetadataList), (dict, MetadataDict)])
+@pytest.mark.parametrize("strict", [False, True])
+def test_input_metadata_distinguishes_container_subclasses(container_type, subclass, strict):
+    """Keep concrete input container types in graph identity in both matching modes.
+
+    Args:
+        container_type: Built-in container to compare.
+        subclass: Concrete container subclass.
+        strict: Whether scalar values participate in graph matching.
+    """
+    value = torch.ones(2)
+    entries = [value] if container_type is list else {"value": value}
+    ordinary = SampleMetadata.from_inputs({"state": container_type(entries)}, strict=strict)
+    specialized = SampleMetadata.from_inputs({"state": subclass(entries)}, strict=strict)
+    assert ordinary != specialized
+    assert len({ordinary, specialized}) == 2
+
+
+@pytest.mark.parametrize("subclass", [MetadataList, MetadataDict])
+def test_strict_input_metadata_includes_container_attributes(subclass):
+    """Distinguish same-named mapping entries and independent instance attributes.
+
+    Args:
+        subclass: Concrete container subclass carrying scalar state.
+    """
+    entries = [torch.ones(2)] if subclass is MetadataList else {"scale": torch.ones(2)}
+    first, second = subclass(entries), subclass(entries)
+    first.scale, second.scale = 2, 3
+    left = SampleMetadata.from_inputs({"state": first}, strict=True)
+    right = SampleMetadata.from_inputs({"state": second}, strict=True)
+    assert left != right
+    assert len(left.tensor_data) == len(right.tensor_data) == 1
+    assert {locator.leaf_name: value for locator, value in left.other_data} == {"scale": 2}
