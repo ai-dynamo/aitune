@@ -365,3 +365,59 @@ def test_ordered_output_keeps_independent_none_attribute(nested):
     assert vars(restored)["result"] is None
     assert restored["result"] is replacements[0]
     assert vars(restored)["mirrored"] is restored["mirrored"] is replacements[1]
+
+
+def test_ordered_mapping_metadata_round_trip_keeps_order_and_aliases():
+    """Restore one mapping's order and attribute relationships from unified metadata."""
+    value = OrderedDict(result=torch.ones(2), mirrored=torch.zeros(2))
+    vars(value).update(result=None, mirrored=value["mirrored"])
+    graph = _graph(value)
+    (entry,) = graph.output_spec.ordered_mappings
+    _, metadata = entry
+    assert metadata.keys == ("result", "mirrored")
+    assert metadata.tensor_alias_attributes == ("mirrored",)
+    graph = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+    replacement = (torch.full((2,), 3.0), torch.full((2,), 4.0))
+    restored = graph.restore_outputs(replacement, {})
+    assert tuple(restored) == metadata.keys
+    assert vars(restored)["result"] is None
+    assert vars(restored)["mirrored"] is restored["mirrored"] is replacement[1]
+
+
+@pytest.mark.parametrize("has_alias_metadata", [False, True])
+@pytest.mark.parametrize("checkpoint_format", ["dictionary", "pickle"])
+def test_legacy_ordered_mapping_metadata_loads(checkpoint_format, has_alias_metadata):
+    """Load legacy key-order metadata without inventing missing alias information.
+
+    Args:
+        checkpoint_format: Legacy dictionary serialization or a directly pickled metadata object.
+        has_alias_metadata: Whether the legacy checkpoint recorded attribute relationships.
+    """
+    value = OrderedDict(result=torch.ones(2))
+    vars(value)["result"] = None
+    graph = _graph(value)
+    metadata = graph.output_spec
+    keys = tuple((path, entry.keys) for path, entry in metadata.ordered_mappings)
+    aliases = tuple((path, entry.tensor_alias_attributes) for path, entry in metadata.ordered_mappings)
+    if checkpoint_format == "dictionary":
+        data = metadata.to_dict()
+        data.pop("ordered_mappings")
+        data["ordered_mapping_keys"] = pickle.dumps(keys)
+        if has_alias_metadata:
+            data["ordered_mapping_tensor_aliases"] = pickle.dumps(aliases)
+        restored_metadata = SampleMetadata.from_dict(data)
+    else:
+        vars(metadata).pop("_ordered_mappings")
+        vars(metadata)["_ordered_mapping_keys"] = keys
+        if has_alias_metadata:
+            vars(metadata)["_ordered_mapping_tensor_aliases"] = aliases
+        restored_metadata = pickle.loads(pickle.dumps(metadata))
+    ((_, restored_mapping),) = restored_metadata.ordered_mappings
+    assert restored_mapping.keys == ("result",)
+    assert restored_mapping.tensor_alias_attributes == (() if has_alias_metadata else None)
+    graph.output_spec = restored_metadata
+    replacement = torch.full((2,), 5.0)
+    result = graph.restore_outputs((replacement,), {})
+    assert tuple(result) == ("result",)
+    assert result["result"] is replacement
+    assert vars(result)["result"] is None
