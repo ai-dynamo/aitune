@@ -13,6 +13,7 @@ from torch.fx.experimental.symbolic_shapes import ConstraintViolationError
 from torch.utils import _pytree
 from torch.utils._pytree import tree_map
 
+from aitune.torch.distributed import is_distributed_module
 from aitune.torch.libs.exporting.dynamic_shapes import (
     TorchDynamicShapes,
     build_dynamic_shapes,
@@ -21,7 +22,6 @@ from aitune.torch.libs.exporting.dynamic_shapes import (
 from aitune.torch.libs.exporting.preparation import prepare_tensor_export
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
-from aitune.torch.utils.module import is_distributed_module
 
 logger = logging.getLogger(__name__)
 

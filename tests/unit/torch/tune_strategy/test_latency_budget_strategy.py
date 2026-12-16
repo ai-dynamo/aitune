@@ -15,6 +15,7 @@ from aitune.torch.task.profiling import (
     ProfilingResults,
     ProfilingStatus,
 )
+from aitune.torch.task.profiling.metrics import BoundaryLatencies
 from aitune.torch.task.profiling.profiling_stop_strategy import AllSamplesProfilingStopStrategy
 from aitune.torch.tune_strategy.latency_budget_strategy import (
     LatencyBudgetProfilingResult,
@@ -93,8 +94,7 @@ def test_measure_selects_highest_throughput_under_latency_budget(monkeypatch, mo
     result = strategy._measure(mock_backend, "test", MagicMock(), samples, _profiling_config())
 
     assert result.selected_batch_size == 2
-    assert result.throughput == pytest.approx(2 / 0.015)
-    assert result.latency == pytest.approx(15.0)
+    assert result.metric == pytest.approx(2 / 0.015)
     assert result.to_json_dict("throughput") == {
         "throughput": pytest.approx(2 / 0.015),
         "selected_batch_size": 2,
@@ -144,6 +144,19 @@ def test_latency_budget_profiling_stop_strategy_stops_after_budget_is_exceeded()
     ])
 
 
+@pytest.mark.parametrize("minimum,maximum,expected", [(16, 8, True), (8, 16, True), (15, 15, False)])
+def test_latency_budget_boundary_stop_checks_each_latency(minimum, maximum, expected):
+    stop_strategy = _LatencyBudgetProfilingStopStrategy(
+        latency_budget_ms=15,
+        measurement_stop_strategy=NumStepsMeasuringStopStrategy(num_steps=1, warmup_samples=1),
+        base_strategy=AllSamplesProfilingStopStrategy(),
+    )
+    min_events = [ProfilingResultEvent(0, "model", "backend", 1, "inference", execution_time=minimum * 1e6)]
+    max_events = [ProfilingResultEvent(0, "model", "backend", 1, "inference", execution_time=maximum * 1e6)]
+
+    assert stop_strategy.should_stop_samples((min_events, max_events)) is expected
+
+
 def test_get_profiling_config_wraps_existing_stop_strategy(mock_backend):
     """LatencyBudgetStrategy preserves the configured stop strategy while adding the latency budget stop."""
     profiling_config = _profiling_config()
@@ -183,10 +196,9 @@ def test_latency_budget_strategy_selects_max_throughput_backend(monkeypatch, tor
 
     def mock_measure(backend, name, graph_spec, samples, profiling_cfg):
         del samples
+        latency = 10.0 if backend.sleep_time == lower_throughput.sleep_time else 5.0
         return LatencyBudgetProfilingResult(
-            selected_batch_size=1,
-            throughput=100.0 if backend.sleep_time == lower_throughput.sleep_time else 200.0,
-            latency=10.0,
+            selected_batch_size=1, boundary_latencies=BoundaryLatencies(latency, latency)
         )
 
     strategy._measure = mock_measure
@@ -203,12 +215,15 @@ def test_latency_budget_strategy_selects_max_throughput_backend(monkeypatch, tor
     assert isinstance(selected, SleepBackend)
     assert selected.sleep_time == higher_throughput.sleep_time
     assert ("throughput", higher_throughput.describe(), 200.0) in reported_metrics
-    assert ("latency", higher_throughput.describe(), 10.0) in reported_metrics
-    assert any("200.00 samples/s, mean latency: 10.000 ms" in message for message in messages)
+    assert ("latency", higher_throughput.describe(), 5.0) in reported_metrics
+    assert any("200.00 samples/s, mean latency: 5.000 ms" in message for message in messages)
 
 
-def test_latency_budget_strategy_raises_when_no_user_backend_satisfies_budget(monkeypatch, torch_device, tmp_path):
-    """A successful baseline does not hide that no user-provided backend satisfied the budget."""
+@pytest.mark.parametrize("candidate_latencies", [None, BoundaryLatencies(20, 20)], ids=["budget", "performance"])
+def test_latency_budget_strategy_raises_when_no_user_backend_qualifies(
+    monkeypatch, torch_device, tmp_path, candidate_latencies
+):
+    """The eager baseline is not a fallback when all configured candidates fail validation."""
     reported_metrics = []
     monkeypatch.setattr(
         "aitune.torch.tune_strategy.profiling_tune_strategy.report_graph_baseline_metric",
@@ -227,7 +242,9 @@ def test_latency_budget_strategy_raises_when_no_user_backend_satisfies_budget(mo
     def mock_measure(backend, name, graph_spec, samples, profiling_cfg):
         del samples
         if isinstance(backend, TorchEagerBackend):
-            return LatencyBudgetProfilingResult(selected_batch_size=1, throughput=100.0, latency=10.0)
+            return LatencyBudgetProfilingResult(selected_batch_size=1, boundary_latencies=BoundaryLatencies(10, 10))
+        if candidate_latencies is not None:
+            return LatencyBudgetProfilingResult(selected_batch_size=1, boundary_latencies=candidate_latencies)
         raise RuntimeError("budget exceeded")
 
     strategy._measure = mock_measure

@@ -28,6 +28,9 @@ class SampleStore(Sequence[Sample]):
     The sample directory must not contain other entries. Iteration loads one sample
     file at a time.
 
+    A calibration-only store can be attached through ``calibration``. It is not
+    included in checkpoint state.
+
     ``iter_samples(device=...)`` restores CUDA-recorded tensors on the requested
     device. CPU-recorded tensors remain on CPU. Tuning consumers share the completed
     sample files and receive newly loaded sample objects.
@@ -54,6 +57,7 @@ class SampleStore(Sequence[Sample]):
             artifact_path: Directory containing the stored samples.
         """
         self._artifact = artifact_path
+        self.calibration: SampleStore | None = None
         paths = list(self._artifact.path.iterdir())
         sample_count = len(paths)
         expected_filenames = {self._sample_filename(index) for index in range(sample_count)}
@@ -86,6 +90,11 @@ class SampleStore(Sequence[Sample]):
         torch.save(sample, self._artifact.path / filename)
         self._next_sample_index += 1
 
+    def replace(self, index: int, sample: Sample) -> None:
+        """Overwrite an existing sample."""
+        normalized_index = range(len(self))[index]
+        torch.save(sample, self._artifact.path / self._sample_filename(normalized_index))
+
     def to_dict(self) -> dict[str, Any]:
         """Return the sample metadata stored in a backend checkpoint."""
         return {"artifact": self._artifact}
@@ -115,6 +124,9 @@ class SampleStore(Sequence[Sample]):
         Sample files remain available for checkpointing or rebuilding. This is a
         best-effort optimization and is a no-op when ``posix_fadvise`` is unavailable.
         """
+        if self.calibration is not None:
+            self.calibration.evict_page_cache()
+
         fadvise = getattr(os, "posix_fadvise", None)
         dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
         if sys.platform != "linux" or fadvise is None or dontneed is None:
