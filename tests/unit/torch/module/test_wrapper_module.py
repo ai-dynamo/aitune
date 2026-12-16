@@ -19,6 +19,7 @@ from aitune.torch.config import config as global_config
 from aitune.torch.distributed import resolve_tuning_device
 from aitune.torch.dynamic_shapes import BatchDim, DynamicShapes
 from aitune.torch.module.forward_signature import ForwardSignature
+from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.module.tuned_module import TunedModule
@@ -31,9 +32,11 @@ from aitune.torch.task.profiling import (
     ProfilingConfig,
 )
 from aitune.torch.tune_strategy import (
+    FirstWinsStrategy,
     OneBackendStrategy,
 )
 from aitune.torch.tune_strategy.tune_strategy import DummyTuneStrategy
+from tests.toy_backends import SleepBackend
 
 
 class Identity(torch.nn.Module):
@@ -140,6 +143,45 @@ def test_recording(module):
     module(2)
     assert len(module.graph_specs) == 2
     assert module.state == ModuleState.RECORDING
+
+
+@pytest.mark.parametrize("strategy_form", ["strategy", "list", "map"])
+def test_recording_uses_calibrating_strategy(strategy_form, monkeypatch):
+    monkeypatch.setattr(global_config, "max_num_calibration_samples", 8)
+    monkeypatch.setattr(global_config, "strict_mode", True)
+    backend = SleepBackend()
+    monkeypatch.setattr(backend, "calibrates", Mock(return_value=True))
+    strategy = FirstWinsStrategy([SleepBackend(), backend])
+    name = f"calibration-budget-{strategy_form}"
+    if strategy_form == "strategy":
+        module = Module(Identity(), name, strategy=strategy)
+    elif strategy_form == "list":
+        module = Module(Identity(), name, strategies=[strategy])
+    else:
+        graph = _identity_metadata(args=(torch.ones(1, 5),), kwargs={}, strict=True)
+        module = Module(Identity(), name, strategies={graph: strategy})
+
+    for index in range(10):
+        module(torch.full((1, 5), float(index)))
+
+    recording = module.module
+    assert isinstance(recording, RecordingModule)
+    samples = recording.samples_for_graph_spec(module.graph_specs[0])
+    assert len(samples) == 1
+    assert samples.calibration is not None
+    assert len(samples.calibration) == 8
+
+
+@pytest.mark.parametrize("strategy", [None, FirstWinsStrategy([SleepBackend()])])
+def test_recording_without_calibrating_backend_has_no_calibration_store(strategy):
+    module = Module(Identity(), "no-calibration", strategy=strategy)
+    module(torch.ones(1, 5))
+
+    recording = module.module
+    assert isinstance(recording, RecordingModule)
+    samples = recording.samples_for_graph_spec(module.graph_specs[0])
+    assert samples.calibration is None
+    assert not (samples.to_dict()["artifact"].path.parent / "calibration_samples").exists()
 
 
 def test_recording_with_functools_wrapped_bound_forward():
@@ -434,6 +476,64 @@ def test_tune_with_dict_of_strategies(torch_device):
 
     with pytest.raises(RuntimeError, match=r"The are following errors:\nmissing strategy for graph"):
         module.tune(dry_run=False, device=torch_device)
+
+
+def test_tune_with_list_of_strategies_ignores_extra_strategies(torch_device):
+    model = Identity()
+    strategy1 = Mock()
+    strategy2 = Mock()
+    strategy3 = Mock()
+    module = Module(model, TEST_MODULE_NAME, strategies=[strategy1, strategy2, strategy3])
+
+    module(1, a=1)
+    module(2, b=2)
+    module.tune(dry_run=False, device=torch_device)
+
+    strategy1.tune.assert_called_once()
+    strategy2.tune.assert_called_once()
+    strategy3.tune.assert_not_called()
+    assert module.state == ModuleState.TUNED
+
+
+def test_tune_with_dict_of_strategies_matches_graphs_by_input_spec(torch_device):
+    model = Identity()
+    global_config.strict_mode = True
+    strategy1 = Mock()
+    strategy2 = Mock()
+    graph1 = _identity_metadata(args=(1,), kwargs={}, strict=True)
+    graph2 = _identity_metadata(args=(2,), kwargs={}, strict=True)
+    # Dict order differs from the order in which the graphs are recorded.
+    module = Module(model, TEST_MODULE_NAME, strategies={graph2: strategy2, graph1: strategy1})
+
+    module(1)
+    module(2)
+    module.tune(dry_run=False, device=torch_device)
+
+    strategy1.tune.assert_called_once()
+    strategy2.tune.assert_called_once()
+    assert strategy1.tune.call_args.args[2].input_spec == graph1
+    assert strategy2.tune.call_args.args[2].input_spec == graph2
+
+
+def test_tune_with_dict_of_strategies_ignores_unrecorded_graphs(torch_device):
+    model = Identity()
+    global_config.strict_mode = True
+    strategy1 = Mock()
+    strategy2 = Mock()
+    strategy3 = Mock()
+    graph1 = _identity_metadata(args=(1,), kwargs={}, strict=True)
+    graph2 = _identity_metadata(args=(2,), kwargs={}, strict=True)
+    graph3 = _identity_metadata(args=(3,), kwargs={}, strict=True)
+    module = Module(model, TEST_MODULE_NAME, strategies={graph1: strategy1, graph3: strategy3, graph2: strategy2})
+
+    module(1)
+    module(2)
+    module.tune(dry_run=False, device=torch_device)
+
+    assert strategy1.tune.call_args.args[2].input_spec == graph1
+    assert strategy2.tune.call_args.args[2].input_spec == graph2
+    strategy3.tune.assert_not_called()
+    assert module.state == ModuleState.TUNED
 
 
 def test_tune_with_torch_compile_backend_direct_call(module, torch_device):

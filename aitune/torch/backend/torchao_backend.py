@@ -13,6 +13,7 @@ from typing import Any, Literal, Self, get_args
 import torch
 import torch.nn as nn
 from dill import dumps, loads
+from torch._inductor import list_mode_options, list_options
 from torchao.core.config import AOBaseConfig
 from torchao.quantization import (
     Float8DynamicActivationFloat8WeightConfig,
@@ -80,8 +81,8 @@ class TorchAOBackendConfig(BackendConfig):
         fullgraph: Passed to ``torch.compile`` to require a single graph.
         dynamic: Passed to ``torch.compile``. When ``None``, TorchAOBackend enables dynamic compilation only for
             graph specs with detected dynamic axes, without mutating this config.
-        mode: Passed through to ``torch.compile(mode=...)``. Valid presets are ``"default"``,
-            ``"reduce-overhead"``, ``"max-autotune"``, and ``"max-autotune-no-cudagraphs"``.
+        mode: Compile preset. Valid presets are ``"default"``, ``"reduce-overhead"``, ``"max-autotune"``,
+            and ``"max-autotune-no-cudagraphs"``. CUDA graphs require Inductor support for cloning live outputs.
         quantization: Name of a built-in TorchAO quantization preset.
         quantization_config: Custom TorchAO quantization config. Use this instead of ``quantization`` for advanced
             TorchAO options.
@@ -119,7 +120,7 @@ class TorchAOBackendConfig(BackendConfig):
 
     def key(self) -> str:
         """Returns the key of the backend configuration."""
-        config_dict = {
+        config_dict: dict[str, object] = {
             "fullgraph": self.fullgraph,
             "dynamic": self.dynamic,
             "mode": self.mode,
@@ -332,11 +333,30 @@ class TorchAOBackend(Backend[TorchAOBackendConfig]):
             model=model,
             fullgraph=self._config.fullgraph,
             dynamic=self._compile_dynamic,
-            mode=self._config.mode,
+            options=self._compile_options(),
         )
         with torch.no_grad():
             for args, kwargs in self._samples.iter_samples(self.device):
                 self._quant_module(*args, **kwargs)
+
+    def _compile_options(self) -> dict[str, bool | int | str | Callable[..., Any]]:
+        """Resolve the compile preset while protecting outputs retained across calls.
+
+        Returns:
+            Inductor options for this module.
+        """
+        options = list_mode_options(self._config.mode or "default", self._compile_dynamic).copy()
+        if not options.get("triton.cudagraphs"):
+            return options
+
+        # Replay overwrites graph storage, including outputs a caller may keep in a KV cache.
+        cloning = "triton.cudagraph_trees_generation_cloning"
+        if cloning in list_options():
+            options[cloning] = "user_visible"
+        else:
+            logger.warning("Disabling TorchAO CUDA graphs because this PyTorch version cannot preserve live outputs.")
+            options["triton.cudagraphs"] = False
+        return options
 
     def _check_hardware_compatibility(self, module: nn.Module) -> None:
         """Check hardware and model constraints for the selected quantization format.

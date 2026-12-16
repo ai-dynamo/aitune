@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Backend table for cross-backend cases: factory, tolerance, and the features each backend is tested on."""
 
+import importlib.metadata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Literal
 
 import pytest
+from packaging.version import Version
+from torch._dynamo.exc import BackendCompilerFailed
 
 from aitune.torch.backend import (
     Backend,
@@ -46,6 +49,27 @@ class BackendCase:
     def __post_init__(self):
         """Keep the `export` tags and `artifact_format` in step."""
         assert ("export" in self.tags) == (self.artifact_format is not None), "set both or neither"
+
+
+def package_version(distribution: str) -> Version | None:
+    """Return the installed version of `distribution`, or None if it is not installed."""
+    try:
+        return Version(importlib.metadata.version(distribution))
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+TORCH_TENSORRT_VERSION = package_version("torch-tensorrt")
+TORCH_TENSORRT_2_11 = TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION.release[:2] == (2, 11)
+TORCH_TENSORRT_SYMINT_REASON = "Torch-TensorRT 2.11 assumes SymInt sources have local_name (pytorch/TensorRT#4183)"
+TORCH_TENSORRT_SYMINT_ERROR = r"AttributeError: '(?:Dict)?GetItemSource' object has no attribute 'local_name'"
+TORCH_TENSORRT_SYMINT_COMPILER_ERROR = pytest.RaisesExc(BackendCompilerFailed, match=TORCH_TENSORRT_SYMINT_ERROR)
+TORCH_TENSORRT_SYMINT_XFAIL = pytest.mark.xfail(
+    TORCH_TENSORRT_2_11,
+    reason=TORCH_TENSORRT_SYMINT_REASON,
+    raises=TORCH_TENSORRT_SYMINT_COMPILER_ERROR,
+    strict=True,
+)
 
 
 def tensorrt_backend(**overrides) -> Backend:
@@ -148,7 +172,9 @@ BACKENDS: dict[str, BackendCase] = {
 }
 
 
-def with_backends(*tags: Tag, marks: Mapping[str, pytest.MarkDecorator] | None = None) -> pytest.MarkDecorator:
+def with_backends(
+    *tags: Tag, marks: Mapping[str, pytest.MarkDecorator | tuple[pytest.MarkDecorator, ...]] | None = None
+) -> pytest.MarkDecorator:
     """Parametrize `case` over backends with all `tags`; raise if none match.
 
     `marks` maps a backend id to marks for that case only, e.g. a strict `pytest.mark.xfail` for a known failure.
