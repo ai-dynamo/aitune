@@ -76,6 +76,7 @@ class DictionaryExportState(AbstractExportState):
             bias: Tensor used as the projected input bias.
             counts: Mutable list of call counters.
         """
+        super().__init__(bias, counts)
         self.bias = bias
         self.counts = counts
 
@@ -295,3 +296,36 @@ def test_adapter_appends_mutated_tensor_state_to_graph_outputs():
         format_tensor_name((), "output"),
         format_tensor_name(("state", 0), "state"),
     )
+
+
+def test_adapter_restores_dataclass_inherited_slot_values():
+    """Keep inherited non-field slots when rebuilding a dataclass input."""
+
+    class SlottedState:
+        __slots__ = ("scale",)
+
+    @dataclass
+    class State(SlottedState):
+        bias: torch.Tensor
+
+        def __post_init__(self):
+            """Initialize state stored outside the dataclass fields."""
+            self.scale = 2
+
+    class ReadState(torch.nn.Module):
+        def forward(self, x, state):
+            """Read both dataclass fields and inherited slots.
+
+            Args:
+                x: Input tensor.
+                state: Structured input containing bias and scale.
+
+            Returns:
+                The scaled input plus the current bias.
+            """
+            return x * state.scale + state.bias
+
+    x = torch.ones(2)
+    adapter, _ = make_adapter(ReadState(), ((x, State(torch.zeros(2))), {}))
+    replacement = torch.full((2,), 5.0)
+    torch.testing.assert_close(adapter(x, replacement), (x * 2 + replacement,))
