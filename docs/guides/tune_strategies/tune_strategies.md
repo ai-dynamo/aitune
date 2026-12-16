@@ -238,6 +238,12 @@ ait.tune(model, input_data)
 3. Compares throughput with the Torch eager baseline
 4. Selects the fastest user backend when it beats the baseline, otherwise falls back to Torch eager
 
+At each batch size, the strategy measures the minimum and maximum input shapes and uses their geometric-mean
+latency to calculate aggregate throughput. Static shapes are measured once. Selection, reported throughput,
+and speedup all use this aggregate throughput; the reported latency is the aggregate latency at the selected
+batch size. Performance validation checks each boundary independently so an aggregate improvement cannot hide
+a boundary regression.
+
 ### When to Use
 
 ✅ **Good for**:
@@ -265,6 +271,7 @@ The two `batch_sizes` settings control different steps:
 - `ait.tune(..., batch_sizes=[2, 4])` runs the application at batches 2 and 4 to record module inputs.
 - `ProfilingConfig(batch_sizes=[1, 2, 4, 8])` configures the sizes to explore during discovery and later backend profiling.
   Discovery can therefore explore batch 8 even though it was not supplied to `tune()`.
+  Pass a finite sequence such as a list, tuple, or range. If you have a finite generator, convert it to a list first.
 
 For an existing `model`, `dataset`, and list of `backends`:
 
@@ -332,8 +339,9 @@ For example, recording batches 3 and 5 gives a minimum of 3 unless explicit inpu
 
 All three profiling strategies intersect the input batch ranges after dividing physical axis sizes by their
 recorded multipliers. Throughput and latency-budget strategies filter their configured candidates against both
-ends of this shared logical range. If no candidate fits, they profile its maximum. Inputs without detected batch
-axes keep their recorded sample shapes. Maximum-batch discovery, when enabled, is a separate step that can extend
+ends of this shared logical range. If no candidate fits, they profile its maximum. Without detected batch axes,
+profiling uses a logical batch size of 1. Strategies that profile shape boundaries can still vary dynamic axes
+across their recorded bounds. Maximum-batch discovery, when enabled, is a separate step that can extend
 the upper bound before profiling. Torch Export selects its example batch from the same shared range, so a scaled
 input stays within its physical bounds during both export and profiling.
 `OneBackendStrategy` and `FirstWinsStrategy` use the upper bound of that same range for their eager and candidate
@@ -354,6 +362,10 @@ performance-validation measurements. Without detected batch axes, validation use
 ## LatencyBudgetStrategy
 
 Tries all backends, profiles throughput and latency across the configured batch sizes, filters out results above the latency budget, and selects the backend/batch-size pair with the highest remaining throughput. The tuning report records `throughput`, `latency`, and `selected_batch_size` for each successful backend. If no user-provided backend satisfies the budget, tuning raises.
+
+Each batch must meet the latency budget at both input shape boundaries on every rank. Eligible batches use the same
+aggregate throughput and latency as `MaxThroughputStrategy` for selection, reports, and speedup. A geometric mean
+below the budget cannot make a batch eligible when either boundary exceeds the budget.
 
 ### Usage
 
