@@ -165,7 +165,8 @@ jobs:
       - name: Install and test
         run: |
           uv venv
-          printf "tensorrt\ncupy-cuda13x\n" > cu12-excludes.txt
+          # The TensorRT 10.12 metapackage for torch28 depends on tensorrt-cu12, and Torch-TensorRT 2.8 reads its metadata.
+          if [ "${{ matrix.torch }}" = torch28 ]; then echo cupy-cuda13x; else printf "tensorrt\ncupy-cuda13x\n"; fi > cu12-excludes.txt
           # shellcheck disable=SC2086 # split UV_EXTRA_ARGS into separate arguments
           uv pip install --torch-backend=${{ matrix.cuda }} ".[${{ matrix.torch }},onnxruntime-gpu-cuda$CUDA_MAJOR,triton]" --group test $UV_EXTRA_ARGS
           uv pip list

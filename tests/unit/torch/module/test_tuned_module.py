@@ -45,6 +45,40 @@ def get_tuned_module(check_graph=True, strict_mode=False):
     return backend1, backend2, module
 
 
+@pytest.mark.parametrize("ignored_at_tuning", [False, True])
+def test_dispatch_explains_identity_comparison(ignored_at_tuning):
+    """Diagnose fresh instances and types that were ignored during tuning.
+
+    Args:
+        ignored_at_tuning: Whether the recorded graph omitted the opaque input.
+    """
+
+    x = torch.ones(2)
+    inputs = {"x": x} if ignored_at_tuning else {"x": x, "ctx": [object()]}
+    recorded = SampleMetadata.from_inputs(inputs, strict=True)
+    backend = Mock(spec=Backend)
+    module = TunedModule(
+        OrderedDict({recorded: backend}),
+        module_name="test",
+        forward_signature=ForwardSignature.from_callable(lambda x, ctx: x),
+        config=AITuneConfig(),
+    )
+    with pytest.raises(RuntimeError, match="No backend found") as error:
+        module(x, [object()])
+    assert "Locator.ignore_type(object)" in str(error.value)
+    assert "by identity" in str(error.value)
+    assert ("may have been ignored during tuning" in str(error.value)) == ignored_at_tuning
+
+    with pytest.raises(RuntimeError, match="No backend found") as error:
+        module(x, [lambda t: t + 1])
+    assert "Locator." not in str(error.value)
+
+    with pytest.raises(RuntimeError, match="No backend found") as error:
+        module(x.unsqueeze(0), [object()])
+    assert "Locator." not in str(error.value)
+    backend.infer.assert_not_called()
+
+
 def test_unique_backend():
     metadata = Mock(spec=SampleMetadata)
     backend = Mock(spec=Backend)

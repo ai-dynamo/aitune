@@ -23,13 +23,17 @@ The suite fails (does not skip) when CUDA is not available.
 
 - Use plain `torch` toy models with no weight downloads. Integration tests may use real library state objects,
   such as Transformers `StaticCache`, with a locally constructed configuration and a tiny PyTorch module.
-  Keep full third-party models and pretrained weights in the separate functional or example workflows.
+  Keep full third-party models and pretrained weights in the
+  [example integration workflow](../../.github/workflows/dispatch.integration.yml).
 - Keep toys realistic. If a toy finds a backend gap that also affects real models, fix AITune, not the toy.
 - Give each test a `@pytest.mark.matrix(...)` marker for the feature-matrix cells that it proves.
 
 Backend tests (tests that use `BACKENDS`) also follow these rules:
 
 - Pin the backend with `pinned_strategy(backend)` from `lifecycle.py`.
+- Verify that the expected backend was selected. Use `selected_backend` for single-graph AOT checks, or
+  `run_lifecycle` when testing checkpoint reload. For other workflows, verify selection at the graph or module
+  boundary under test. An eager fallback can produce matching outputs.
 - Compare with eager through `run_lifecycle` or `assert_matches_eager` and the backend tolerance.
 - Write one test per backend group or outcome. Select the group with `with_backends(...)`, not an `if` in the body.
   Use-case tests select all backends with `with_backends("base")`.
@@ -38,14 +42,18 @@ Backend tests (tests that use `BACKENDS`) also follow these rules:
 
 The main flow of the feature matrix has three dimensions:
 
-1. Tuning type: `aot_tuning` (`ait.tune`) and `jit_tuning` (JIT `tune_eager`). JIT `tune_deferred` is planned.
+1. Tuning workflow: `aot_tuning` (`ait.tune`) and `jit_tuning` (JIT `tune_eager`). Use-case matrix coverage for
+   JIT `tune_deferred` is planned.
 2. Use case: the model flow under test, for example `models.graph-breaks`.
 3. Backend: every backend in `BACKENDS`.
 
+For example, `aot_tuning.models.graph-breaks/inductor-jit` covers the graph-break use case through the explicit AOT
+tuning workflow using the Torch Inductor JIT backend. The workflow prefix and backend column describe separate choices.
+
 Put each use case in its own `test_<use_case>.py` file, for example `test_graph_breaks.py`. In that file, write one
-test per tuning type and run it on all backends with `with_backends("base")`. Prefix the matrix cell with the
-tuning type, for example `@pytest.mark.matrix("jit_tuning.models.graph-breaks")`. Mark each backend that does not
-support the use case on that tuning type with a strict `xfail` (see [Known failures](#known-failures)).
+test per tuning workflow and run it on all backends with `with_backends("base")`. Prefix the matrix cell with the
+tuning workflow, for example `@pytest.mark.matrix("jit_tuning.models.graph-breaks")`. Mark each backend that does not
+support the use case in that workflow with a strict `xfail` (see [Known failures](#known-failures)).
 
 `test_strategies.py` and `test_kernel_selector.py` test strategy selection and `KernelSelectorBackend`, so they build
 their own strategies.
@@ -135,7 +143,7 @@ A cell ID has the form `<table>.<row>` or `<table>.<row>/<column>`.
 - Other names are pytest params, for example `{case_id}`, `{strategy_id}`, `{mode.value}`.
 - A template without `/` gets `/{backend}` added only when `case` resolves to a backend.
 
-Use-case cells prefix the table with the tuning type: `<tuning>.<table>.<row>/<backend>`.
+Use-case cells prefix the table with the tuning workflow: `<tuning>.<table>.<row>/<backend>`.
 
 Cell state is the worst outcome of its tests: `failed` > `skipped` > `passed`. A strict `xfail` that fails counts as
 `skipped`; a strict XPASS counts as `failed`. Cell IDs are not validated against the matrix; only the template

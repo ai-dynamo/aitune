@@ -17,8 +17,10 @@ from aitune.records import (
 from aitune.torch.backend import ArtifactPath
 from aitune.torch.backend.tensorrt.cuda_graphs import CudaGraphProfile
 from aitune.torch.backend.tensorrt.onnx_autocast import ONNXAutoCastConfig
+from aitune.torch.backend.tensorrt.onnx_quantization import ONNXQuantizationConfig
 from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackend, TensorRTBackendConfig, TensorRTProfileMode
 from aitune.torch.backend.tensorrt.tensorrt_profile import TensorRTProfile
+from aitune.torch.backend.tensorrt.torch_quantization import TorchQuantizationConfig
 from aitune.torch.checkpoint.storage_tasks import torch_load_with_custom_types
 from aitune.torch.dynamic_shapes import BatchDim
 from aitune.torch.utils.tensor import format_tensor_name
@@ -666,7 +668,14 @@ def test_create_output_allocator_uses_supplied_context(mocker, reject_allocator)
     assert backend._output_allocator is base_allocator
 
 
-def test_alias_binding_uses_input_address_instead_of_output_allocator(mocker):
+@pytest.mark.parametrize("size", [0, 2])
+def test_alias_binding_uses_input_address_instead_of_output_allocator(mocker, size):
+    """Keep the original cache tensor even when TensorRT needs a separate binding buffer.
+
+    Args:
+        mocker: Pytest mock fixture.
+        size: Number of elements in the cache.
+    """
     backend = TensorRTBackend()
     backend._engine_info = mocker.Mock(output_input_aliases={"cache_output": "cache_input"})
     backend._output_names = ["value", "cache_output"]
@@ -675,22 +684,25 @@ def test_alias_binding_uses_input_address_instead_of_output_allocator(mocker):
     backend._context.set_input_shape.return_value = True
     backend._context.set_tensor_address.return_value = True
     backend._output_allocator = mocker.Mock()
-    backend._io_tensors = {"cache_input": {"shape": (2,)}}
+    backend._io_tensors = {"cache_input": {"shape": (size,)}}
     cache = mocker.MagicMock()
     cache.is_contiguous.return_value = True
     cache.is_cuda = True
-    cache.shape = (2,)
+    cache.shape = (size,)
     cache.dtype = torch.float32
-    cache.data_ptr.return_value = 123
+    cache.data_ptr.return_value = 123 if size else 0
+    cache.new_empty.return_value.data_ptr.return_value = 456
 
     backend._configure_output_bindings(backend._context, backend._output_allocator)
     backend._set_input_tensors({"cache_input": cache})
 
     backend._context.set_output_allocator.assert_called_once_with("value", backend._output_allocator)
+    address = 123 if size else 456
     assert backend._context.set_tensor_address.call_args_list == [
-        mocker.call("cache_input", 123),
-        mocker.call("cache_output", 123),
+        mocker.call("cache_input", address),
+        mocker.call("cache_output", address),
     ]
+    assert cache.new_empty.call_count == (0 if size else 1)
     assert backend._aliased_outputs == {"cache_output": cache}
 
 
@@ -1651,6 +1663,22 @@ def test_tensorrt_config_torch_quantization_round_trip():
     assert restored.quantization_config.quantization_config == "INT8_DEFAULT_CFG"
 
 
+@pytest.mark.parametrize(
+    ("quantization_config", "expected"),
+    [
+        pytest.param(None, False, id="no-quantization"),
+        pytest.param(TorchQuantizationConfig(), True, id="torch-quantization"),
+        pytest.param(ONNXQuantizationConfig(precision="int8"), True, id="onnx-quantization"),
+        pytest.param(ONNXQuantizationConfig(precision="int4", calibration_method="rtn_dq"), False, id="rtn-dq"),
+        pytest.param(ONNXAutoCastConfig(), False, id="autocast"),
+    ],
+)
+def test_tensorrt_calibrates(quantization_config, expected):
+    backend = TensorRTBackend(config=TensorRTBackendConfig(quantization_config=quantization_config))
+
+    assert backend.calibrates() is expected
+
+
 def _stub_ptq_engine(tmp_path):
     engine_path = tmp_path / "tensorrt" / "model.plan"
     engine_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1660,89 +1688,108 @@ def _stub_ptq_engine(tmp_path):
     return engine_path, onnx_path
 
 
-def test_build_modelopt_torch_calibrates_on_all_samples(mock_tensorrt_components, mocker, tmp_path):
-    """All stored samples go to ModelOpt calibration, not just the first one."""
-    from aitune.torch.backend.tensorrt.torch_quantization import TorchQuantizationConfig
-
+def test_build_modelopt_torch_calibrates_on_calibration_samples(mock_tensorrt_components, mocker, tmp_path):
+    """Calibration uses its separate sample set while profiles use warmup samples."""
     mock_quantizer = mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.TorchQuantizer")
     _, onnx_path = _stub_ptq_engine(tmp_path)
     mocker.patch.object(TensorRTBackend, "_export_onnx", return_value=onnx_path)
-    mocker.patch.object(TensorRTBackend, "get_profiles", return_value=[])
+    get_profiles = mocker.patch.object(TensorRTBackend, "get_profiles", return_value=[])
 
     backend = TensorRTBackend()
     model = ToyTorchModel()
-    samples = model.samples(batch_sizes=[2], device="cpu") + model.samples(batch_sizes=[4], device="cpu")
+    graph_spec = model.graph_spec(device="cpu")
+    warmup_samples = model.samples(batch_sizes=[2], device="cpu")
+    calibration_samples = model.samples(batch_sizes=[2, 4], device="cpu")
 
     backend._build_modelopt_torch(
         model,
-        model.graph_spec(device="cpu"),
-        samples,
+        graph_spec,
+        warmup_samples,
         tmp_path,
         TorchQuantizationConfig(quantization_config="INT8_DEFAULT_CFG"),
+        calibration_samples=calibration_samples,
     )
 
     quantize_kwargs = mock_quantizer.return_value.quantize.call_args.kwargs
-    assert list(quantize_kwargs["samples"]) == samples
+    assert list(quantize_kwargs["samples"]) == calibration_samples
+    get_profiles.assert_called_once_with(graph_spec=graph_spec, samples=warmup_samples)
 
 
-def test_build_modelopt_torch_warns_on_single_sample_calibration(mock_tensorrt_components, mocker, tmp_path, caplog):
-    """One stored sample warns once; two samples stay quiet."""
-    from aitune.torch.backend.tensorrt.torch_quantization import TorchQuantizationConfig
-
-    mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.TorchQuantizer")
-    _, onnx_path = _stub_ptq_engine(tmp_path)
-    mocker.patch.object(TensorRTBackend, "_export_onnx", return_value=onnx_path)
-    mocker.patch.object(TensorRTBackend, "get_profiles", return_value=[])
-
-    backend = TensorRTBackend()
-    model = ToyTorchModel()
-    config = TorchQuantizationConfig(quantization_config="INT8_DEFAULT_CFG")
-    graph_spec = model.graph_spec(device="cpu")
-
-    with caplog.at_level("WARNING", logger="aitune.torch.backend.tensorrt.tensorrt_backend"):
-        backend._build_modelopt_torch(model, graph_spec, model.samples(batch_sizes=[2], device="cpu"), tmp_path, config)
-    assert "static quantization scales on 1 recorded sample" in caplog.text
-
-    caplog.clear()
-    samples = model.samples(batch_sizes=[2], device="cpu") + model.samples(batch_sizes=[4], device="cpu")
-    with caplog.at_level("WARNING", logger="aitune.torch.backend.tensorrt.tensorrt_backend"):
-        backend._build_modelopt_torch(model, graph_spec, samples, tmp_path, config)
-    assert "static quantization scales on 1 recorded sample" not in caplog.text
-
-
-def test_build_modelopt_onnx_warns_on_single_sample_unless_rtn_dq(mock_tensorrt_components, mocker, tmp_path, caplog):
-    """The warning fires for sample-driven methods but not for rtn_dq."""
-    from aitune.torch.backend.tensorrt.onnx_quantization import ONNXQuantizationConfig
-
-    mock_quantizer = mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.ONNXQuantizer")
-    _, onnx_path = _stub_ptq_engine(tmp_path)
-    mocker.patch.object(TensorRTBackend, "_export_onnx", return_value=onnx_path)
-    mocker.patch.object(TensorRTBackend, "_prepare_onnx_model_path", return_value=onnx_path)
-    mocker.patch.object(TensorRTBackend, "get_profiles", return_value=[])
-    mock_quantizer.return_value.quantize.return_value = onnx_path
-
-    backend = TensorRTBackend()
-    model = ToyTorchModel()
-    graph_spec = model.graph_spec(device="cpu")
-    samples = model.samples(batch_sizes=[2], device="cpu")
-
-    with caplog.at_level("WARNING", logger="aitune.torch.backend.tensorrt.tensorrt_backend"):
-        backend._build_modelopt_onnx(
-            model,
-            graph_spec,
-            samples,
-            tmp_path,
+@pytest.mark.parametrize(
+    ("quantization_config", "method", "uses_calibration"),
+    [
+        pytest.param(
+            ONNXQuantizationConfig(precision="int8", calibration_method="max"), "ONNXQuantizer.quantize", True, id="max"
+        ),
+        pytest.param(
             ONNXQuantizationConfig(precision="int4", calibration_method="rtn_dq"),
-        )
-    assert "static quantization scales on 1 recorded sample" not in caplog.text
+            "ONNXQuantizer.quantize",
+            False,
+            id="rtn_dq",
+        ),
+        pytest.param(ONNXAutoCastConfig(), "ONNXAutoCast.autocast", False, id="autocast"),
+    ],
+)
+def test_build_selects_samples_for_onnx_and_profiles(
+    mock_tensorrt_components, mocker, tmp_path, caplog, quantization_config, method, uses_calibration
+):
+    """Mixed strategies can attach a calibration store even for candidates that don't need it."""
+    _, onnx_path = _stub_ptq_engine(tmp_path)
+    transform = mocker.patch(f"aitune.torch.backend.tensorrt.tensorrt_backend.{method}", return_value=onnx_path)
+    mocker.patch.object(TensorRTBackend, "_export_onnx", return_value=onnx_path)
+    get_profiles = mocker.patch.object(TensorRTBackend, "get_profiles", return_value=[])
+    mocker.patch.object(TensorRTBackend, "_activate")
+    mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.cuda_set_device")
+    mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.move_module_to_device")
+    mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.offload")
 
-    caplog.clear()
+    model = ToyTorchModel()
+    graph_spec = model.graph_spec(device="cpu")
+    samples = make_sample_store(model.samples(batch_sizes=[2]), tmp_path)
+    batch_sizes = [2, 2] if isinstance(quantization_config, ONNXAutoCastConfig) else [2]
+    samples.calibration = make_sample_store(model.samples(batch_sizes=batch_sizes), tmp_path, "calibration")
+    backend = TensorRTBackend(config=TensorRTBackendConfig(quantization_config=quantization_config))
+    backend._device = torch.device("cuda")
+
     with caplog.at_level("WARNING", logger="aitune.torch.backend.tensorrt.tensorrt_backend"):
-        backend._build_modelopt_onnx(
-            model,
-            graph_spec,
-            samples,
-            tmp_path,
-            ONNXQuantizationConfig(precision="int8", calibration_method="max"),
+        backend._build(model, graph_spec, samples, tmp_path)
+
+    assert transform.call_args.kwargs["samples"] is (samples.calibration if uses_calibration else samples)
+    get_profiles.assert_called_once_with(graph_spec=graph_spec, samples=samples)
+    assert caplog.text.count("Calibrating on 1 sample") == int(uses_calibration)
+
+
+@pytest.mark.parametrize(
+    ("quantization_config", "stored_batch_sizes", "calibration_batch_sizes", "expected_message"),
+    [
+        pytest.param(TorchQuantizationConfig(), [2], None, "Calibrating on 1 stored sample", id="fallback-one"),
+        pytest.param(TorchQuantizationConfig(), [2, 4], None, "Calibrating on 2 stored sample", id="fallback-two"),
+        pytest.param(TorchQuantizationConfig(), [2, 4], [2], "Calibrating on 1 sample", id="one-calibration-call"),
+        pytest.param(TorchQuantizationConfig(), [2], [2, 4], None, id="two-calibration-calls"),
+        pytest.param(
+            ONNXQuantizationConfig(precision="int4", calibration_method="rtn_dq"), [2], None, None, id="rtn-dq"
+        ),
+        pytest.param(None, [2], None, None, id="no-quantization"),
+    ],
+)
+def test_select_calibration_samples(
+    quantization_config, stored_batch_sizes, calibration_batch_sizes, expected_message, tmp_path, caplog
+):
+    model = ToyTorchModel()
+    samples = make_sample_store(model.samples(batch_sizes=stored_batch_sizes, device="cpu"), tmp_path, "samples")
+    if calibration_batch_sizes is not None:
+        samples.calibration = make_sample_store(
+            model.samples(batch_sizes=calibration_batch_sizes, device="cpu"), tmp_path, "calibration_samples"
         )
-    assert "static quantization scales on 1 recorded sample" in caplog.text
+    backend = TensorRTBackend(config=TensorRTBackendConfig(quantization_config=quantization_config))
+
+    with caplog.at_level("WARNING", logger="aitune.torch.backend.tensorrt.tensorrt_backend"):
+        selected = backend._select_calibration_samples(samples)
+
+    assert selected is (samples.calibration if calibration_batch_sizes is not None else samples)
+
+    if expected_message is None:
+        assert not caplog.messages
+    else:
+        (message,) = caplog.messages
+        assert expected_message in message
