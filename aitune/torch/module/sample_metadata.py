@@ -4,7 +4,7 @@
 
 import copy
 import pickle
-from collections import OrderedDict
+from collections import OrderedDict, UserDict
 from collections.abc import Callable, Mapping
 from functools import cached_property
 from operator import itemgetter
@@ -160,7 +160,9 @@ class SampleMetadata:
         other_data: tuple[tuple[Locator, Any], ...],
         strict: bool = False,
         llm_phase: InputPhase | None = None,
+        container_types: tuple[tuple[Locator, type], ...] = (),
         ordered_mapping_keys: tuple[tuple[Locator, tuple[Any, ...]], ...] = (),
+        ordered_mapping_tensor_aliases: tuple[tuple[Locator, tuple[str, ...]], ...] = (),
         input_structures: InputStructures = (),
     ) -> None:
         """Create SampleMetadata from provided tensor data and other data.
@@ -172,16 +174,20 @@ class SampleMetadata:
             other_data: Recorded non-tensor leaves used for strict matching.
             strict: Whether non-tensor leaves participate in matching.
             llm_phase: Optional phase for legacy graph matching.
+            ordered_mapping_tensor_aliases: Attributes recorded as aliases of tensor mapping entries.
+            container_types: Concrete input container subclasses used for graph selection.
+            input_structures: Structure keys and tensor rules supplied by registered adapters.
             ordered_mapping_keys: Ordered-container paths and key sequences from the original sample.
                 Used for reconstruction without changing existing graph equality or hashing rules.
-            input_structures: Structure keys and tensor rules supplied by registered adapters.
         """
+        self._input_structures = input_structures
+        self._container_types = container_types
         self._tensor_data = tensor_data
         self._other_data = other_data
         self._strict = strict
         self._llm_phase = llm_phase
         self._ordered_mapping_keys = ordered_mapping_keys
-        self._input_structures = input_structures
+        self._ordered_mapping_tensor_aliases = ordered_mapping_tensor_aliases
 
     @classmethod
     def register_phase_detector(cls, detector: Callable[[dict[str, Any]], InputPhase | None]) -> None:
@@ -201,20 +207,17 @@ class SampleMetadata:
         return self.describe(InfoLevel.FULL)
 
     def __eq__(self, __value: object) -> bool:
-        """Equality operator.
-
-        Args:
-            __value: Other object to compare with this metadata.
-
-        Returns:
-            True when the other metadata selects the same recorded input graph.
-        """
+        """Equality operator."""
         if not isinstance(__value, type(self)):
             return False
 
         # Prefill, decode, and ordinary metadata (None) use distinct graph identities.
         # Check both phases before choosing a comparison mode so equality is symmetric.
-        if self._llm_phase != __value._llm_phase or self.input_structures != __value.input_structures:
+        if (
+            self._llm_phase != __value._llm_phase
+            or self.container_types != __value.container_types
+            or frozenset(self.input_structures) != frozenset(__value.input_structures)
+        ):
             return False
 
         if self._llm_phase is None or self.input_structures:
@@ -225,18 +228,20 @@ class SampleMetadata:
         return dict(self._other_data) == dict(__value._other_data)
 
     def __hash__(self) -> int:
-        """Compute hash of sample metadata.
-
-        Returns:
-            Hash based on graph selection metadata.
-        """
+        """Compute hash of sample metadata."""
         if self.input_structures:
             return (
-                hash((frozenset(self._tensor_data), self._llm_phase, self.input_structures)) ^ self._hash_other_data()
+                hash((
+                    frozenset(self._tensor_data),
+                    self._llm_phase,
+                    frozenset(self.input_structures),
+                    self.container_types,
+                ))
+                ^ self._hash_other_data()
             )
         if self._llm_phase is None:
-            return hash(frozenset(self._tensor_data)) ^ self._hash_other_data()
-        return hash(self._llm_phase) ^ self._hash_other_data()
+            return hash(frozenset(self._tensor_data)) ^ self._hash_other_data() ^ hash(self.container_types)
+        return hash(self._llm_phase) ^ self._hash_other_data() ^ hash(self.container_types)
 
     def _hash_other_data(self) -> int:
         """Compute an order-independent hash for non-tensor data."""
@@ -266,6 +271,24 @@ class SampleMetadata:
             Recorded mapping paths and key orders, or an empty tuple for older checkpoints.
         """
         return getattr(self, "_ordered_mapping_keys", ())  # Older pickled samples lack this field.
+
+    @property
+    def ordered_mapping_tensor_aliases(self) -> tuple[tuple[Locator, tuple[str, ...]], ...]:
+        """Return tensor attribute aliases captured before template tensors were removed.
+
+        Returns:
+            Mapping paths and aliased attribute names, or no entries for older checkpoints.
+        """
+        return getattr(self, "_ordered_mapping_tensor_aliases", ())
+
+    @property
+    def container_types(self) -> frozenset[tuple[Locator, type]]:
+        """Return concrete container subclasses independently of traversal order.
+
+        Returns:
+            Input container paths and types, or an empty set for older metadata.
+        """
+        return frozenset(getattr(self, "_container_types", ()))
 
     @property
     def input_structures(self) -> InputStructures:
@@ -413,14 +436,6 @@ class SampleMetadata:
         """Create SampleMetadata from inputs keyed by forward parameter name.
 
         If strict is True, then other data is also included.
-
-        Args:
-            inputs: Normalized forward arguments used to record the input structure.
-            strict: Whether to include non-tensor values in graph matching.
-            batch_size: Logical batch size associated with the sample.
-
-        Returns:
-            Metadata describing the recorded input call.
         """
         effective_batch_size = cast(int | float, batch_size or global_context.get(BATCH_SIZE_KEY, float("nan")))
         structures = tuple(
@@ -433,8 +448,10 @@ class SampleMetadata:
         tensor_data, other_data = [], []
         for locator, value in Locator.find_leaves(inputs):
             if torch.is_tensor(value):
-                spec = TensorSpec.from_tensor(value, effective_batch_size, non_batch_axis=axes.get(locator))
-                tensor_data.append((locator, spec))
+                tensor_data.append((
+                    locator,
+                    TensorSpec.from_tensor(value, effective_batch_size, non_batch_axis=axes.get(locator)),
+                ))
             elif strict:
                 other_data.append((locator, value))
 
@@ -446,8 +463,13 @@ class SampleMetadata:
             tuple(other_data),
             strict,
             llm_phase,
-            ordered_mapping_keys=_capture_ordered_mapping_keys(inputs, is_output=False),
             input_structures=structures,
+            container_types=tuple(
+                (locator, type(value))
+                for locator, value in Locator.find_nodes(inputs)
+                if isinstance(value, (list, dict, UserDict)) and type(value) not in (list, dict, UserDict)
+            ),
+            ordered_mapping_keys=_capture_ordered_mapping_keys(inputs, is_output=False),
         )
 
     @staticmethod
@@ -469,6 +491,7 @@ class SampleMetadata:
             strict,
             llm_phase=None,
             ordered_mapping_keys=_capture_ordered_mapping_keys(output, is_output=True),
+            ordered_mapping_tensor_aliases=_capture_ordered_mapping_tensor_aliases(output),
         )
 
     @staticmethod
@@ -486,8 +509,12 @@ class SampleMetadata:
             pickle.loads(data["other_data"]),
             data["strict"],
             data["llm_phase"],
-            ordered_mapping_keys=pickle.loads(data["ordered_mapping_keys"]) if "ordered_mapping_keys" in data else (),
             input_structures=pickle.loads(data["input_structures"]) if "input_structures" in data else (),
+            container_types=pickle.loads(data["container_types"]) if "container_types" in data else (),
+            ordered_mapping_keys=pickle.loads(data["ordered_mapping_keys"]) if "ordered_mapping_keys" in data else (),
+            ordered_mapping_tensor_aliases=pickle.loads(data["ordered_mapping_tensor_aliases"])
+            if "ordered_mapping_tensor_aliases" in data
+            else (),
         )
 
     def to_dict(self) -> dict:
@@ -501,8 +528,10 @@ class SampleMetadata:
             "other_data": pickle.dumps(self._other_data),
             "strict": self._strict,
             "llm_phase": self._llm_phase,
-            "ordered_mapping_keys": pickle.dumps(self.ordered_mapping_keys),
             "input_structures": pickle.dumps(self.input_structures),
+            "container_types": pickle.dumps(tuple(self.container_types)),
+            "ordered_mapping_keys": pickle.dumps(self.ordered_mapping_keys),
+            "ordered_mapping_tensor_aliases": pickle.dumps(self.ordered_mapping_tensor_aliases),
         }
 
     def to_json_dict(self) -> dict:
@@ -732,3 +761,24 @@ def _capture_ordered_mapping_keys(value: Any, *, is_output: bool) -> tuple[tuple
         for locator, node in Locator.find_nodes(value, is_output=is_output)
         if isinstance(node, OrderedDict)
     )
+
+
+def _capture_ordered_mapping_tensor_aliases(value: Any) -> tuple[tuple[Locator, tuple[str, ...]], ...]:
+    """Distinguish tensor aliases from independent None attributes before making a template.
+
+    Args:
+        value: Original module output.
+
+    Returns:
+        Each ordered mapping path and its attributes that alias tensor entries.
+    """
+    mappings = []
+    for locator, node in Locator.find_nodes(value, is_output=True):
+        if isinstance(node, OrderedDict):
+            names = tuple(
+                name
+                for name, attribute in vars(node).items()
+                if isinstance(attribute, torch.Tensor) and name in node and attribute is node[name]
+            )
+            mappings.append((locator, names))
+    return tuple(mappings)
