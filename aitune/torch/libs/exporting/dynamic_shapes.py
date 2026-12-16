@@ -217,6 +217,10 @@ def build_dynamic_shapes(
             )
         else:
             dims = {}
+        shared = graph_spec.get_shared_input_dimension(locator)
+        if definition is None and shared is not None:
+            axis, dimension = shared
+            dims[axis] = axis_dims_for_shape_definition((dimension,), explicit_dim_cache, use_dynamic=False)[0]
         result.append(dims)
         has_dynamic_axes |= bool(dims)
 

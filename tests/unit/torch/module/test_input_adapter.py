@@ -9,6 +9,7 @@ import pytest
 import torch
 from torch import nn
 
+from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
 from aitune.torch.libs.exporting import TorchExporter
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
 from aitune.torch.module.graph_spec import GraphSpec
@@ -116,6 +117,12 @@ def feature_history_adapter():
 
 
 @pytest.mark.usefixtures("feature_history_adapter")
+@pytest.mark.xfail(
+    condition=torch.__version__.startswith("2.9."),
+    reason="PyTorch 2.9 emits an undefined L in variadic dynamic-shape guards (pytorch/pytorch#162599)",
+    raises=NameError,
+    strict=True,
+)
 def test_export_replays_structure_and_shares_non_batch_axes(tmp_path: Path) -> None:
     """Verify exported calls grow a restored history and share the sequence dimension.
 
@@ -206,3 +213,31 @@ def test_structure_replay_uses_surviving_input_alias(tmp_path: Path):
     assert len(history.streams) == 1
     assert history.streams[0] is result
     torch.testing.assert_close(result, chunk + 1)
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+def test_shared_dimension_keeps_unconfigured_axes_inferred(tmp_path: Path):
+    """Propagate only the configured axis while retaining later batch observations.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+    """
+    sequence = DynamicDim("history_length", min=2, max=8)
+    batch = BatchDim("batch", min=1, max=4)
+    recorder = RecordingModule(
+        AccumulateFeatures(),
+        "shared-history",
+        dynamic_shapes={("history", "streams", 0): (batch, sequence, 3, 4)},
+        cache_dir_resolver=lambda: tmp_path,
+    )
+    for batch_size, length in ((2, 2), (3, 3)):
+        history = FeatureHistory()
+        history.streams = [torch.ones(batch_size, length, 3, 4), torch.ones(batch_size, length, 3, 4)]
+        recorder(torch.ones(batch_size, 1, 3, 4), history)
+    (graph,) = recorder.graph_specs
+    left, right = graph.input_spec.tensor_data[1:]
+    assert graph.get_effective_input_shapes(*left) == ([1, 2, 3, 4], [4, 8, 3, 4], [4, 8, 3, 4])
+    assert graph.get_effective_input_shapes(*right) == ([2, 2, 3, 4], [3, 8, 3, 4], [3, 8, 3, 4])
+    shapes = build_dynamic_shapes(graph)
+    assert shapes is not None
+    assert shapes["flat_inputs"][1][1] is shapes["flat_inputs"][2][1]
