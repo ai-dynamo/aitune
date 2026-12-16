@@ -209,7 +209,7 @@ class SampleMetadata:
         if (
             self._llm_phase != __value._llm_phase
             or self.container_types != __value.container_types
-            or self.input_structures != __value.input_structures
+            or frozenset(self.input_structures) != frozenset(__value.input_structures)
         ):
             return False
 
@@ -224,7 +224,12 @@ class SampleMetadata:
         """Compute hash of sample metadata."""
         if self.input_structures:
             return (
-                hash((frozenset(self._tensor_data), self._llm_phase, self.input_structures, self.container_types))
+                hash((
+                    frozenset(self._tensor_data),
+                    self._llm_phase,
+                    frozenset(self.input_structures),
+                    self.container_types,
+                ))
                 ^ self._hash_other_data()
             )
         if self._llm_phase is None:
