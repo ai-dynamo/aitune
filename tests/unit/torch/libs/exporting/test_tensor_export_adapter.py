@@ -118,6 +118,7 @@ class DictionaryExportState(AbstractExportState):
             bias: Tensor used as the projected input bias.
             counts: Mutable list of call counters.
         """
+        super().__init__(bias, counts)
         self.bias = bias
         self.counts = counts
 
@@ -640,7 +641,7 @@ def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict
             return x + state.payload["bias"] * state.payload.bias
 
     payload = payload_type(bias=torch.zeros(2))
-    payload.bias = 2
+    vars(payload)["bias"] = 2
     x = torch.ones(2)
     adapter, _ = make_adapter(ReadBias(), ((x, PayloadState(payload)), {}))
     replacement_bias = torch.full((2,), 5.0)
@@ -648,7 +649,7 @@ def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict
     torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias * 2,))
     exported = torch.export.export(adapter, (x, replacement_bias), strict=strict).module()
     torch.testing.assert_close(exported(x, replacement_bias), (x + replacement_bias * 2,))
-    assert payload.bias == 2
+    assert vars(payload)["bias"] == 2
 
 
 @pytest.mark.parametrize("strict", [False, True])
@@ -676,7 +677,7 @@ def test_adapter_preserves_alias_to_user_dict_backing_dictionary(strict, payload
             return state.payload.alias["bias"]
 
     payload = payload_type(bias=torch.zeros(2))
-    payload.alias = payload.data
+    vars(payload)["alias"] = payload.data
     x = torch.ones(2)
     adapter, _ = make_adapter(UpdateBias(), ((x, PayloadState(payload)), {}))
     replacement_bias = torch.full((2,), 5.0)
@@ -686,5 +687,5 @@ def test_adapter_preserves_alias_to_user_dict_backing_dictionary(strict, payload
     exported = torch.export.export(adapter, (x, replacement_bias), strict=strict).module()
     for _ in range(2):
         torch.testing.assert_close(exported(x, replacement_bias), (replacement_bias + x,))
-    assert payload.alias is payload.data
+    assert vars(payload)["alias"] is payload.data
     torch.testing.assert_close(payload["bias"], torch.zeros(2))

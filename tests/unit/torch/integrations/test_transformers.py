@@ -25,7 +25,7 @@ from aitune.torch.module.tuned_module import TunedModule
 from tests.utilities.helpers import make_graph_spec, make_recorded_graph_spec, update_input_spec
 
 transformers = pytest.importorskip("transformers")
-from transformers import DynamicCache, EncoderDecoderCache, StaticCache, StaticLayer  # noqa: E402
+from transformers import DynamicCache, DynamicLayer, EncoderDecoderCache, StaticCache, StaticLayer  # noqa: E402
 from transformers.models.llama import LlamaConfig  # noqa: E402
 from transformers.models.whisper import WhisperConfig  # noqa: E402
 
@@ -74,8 +74,10 @@ def test_dynamic_cache_exports_layer_append_and_preserves_identity():
     cache = DynamicCache()
     keys, values, returned_cache = graph.restore_outputs(exported(value), {"value": value, "cache": cache})
     assert returned_cache is cache
-    assert cache.layers[0].keys is keys
-    assert cache.layers[0].values is values
+    layer = cache.layers[0]
+    assert isinstance(layer, DynamicLayer)
+    assert layer.keys is keys
+    assert layer.values is values
     torch.testing.assert_close(keys, value)
     torch.testing.assert_close(values, value * 2)
 
@@ -113,6 +115,7 @@ def test_dynamic_cache_layout_handles_same_phase_and_shared_sequence():
 
     graph = make_graph_spec(_AppendDynamicCache().forward, ((torch.ones(1), first), {}), batch_size=1)
     layer = first.layers[0]
+    assert isinstance(layer, DynamicLayer)
     layer.keys = torch.randn(1, 2, 4, 2).transpose(2, 3)
     _, flattened_keys, _ = graph.prepare_inputs({"value": torch.ones(1), "cache": first})
     assert flattened_keys.is_contiguous()
