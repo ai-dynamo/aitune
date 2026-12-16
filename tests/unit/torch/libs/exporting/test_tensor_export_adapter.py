@@ -370,7 +370,7 @@ def test_adapter_rejects_scalar_subclass_with_mutable_attributes_during_preparat
     """Reject a scalar subclass with mutable instance state."""
 
     class Count(int):
-        pass
+        history: list[int]
 
     class ReadHistory(torch.nn.Module):
         def forward(self, x, state):
@@ -394,9 +394,20 @@ def test_adapter_rejects_scalar_subclass_with_mutable_attributes_during_preparat
     assert count.history == []
 
 
-@pytest.mark.parametrize(
-    "callback", [lambda value: int(value), functools.partial(int, base=10)], ids=["function", "partial"]
-)
+def parse_decimal(value):
+    # A Python function exercises a different allocation path from the supported int class.
+    """Parse a decimal value through a standalone callable.
+
+    Args:
+        value: String containing decimal digits.
+
+    Returns:
+        The supplied value converted to an integer.
+    """
+    return int(value)
+
+
+@pytest.mark.parametrize("callback", [parse_decimal, functools.partial(int, base=10)], ids=["function", "partial"])
 def test_adapter_rejects_unsupported_callable_allocation_during_preparation(callback):
     """Reject a callable that cannot be rebuilt before tracing.
 
@@ -464,7 +475,7 @@ def test_adapter_preserves_additional_attributes_on_namedtuple_subclass():
     """Restore extra attributes on a named tuple subclass."""
 
     class Payload(namedtuple("Payload", "bias")):  # noqa: SLOT002 - Extra attributes require an instance dictionary.
-        pass
+        scale: int
 
     class ReadPayload(torch.nn.Module):
         def forward(self, x, state):
@@ -518,3 +529,73 @@ def test_adapter_replaces_recorded_class_level_tensor_attribute():
         torch.testing.assert_close(State.bias, torch.zeros(2))
     finally:
         Locator.unregister_user_type(State)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict):
+    """Keep a tensor entry separate from an attribute with the same name.
+
+    Args:
+        strict: Whether to include non-tensor values in graph matching.
+    """
+
+    class ReadBias(torch.nn.Module):
+        def forward(self, x, state):
+            """Run the toy model with the recorded input structure.
+
+            Args:
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            return x + state.payload["bias"] * state.payload.bias
+
+    payload = UserDict(bias=torch.zeros(2))
+    vars(payload)["bias"] = 2
+    x = torch.ones(2)
+    adapter, _ = make_adapter(ReadBias(), ((x, PayloadState(payload)), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias * 2,))
+    exported = torch.export.export(adapter, (x, replacement_bias), strict=strict).module()
+    torch.testing.assert_close(exported(x, replacement_bias), (x + replacement_bias * 2,))
+    assert vars(payload)["bias"] == 2
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_adapter_preserves_alias_to_user_dict_backing_dictionary(strict):
+    """Preserve identity of an alias to the UserDict backing dictionary.
+
+    Args:
+        strict: Whether to include non-tensor values in graph matching.
+    """
+
+    class UpdateBias(torch.nn.Module):
+        def forward(self, x, state):
+            """Replace the mapping tensor and read it through its alias.
+
+            Args:
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            state.payload["bias"] = state.payload["bias"] + x
+            return state.payload.alias["bias"]
+
+    payload = UserDict(bias=torch.zeros(2))
+    vars(payload)["alias"] = payload.data
+    x = torch.ones(2)
+    adapter, _ = make_adapter(UpdateBias(), ((x, PayloadState(payload)), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    for _ in range(2):
+        torch.testing.assert_close(adapter(x, replacement_bias), (replacement_bias + x,))
+    exported = torch.export.export(adapter, (x, replacement_bias), strict=strict).module()
+    for _ in range(2):
+        torch.testing.assert_close(exported(x, replacement_bias), (replacement_bias + x,))
+    assert vars(payload)["alias"] is payload.data
+    torch.testing.assert_close(payload["bias"], torch.zeros(2))

@@ -86,7 +86,7 @@ def test_prepared_reconstruction_uses_recorded_paths_instead_of_template_leaf_or
 def test_ordered_output_restoration_preserves_attribute_shadowing_values_method():
     """Restore an attribute named values on an ordered mapping."""
     value = OrderedDict(result=torch.ones(2))
-    value.values = 0
+    vars(value)["values"] = 0
     graph = _graph(value)
     replacement = torch.full((2,), 5.0)
 
