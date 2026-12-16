@@ -16,7 +16,7 @@ import torch
 from torch.utils import _pytree
 
 from aitune.torch.module.locator import Locator, ObjectType
-from aitune.torch.module.sample_metadata import SampleMetadata
+from aitune.torch.module.sample_metadata import OrderedMappingMetadata, SampleMetadata
 
 # Match these types exactly so subclasses with instance state or custom copy hooks
 # go through general reconstruction, which preserves their copy behavior.
@@ -213,12 +213,12 @@ class _OrderedMapping:
     mirrored_keys: tuple[str, ...]
 
     @classmethod
-    def prepare(cls, value: OrderedDict, tensor_aliases: tuple[str, ...] | None) -> "_OrderedMapping":
+    def prepare(cls, value: OrderedDict, metadata: OrderedMappingMetadata) -> "_OrderedMapping":
         """Record how to restore ordering and mirrored mapping attributes.
 
         Args:
             value: Ordered mapping from the recorded output.
-            tensor_aliases: Original tensor attribute aliases, or None for older metadata.
+            metadata: Original key order and tensor attribute relationships.
 
         Returns:
             The recipe for rebuilding the ordered mapping.
@@ -232,9 +232,9 @@ class _OrderedMapping:
             if name in value:
                 # None can be either an original constant or a removed tensor alias.
                 if attribute is None and value[name] is None:
-                    if tensor_aliases is None:
+                    if metadata.tensor_alias_attributes is None:
                         raise _UnsupportedOrderedMapping
-                    if name not in tensor_aliases:
+                    if name not in metadata.tensor_alias_attributes:
                         constants[name] = None
                         continue
                 if attribute is not value[name]:
@@ -282,17 +282,15 @@ def _prepare_container_tree(
     Returns:
         The PyTree template and mapping recipes, or None if they cannot preserve the output.
     """
-    orders = dict(output_spec.ordered_mapping_keys)
-    if type(template) not in (dict, list, tuple) and not (orders and isinstance(template, OrderedDict)):
+    metadata = dict(output_spec.ordered_mappings)
+    if type(template) not in (dict, list, tuple) and not (metadata and isinstance(template, OrderedDict)):
         return None
-    if not _supports_container_tree(template, set(), allow_ordered=bool(orders)):
+    if not _supports_container_tree(template, set(), allow_ordered=bool(metadata)):
         return None
     mappings: list[tuple[Locator, _OrderedMapping]] = []
-    if orders:
+    if metadata:
         try:
-            template = _prepare_ordered_mappings(
-                template, (), orders, mappings, dict(output_spec.ordered_mapping_tensor_aliases)
-            )
+            template = _prepare_ordered_mappings(template, (), metadata, mappings)
         except _UnsupportedOrderedMapping:
             return None
     return template, mappings
@@ -301,18 +299,16 @@ def _prepare_container_tree(
 def _prepare_ordered_mappings(
     value: Any,
     path: tuple[tuple[int | str, ObjectType], ...],
-    orders: dict[Locator, tuple[Any, ...]],
+    metadata: dict[Locator, OrderedMappingMetadata],
     mappings: list[tuple[Locator, _OrderedMapping]],
-    tensor_aliases: dict[Locator, tuple[str, ...]],
 ) -> Any:
     """Convert ordered mappings recursively and save recipes in child-first order.
 
     Args:
         value: Output template node being converted.
         path: Access path to the current object.
-        orders: Recorded entry orders keyed by ordered mapping path.
+        metadata: Original order and tensor attribute relationships keyed by mapping path.
         mappings: Ordered mapping recipes accumulated in child-first order.
-        tensor_aliases: Original attributes that alias tensor entries, keyed by mapping path.
 
     Returns:
         The template with ordered mappings represented as plain dictionaries.
@@ -321,22 +317,20 @@ def _prepare_ordered_mappings(
         locator = Locator(path, is_output=True)
         keys = tuple(value)
         if isinstance(value, OrderedDict):
-            recorded = orders.get(locator)
-            if recorded is None or set(recorded) != set(keys):
+            recorded = metadata.get(locator)
+            if recorded is None or set(recorded.keys) != set(keys):
                 raise _UnsupportedOrderedMapping
-            keys = recorded
+            keys = recorded.keys
         result = {
-            key: _prepare_ordered_mappings(
-                value[key], (*path, (key, ObjectType.DICT)), orders, mappings, tensor_aliases
-            )
+            key: _prepare_ordered_mappings(value[key], (*path, (key, ObjectType.DICT)), metadata, mappings)
             for key in keys
         }
         if isinstance(value, OrderedDict):
-            mappings.append((locator, _OrderedMapping.prepare(value, tensor_aliases.get(locator))))
+            mappings.append((locator, _OrderedMapping.prepare(value, metadata[locator])))
         return result
     if type(value) in (tuple, list):
         return type(value)(
-            _prepare_ordered_mappings(child, (*path, (index, ObjectType.SEQUENCE)), orders, mappings, tensor_aliases)
+            _prepare_ordered_mappings(child, (*path, (index, ObjectType.SEQUENCE)), metadata, mappings)
             for index, child in enumerate(value)
         )
     return value
