@@ -6,6 +6,7 @@ import copy
 import pickle
 from collections import OrderedDict, UserDict
 from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import cached_property
 from operator import itemgetter
 from typing import Any, Literal, cast
@@ -20,6 +21,18 @@ from aitune.torch.module.tensor_spec import InfoLevel, TensorSpec
 from aitune.utils.serialization import json_serialize
 
 InputStructures = tuple[tuple[Locator, str, StructureData, tuple[TensorInputRule, ...]], ...]
+
+
+@dataclass(frozen=True)
+class OrderedMappingMetadata:
+    """Recorded key order and tensor attribute aliases for one ordered mapping.
+
+    Capture both before removing tensors from a template. None means alias information was
+    unavailable in an older checkpoint; an empty tuple means no tensor attribute aliases existed.
+    """
+
+    keys: tuple[Any, ...]
+    tensor_alias_attributes: tuple[str, ...] | None = None
 
 
 def _hash_value(value: Any) -> int:
@@ -162,8 +175,7 @@ class SampleMetadata:
         other_data: tuple[tuple[Locator, Any], ...],
         strict: bool = False,
         llm_phase: Literal["prefill", "decode"] | None = None,
-        ordered_mapping_keys: tuple[tuple[Locator, tuple[Any, ...]], ...] = (),
-        ordered_mapping_tensor_aliases: tuple[tuple[Locator, tuple[str, ...]], ...] = (),
+        ordered_mappings: tuple[tuple[Locator, OrderedMappingMetadata], ...] = (),
         input_structures: InputStructures = (),
         container_types: tuple[tuple[Locator, type], ...] = (),
     ) -> None:
@@ -176,10 +188,9 @@ class SampleMetadata:
             other_data: Recorded non-tensor leaves used for strict matching.
             strict: Whether non-tensor leaves participate in matching.
             llm_phase: Optional prefill or decode identity for Transformers cache matching.
-            ordered_mapping_tensor_aliases: Attributes recorded as aliases of tensor mapping entries.
             container_types: Concrete input container subclasses used for graph selection.
             input_structures: Structure keys and tensor rules supplied by registered adapters.
-            ordered_mapping_keys: Ordered-container paths and key sequences from the original sample.
+            ordered_mappings: Key order and tensor attribute aliases captured before template creation.
                 Used for reconstruction without changing existing graph equality or hashing rules.
         """
         self._input_structures = input_structures
@@ -188,8 +199,7 @@ class SampleMetadata:
         self._other_data = other_data
         self._strict = strict
         self._llm_phase = llm_phase
-        self._ordered_mapping_keys = ordered_mapping_keys
-        self._ordered_mapping_tensor_aliases = ordered_mapping_tensor_aliases
+        self._ordered_mappings = ordered_mappings
 
     def __str__(self) -> str:
         """Convert sample metadata to string."""
@@ -268,22 +278,19 @@ class SampleMetadata:
         return self._other_data
 
     @property
-    def ordered_mapping_keys(self) -> tuple[tuple[Locator, tuple[Any, ...]], ...]:
-        """Return the original key order for each recorded ordered mapping.
+    def ordered_mappings(self) -> tuple[tuple[Locator, OrderedMappingMetadata], ...]:
+        """Return ordered mapping metadata, upgrading older pickled fields when necessary.
 
         Returns:
-            Recorded mapping paths and key orders, or an empty tuple for older checkpoints.
+            Recorded mapping paths with their key order and tensor attribute relationships.
         """
-        return getattr(self, "_ordered_mapping_keys", ())  # Older pickled samples lack this field.
-
-    @property
-    def ordered_mapping_tensor_aliases(self) -> tuple[tuple[Locator, tuple[str, ...]], ...]:
-        """Return tensor attribute aliases captured before template tensors were removed.
-
-        Returns:
-            Mapping paths and aliased attribute names, or no entries for older checkpoints.
-        """
-        return getattr(self, "_ordered_mapping_tensor_aliases", ())
+        recorded = getattr(self, "_ordered_mappings", None)
+        if recorded is not None:
+            return recorded
+        return _ordered_mappings_from_legacy(
+            getattr(self, "_ordered_mapping_keys", ()),
+            getattr(self, "_ordered_mapping_tensor_aliases", ()),
+        )
 
     @property
     def container_types(self) -> frozenset[tuple[Locator, type]]:
@@ -408,7 +415,7 @@ class SampleMetadata:
             current_value = locator.get_value(template)
             if isinstance(current_value, torch.Tensor):
                 tensor_memo[id(current_value)] = current_value
-        result = _copy_preserving_mapping_order(template, tensor_memo, self.ordered_mapping_keys)
+        result = _copy_preserving_mapping_order(template, tensor_memo, self.ordered_mappings)
 
         tensor_replacements = (
             (locator, tensor)
@@ -433,7 +440,7 @@ class SampleMetadata:
         """
         memo = {id(tensor): None for tensor in self.flatten_tensors(value)}
         memo.update({id(preserved): None for preserved in preserved_values})
-        return _copy_preserving_mapping_order(value, memo, self.ordered_mapping_keys)
+        return _copy_preserving_mapping_order(value, memo, self.ordered_mappings)
 
     @staticmethod
     def from_inputs(inputs: dict[str, Any], strict: bool = False, batch_size: int | None = None) -> "SampleMetadata":
@@ -485,7 +492,7 @@ class SampleMetadata:
                 for locator, value in Locator.find_nodes(inputs)
                 if isinstance(value, (list, dict, UserDict)) and type(value) not in (list, dict, UserDict)
             ),
-            ordered_mapping_keys=_capture_ordered_mapping_keys(inputs, is_output=False),
+            ordered_mappings=_capture_ordered_mappings(inputs, is_output=False),
         )
 
     @staticmethod
@@ -506,8 +513,7 @@ class SampleMetadata:
             tuple(other_data),
             strict,
             llm_phase=None,
-            ordered_mapping_keys=_capture_ordered_mapping_keys(output, is_output=True),
-            ordered_mapping_tensor_aliases=_capture_ordered_mapping_tensor_aliases(output),
+            ordered_mappings=_capture_ordered_mappings(output, is_output=True),
         )
 
     @staticmethod
@@ -527,10 +533,14 @@ class SampleMetadata:
             data["llm_phase"],
             input_structures=pickle.loads(data["input_structures"]) if "input_structures" in data else (),
             container_types=pickle.loads(data["container_types"]) if "container_types" in data else (),
-            ordered_mapping_keys=pickle.loads(data["ordered_mapping_keys"]) if "ordered_mapping_keys" in data else (),
-            ordered_mapping_tensor_aliases=pickle.loads(data["ordered_mapping_tensor_aliases"])
-            if "ordered_mapping_tensor_aliases" in data
-            else (),
+            ordered_mappings=pickle.loads(data["ordered_mappings"])
+            if "ordered_mappings" in data
+            else _ordered_mappings_from_legacy(
+                pickle.loads(data["ordered_mapping_keys"]) if "ordered_mapping_keys" in data else (),
+                pickle.loads(data["ordered_mapping_tensor_aliases"])
+                if "ordered_mapping_tensor_aliases" in data
+                else (),
+            ),
         )
 
     def to_dict(self) -> dict:
@@ -546,8 +556,7 @@ class SampleMetadata:
             "llm_phase": self._llm_phase,
             "input_structures": pickle.dumps(self.input_structures),
             "container_types": pickle.dumps(tuple(self.container_types)),
-            "ordered_mapping_keys": pickle.dumps(self.ordered_mapping_keys),
-            "ordered_mapping_tensor_aliases": pickle.dumps(self.ordered_mapping_tensor_aliases),
+            "ordered_mappings": pickle.dumps(self.ordered_mappings),
         }
 
     def to_json_dict(self) -> dict:
@@ -579,9 +588,14 @@ class SampleMetadata:
             "other_data": other_data,
             "strict": self._strict,
             "llm_phase": self._llm_phase,
-            "ordered_mapping_keys": [
-                {"access_path": locator.display_path, "semantic_path": locator.path, "keys": keys}
-                for locator, keys in self.ordered_mapping_keys
+            "ordered_mappings": [
+                {
+                    "access_path": locator.display_path,
+                    "semantic_path": locator.path,
+                    "keys": metadata.keys,
+                    "tensor_alias_attributes": metadata.tensor_alias_attributes,
+                }
+                for locator, metadata in self.ordered_mappings
             ],
         })
 
@@ -730,7 +744,7 @@ def batch_tensor(tensor: torch.Tensor, tensor_spec: TensorSpec, batch_size: int)
 def _copy_preserving_mapping_order(
     value: Any,
     memo: dict[int, Any],
-    ordered_mapping_keys: tuple[tuple[Locator, tuple[Any, ...]], ...],
+    ordered_mappings: tuple[tuple[Locator, OrderedMappingMetadata], ...],
 ) -> Any:
     """Deep-copy a structure while retaining the order of its traversable ordered mappings.
 
@@ -749,15 +763,15 @@ def _copy_preserving_mapping_order(
         value: Source structure to copy; the recorded schema controls ordered-mapping key order.
         memo: Deepcopy memo containing tensor or preserved-object replacements. Deepcopy adds
             copied objects to this dictionary; order repair uses those entries from the same call.
-        ordered_mapping_keys: Mapping paths and key sequences recorded from the original sample.
-            Mappings absent from this schema retain their source order, including for older metadata.
+        ordered_mappings: Original mapping metadata. Mappings absent from this schema retain their
+            source order, including for older metadata.
 
     Returns:
         The copied structure with recorded key order restored in its traversable OrderedDict objects.
         Memo replacements and objects returned unchanged by copy hooks retain their supplied identity.
     """
     result = copy.deepcopy(value, memo)
-    recorded_orders = dict(ordered_mapping_keys)
+    recorded_mappings = dict(ordered_mappings)
     repaired = set()
     for locator, original in Locator.find_nodes(value):
         if not isinstance(original, OrderedDict) or id(original) in repaired:
@@ -765,36 +779,47 @@ def _copy_preserving_mapping_order(
         repaired.add(id(original))
         copied = memo.get(id(original))
         if isinstance(copied, OrderedDict) and copied is not original:
-            for key in recorded_orders.get(locator, tuple(original.keys())):
+            metadata = recorded_mappings.get(locator)
+            keys = metadata.keys if metadata is not None else tuple(original.keys())
+            for key in keys:
                 OrderedDict.move_to_end(copied, key)
     return result
 
 
-def _capture_ordered_mapping_keys(value: Any, *, is_output: bool) -> tuple[tuple[Locator, tuple[Any, ...]], ...]:
-    """Record ordered-container schema before copying or removing sample tensors."""
-    return tuple(
-        (locator, tuple(node.keys()))
-        for locator, node in Locator.find_nodes(value, is_output=is_output)
-        if isinstance(node, OrderedDict)
-    )
-
-
-def _capture_ordered_mapping_tensor_aliases(value: Any) -> tuple[tuple[Locator, tuple[str, ...]], ...]:
-    """Distinguish tensor aliases from independent None attributes before making a template.
+def _capture_ordered_mappings(value: Any, *, is_output: bool) -> tuple[tuple[Locator, OrderedMappingMetadata], ...]:
+    """Capture order and tensor attribute relationships together before template creation.
 
     Args:
-        value: Original module output.
+        value: Original inputs or outputs whose ordered mappings are recorded.
+        is_output: Whether locators address the module output.
 
     Returns:
-        Each ordered mapping path and its attributes that alias tensor entries.
+        Each mapping path with its original key order and known tensor attribute aliases.
     """
     mappings = []
-    for locator, node in Locator.find_nodes(value, is_output=True):
+    for locator, node in Locator.find_nodes(value, is_output=is_output):
         if isinstance(node, OrderedDict):
-            names = tuple(
+            aliases = tuple(
                 name
                 for name, attribute in vars(node).items()
                 if isinstance(attribute, torch.Tensor) and name in node and attribute is node[name]
             )
-            mappings.append((locator, names))
+            mappings.append((locator, OrderedMappingMetadata(tuple(node.keys()), aliases)))
     return tuple(mappings)
+
+
+def _ordered_mappings_from_legacy(
+    keys: tuple[tuple[Locator, tuple[Any, ...]], ...],
+    aliases: tuple[tuple[Locator, tuple[str, ...]], ...],
+) -> tuple[tuple[Locator, OrderedMappingMetadata], ...]:
+    """Combine older parallel checkpoint fields without inventing unknown alias relationships.
+
+    Args:
+        keys: Recorded mapping paths and key orders.
+        aliases: Recorded tensor attribute aliases, absent from the oldest checkpoints.
+
+    Returns:
+        Unified metadata with None for mappings whose alias information was not recorded.
+    """
+    alias_by_path = dict(aliases)
+    return tuple((locator, OrderedMappingMetadata(order, alias_by_path.get(locator))) for locator, order in keys)
