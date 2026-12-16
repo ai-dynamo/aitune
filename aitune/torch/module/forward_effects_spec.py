@@ -457,6 +457,49 @@ class ForwardEffectsCapture:
         return tuple(effects)
 
 
+def identity_mismatch_hint(expected: SampleMetadata, actual: SampleMetadata, *, allow_unrecorded: bool = False) -> str:
+    """Explain input differences caused solely by object identity.
+
+    Args:
+        expected: Recorded inputs.
+        actual: Inputs that failed validation or dispatch.
+        allow_unrecorded: Include inputs that may have been ignored during tuning.
+
+    Returns:
+        A hint for each affected type, or an empty string for other mismatches.
+    """
+    if expected.llm_phase != actual.llm_phase:
+        return ""
+    if not actual.llm_phase and dict(expected.tensor_data) != dict(actual.tensor_data):
+        return ""
+
+    recorded = dict(expected.other_data)
+    hints = {}
+    for path, value in actual.other_data:
+        cls = type(value)
+        if path in recorded:
+            previous = recorded.pop(path)
+            if _values_equal(previous, value):
+                continue
+            if type(previous) is not cls:
+                return ""
+            reason = "compares by identity"
+        elif allow_unrecorded:
+            reason = "compares by identity and may have been ignored during tuning"
+        else:
+            return ""
+        if callable(value) or cls.__eq__ is not object.__eq__ or value is None or isinstance(value, Enum):
+            return ""
+        name = cls.__name__
+        hints[cls] = (
+            f"\n{path} {reason}. Use Locator.register_user_type({name}) to track its fields "
+            f"or Locator.ignore_type({name}) if its state can safely be ignored."
+        )
+    if recorded or not hints:
+        return ""
+    return "".join(hints.values()) + "\nImport Locator with `from aitune.torch.module.locator import Locator`."
+
+
 def _find_output_input_aliases(arguments: dict[str, Any], output: Any) -> tuple[OutputInputAlias, ...]:
     """Find output tensors and containers that are also input objects.
 

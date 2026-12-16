@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Simple CUDA utilities."""
+"""Helpers for PyTorch devices."""
 
 import re
 
 import torch
+import torch.nn as nn
 
 
 def get_device(device: str | torch.device) -> torch.device:
@@ -42,3 +43,16 @@ def get_device(device: str | torch.device) -> torch.device:
         raise ValueError(f"Invalid device: {device}. Expected 'cpu', 'cuda' or 'cuda:<device_id>' in range 0-127")
 
     return torch.device(device_str)
+
+
+def get_module_device(module: nn.Module) -> torch.device | None:
+    """Return the device of the module's first parameter.
+
+    Args:
+        module: Module whose device is needed.
+
+    Returns:
+        The first parameter's device, or None if the module has no parameters.
+    """
+    parameter = next(module.parameters(), None)
+    return parameter.device if parameter is not None else None
