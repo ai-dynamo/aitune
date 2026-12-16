@@ -100,6 +100,7 @@ class DictionaryExportState(AbstractExportState):
             bias: Tensor used as the projected input bias.
             counts: Mutable list of call counters.
         """
+        super().__init__(bias, counts)
         self.bias = bias
         self.counts = counts
 
@@ -369,7 +370,7 @@ def test_adapter_rejects_scalar_subclass_with_mutable_attributes_during_preparat
     """Reject a scalar subclass with mutable instance state."""
 
     class Count(int):
-        pass
+        history: list[int]
 
     class ReadHistory(torch.nn.Module):
         def forward(self, x, state):
@@ -474,7 +475,7 @@ def test_adapter_preserves_additional_attributes_on_namedtuple_subclass():
     """Restore extra attributes on a named tuple subclass."""
 
     class Payload(namedtuple("Payload", "bias")):  # noqa: SLOT002 - Extra attributes require an instance dictionary.
-        pass
+        scale: int
 
     class ReadPayload(torch.nn.Module):
         def forward(self, x, state):
@@ -552,7 +553,7 @@ def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict
             return x + state.payload["bias"] * state.payload.bias
 
     payload = UserDict(bias=torch.zeros(2))
-    payload.bias = 2
+    vars(payload)["bias"] = 2
     x = torch.ones(2)
     adapter, _ = make_adapter(ReadBias(), ((x, PayloadState(payload)), {}))
     replacement_bias = torch.full((2,), 5.0)
@@ -560,7 +561,7 @@ def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict
     torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias * 2,))
     exported = torch.export.export(adapter, (x, replacement_bias), strict=strict).module()
     torch.testing.assert_close(exported(x, replacement_bias), (x + replacement_bias * 2,))
-    assert payload.bias == 2
+    assert vars(payload)["bias"] == 2
 
 
 @pytest.mark.parametrize("strict", [False, True])
@@ -586,7 +587,7 @@ def test_adapter_preserves_alias_to_user_dict_backing_dictionary(strict):
             return state.payload.alias["bias"]
 
     payload = UserDict(bias=torch.zeros(2))
-    payload.alias = payload.data
+    vars(payload)["alias"] = payload.data
     x = torch.ones(2)
     adapter, _ = make_adapter(UpdateBias(), ((x, PayloadState(payload)), {}))
     replacement_bias = torch.full((2,), 5.0)
@@ -596,5 +597,5 @@ def test_adapter_preserves_alias_to_user_dict_backing_dictionary(strict):
     exported = torch.export.export(adapter, (x, replacement_bias), strict=strict).module()
     for _ in range(2):
         torch.testing.assert_close(exported(x, replacement_bias), (replacement_bias + x,))
-    assert payload.alias is payload.data
+    assert vars(payload)["alias"] is payload.data
     torch.testing.assert_close(payload["bias"], torch.zeros(2))

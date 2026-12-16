@@ -161,6 +161,7 @@ class SampleMetadata:
         strict: bool = False,
         llm_phase: Literal["prefill", "decode"] | None = None,
         ordered_mapping_keys: tuple[tuple[Locator, tuple[Any, ...]], ...] = (),
+        ordered_mapping_tensor_aliases: tuple[tuple[Locator, tuple[str, ...]], ...] = (),
     ) -> None:
         """Create SampleMetadata from provided tensor data and other data.
 
@@ -171,6 +172,7 @@ class SampleMetadata:
             other_data: Recorded non-tensor leaves used for strict matching.
             strict: Whether non-tensor leaves participate in matching.
             llm_phase: Optional prefill or decode identity for Transformers cache matching.
+            ordered_mapping_tensor_aliases: Attributes recorded as aliases of tensor mapping entries.
             ordered_mapping_keys: Ordered-container paths and key sequences from the original sample.
                 Used for reconstruction without changing existing graph equality or hashing rules.
         """
@@ -179,6 +181,7 @@ class SampleMetadata:
         self._strict = strict
         self._llm_phase = llm_phase
         self._ordered_mapping_keys = ordered_mapping_keys
+        self._ordered_mapping_tensor_aliases = ordered_mapping_tensor_aliases
 
     def __str__(self) -> str:
         """Convert sample metadata to string."""
@@ -239,6 +242,15 @@ class SampleMetadata:
             Recorded mapping paths and key orders, or an empty tuple for older checkpoints.
         """
         return getattr(self, "_ordered_mapping_keys", ())  # Older pickled samples lack this field.
+
+    @property
+    def ordered_mapping_tensor_aliases(self) -> tuple[tuple[Locator, tuple[str, ...]], ...]:
+        """Return tensor attribute aliases captured before template tensors were removed.
+
+        Returns:
+            Mapping paths and aliased attribute names, or no entries for older checkpoints.
+        """
+        return getattr(self, "_ordered_mapping_tensor_aliases", ())
 
     @property
     def strict(self) -> bool:
@@ -406,6 +418,7 @@ class SampleMetadata:
             strict,
             llm_phase=None,
             ordered_mapping_keys=_capture_ordered_mapping_keys(output, is_output=True),
+            ordered_mapping_tensor_aliases=_capture_ordered_mapping_tensor_aliases(output),
         )
 
     @staticmethod
@@ -424,6 +437,9 @@ class SampleMetadata:
             data["strict"],
             data["llm_phase"],
             ordered_mapping_keys=pickle.loads(data["ordered_mapping_keys"]) if "ordered_mapping_keys" in data else (),
+            ordered_mapping_tensor_aliases=pickle.loads(data["ordered_mapping_tensor_aliases"])
+            if "ordered_mapping_tensor_aliases" in data
+            else (),
         )
 
     def to_dict(self) -> dict:
@@ -438,6 +454,7 @@ class SampleMetadata:
             "strict": self._strict,
             "llm_phase": self._llm_phase,
             "ordered_mapping_keys": pickle.dumps(self.ordered_mapping_keys),
+            "ordered_mapping_tensor_aliases": pickle.dumps(self.ordered_mapping_tensor_aliases),
         }
 
     def to_json_dict(self) -> dict:
@@ -667,3 +684,24 @@ def _capture_ordered_mapping_keys(value: Any, *, is_output: bool) -> tuple[tuple
         for locator, node in Locator.find_nodes(value, is_output=is_output)
         if isinstance(node, OrderedDict)
     )
+
+
+def _capture_ordered_mapping_tensor_aliases(value: Any) -> tuple[tuple[Locator, tuple[str, ...]], ...]:
+    """Distinguish tensor aliases from independent None attributes before making a template.
+
+    Args:
+        value: Original module output.
+
+    Returns:
+        Each ordered mapping path and its attributes that alias tensor entries.
+    """
+    mappings = []
+    for locator, node in Locator.find_nodes(value, is_output=True):
+        if isinstance(node, OrderedDict):
+            names = tuple(
+                name
+                for name, attribute in vars(node).items()
+                if isinstance(attribute, torch.Tensor) and name in node and attribute is node[name]
+            )
+            mappings.append((locator, names))
+    return tuple(mappings)
