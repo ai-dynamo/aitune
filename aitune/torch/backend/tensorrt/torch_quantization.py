@@ -48,17 +48,17 @@ class TorchQuantizationConfig:
     """Configuration for Torch quantization.
 
     Args:
-        quantization_config: ModelOpt quantization configuration name.
+        quantization_config: ModelOpt preset name or custom configuration dictionary.
         device: Target device for quantization (default: "cuda")
-        verbose: Enable verbose logging
     """
 
-    quantization_config: QuantizationConfig = "FP8_DEFAULT_CFG"
+    quantization_config: QuantizationConfig | dict[str, Any] = "FP8_DEFAULT_CFG"
     device: str = "cuda"
 
     def __post_init__(self):
         """Validate quantization_config after initialization."""
-        _validate_torch_quantization_config(self.quantization_config)
+        if not isinstance(self.quantization_config, dict):
+            _validate_torch_quantization_config(self.quantization_config)
 
     @classmethod
     def from_dict(cls, state_dict: dict):
@@ -201,11 +201,11 @@ class TorchQuantizer:
         # Return as Sample tuple
         return (device_args, device_kwargs)
 
-    def _get_quantization_config(self, config_name: str) -> dict[str, Any]:
-        """Get quantization configuration by name.
+    def _get_quantization_config(self, config_name: str | dict[str, Any]) -> dict[str, Any]:
+        """Resolve a preset name or pass a custom configuration through to ModelOpt.
 
         Args:
-            config_name: Name of the quantization configuration
+            config_name: ModelOpt preset name or custom configuration dictionary.
 
         Returns:
             Quantization configuration dictionary
@@ -214,6 +214,9 @@ class TorchQuantizer:
             ImportError: If ModelOpt is not available
             ValueError: If configuration name is not supported
         """
+        if isinstance(config_name, dict):
+            return config_name
+
         import modelopt.torch.quantization as mtq
 
         config_mapping = {

@@ -17,6 +17,7 @@ from aitune.torch.task.profiling import (
     NumStepsMeasuringStopStrategy,
     ProfilingConfig,
 )
+from aitune.torch.task.profiling.metrics import BoundaryLatencies
 from aitune.torch.task.profiling.profiling_stop_strategy import AllSamplesProfilingStopStrategy
 from aitune.torch.tune_strategy.min_latency_strategy import MinLatencyProfilingResult, MinLatencyStrategy
 from aitune.torch.tuning import tune
@@ -83,7 +84,7 @@ def test_min_latency_strategy_selects_faster_backend(torch_device, tmp_path):
 
     def mock_measure(backend, name, graph_spec, samples, profiling_cfg):
         del samples
-        return MinLatencyProfilingResult(latency=backend.sleep_time)
+        return MinLatencyProfilingResult(boundary_latencies=BoundaryLatencies.from_samples((backend.sleep_time,)))
 
     strategy._measure = mock_measure
 
@@ -95,7 +96,7 @@ def test_min_latency_strategy_selects_faster_backend(torch_device, tmp_path):
 
 def test_min_latency_result_defaults_to_batch_size_one():
     """MinLatencyProfilingResult keeps batch size 1 when no explicit size is supplied."""
-    result = MinLatencyProfilingResult(latency=5.0)
+    result = MinLatencyProfilingResult(boundary_latencies=BoundaryLatencies.from_samples((5.0,)))
 
     assert result.selected_batch_size == 1
     assert result.to_json_dict("latency") == {"latency": 5.0, "selected_batch_size": 1}
@@ -230,8 +231,9 @@ def test_min_latency_post_tune_emits_speedup_summary(torch_device, tmp_path):
 
     user_backend = SleepBackend(sleep_time=1e-5)
     strategy = MinLatencyStrategy(backends=[user_backend], profiling_config=_profiling_config())
-    strategy._baseline_result = MinLatencyProfilingResult(latency=10.0)
-    strategy._record_perf_result(user_backend, MinLatencyProfilingResult(latency=5.0))
+    strategy._baseline_result = MinLatencyProfilingResult(boundary_latencies=BoundaryLatencies.from_samples((10.0,)))
+    result = MinLatencyProfilingResult(boundary_latencies=BoundaryLatencies.from_samples((5.0,)))
+    strategy._record_perf_result(user_backend, result)
     strategy.enable_correctness_check(False)
 
     with (
@@ -245,6 +247,7 @@ def test_min_latency_post_tune_emits_speedup_summary(torch_device, tmp_path):
     assert len(speedup_msgs) == 1
     assert "test" in str(speedup_msgs[0])
     assert "ms" in str(speedup_msgs[0])
+    assert "2.00x" in str(speedup_msgs[0])
 
 
 def test_min_latency_post_tune_emits_baseline_selected_when_baseline_wins(mock_backend):
@@ -256,7 +259,7 @@ def test_min_latency_post_tune_emits_baseline_selected_when_baseline_wins(mock_b
     baseline = MagicMock(spec=Backend)
     baseline.describe.return_value = "TorchEagerBackend()"
     strategy._baseline_backend = baseline
-    strategy._baseline_result = MinLatencyProfilingResult(latency=5.0)
+    strategy._baseline_result = MinLatencyProfilingResult(boundary_latencies=BoundaryLatencies.from_samples((5.0,)))
     strategy.perf_validation_results = []
 
     with patch.object(strategy._logger, "isEnabledFor", return_value=True):

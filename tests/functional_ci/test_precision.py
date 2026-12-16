@@ -9,7 +9,7 @@ import torch
 from packaging.version import Version
 
 from aitune.torch.backend import ONNXAutoCastConfig, ONNXQuantizationConfig, TorchQuantizationConfig
-from tests.functional_ci.backends import BackendCase, tensorrt_backend, with_backends
+from tests.functional_ci.backends import BackendCase, package_version, tensorrt_backend, with_backends
 from tests.functional_ci.lifecycle import TENSORRT_FP32, Tolerance, assert_matches_eager, run_lifecycle
 from tests.functional_ci.models import make_input, make_mlp, seeded
 
@@ -26,11 +26,21 @@ PRECISION_CASES = {
     "cuda-graphs-fp32": ({"use_cuda_graphs": True}, TENSORRT_FP32, (7, 0)),
 }
 
+
 TORCH_2_15_OR_NEWER = Version(torch.__version__).release[:2] >= (2, 15)
+MODELOPT_VERSION = package_version("nvidia-modelopt")
+MODELOPT_0_48_OR_NEWER = MODELOPT_VERSION is not None and MODELOPT_VERSION >= Version("0.48")
 MODELOPT_TORCH_EXPORT_XFAIL = pytest.mark.xfail(
     TORCH_2_15_OR_NEWER,
     reason="torch.export of a ModelOpt-quantized module fails on torch>=2.15: fake tensor in the exported program "
     "constants (input_quantizer.lifted_tensor_0); no fix in nvidia-modelopt<=0.49.0rc0",
+    raises=AssertionError,
+    strict=True,
+)
+MODELOPT_DYNAMO_ONNX_XFAIL = pytest.mark.xfail(
+    not TORCH_2_15_OR_NEWER and MODELOPT_0_48_OR_NEWER,
+    reason="torch.onnx.export(..., dynamo=True) has no ONNX translation for ModelOpt's tensorrt.quantize_op / "
+    "tensorrt.dynamic_block_quantize_op on nvidia-modelopt>=0.48",
     raises=AssertionError,
     strict=True,
 )
@@ -70,7 +80,10 @@ def test_token_id_inputs(case: BackendCase, precision: str, device: torch.device
 @pytest.mark.parametrize(
     "case_id",
     [
-        pytest.param(case_id, marks=MODELOPT_TORCH_EXPORT_XFAIL if case_id.startswith("modelopt-") else ())
+        pytest.param(
+            case_id,
+            marks=(MODELOPT_TORCH_EXPORT_XFAIL, MODELOPT_DYNAMO_ONNX_XFAIL) if case_id.startswith("modelopt-") else (),
+        )
         for case_id in PRECISION_CASES
     ],
 )

@@ -200,6 +200,10 @@ class KernelSelectorBackend(Backend[KernelSelectorBackendConfig | None]):
             return f"{self.__class__.__name__}(delegate={self._delegate_backend.describe()})"
         return f"{self.__class__.__name__}({self._config.describe()},delegate={self._delegate_backend.describe()})"
 
+    def calibrates(self) -> bool:
+        """Return whether the delegate backend calibrates on recorded samples."""
+        return self._delegate_backend.calibrates()
+
     def artifact(self) -> DeploymentArtifact:
         """Return the artifact produced by a publishable AOT delegate."""
         return self._delegate_backend.artifact()
