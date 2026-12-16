@@ -283,7 +283,7 @@ class Backend(ABC, Generic[ConfigType]):
 
     def _assert_execution_mode(self, module: nn.Module) -> None:
         """Reject the module execution mode when the backend does not support it."""
-        from aitune.torch.utils.module import is_distributed_module
+        from aitune.torch.distributed import is_distributed_module
 
         execution_mode = ExecutionMode.MULTI_GPU if is_distributed_module(module) else ExecutionMode.SINGLE_GPU
         if execution_mode not in self._execution_modes:
@@ -387,6 +387,10 @@ class Backend(ABC, Generic[ConfigType]):
     def describe(self) -> str:
         """Returns the description of the backend."""
         ...
+
+    def calibrates(self) -> bool:
+        """Return whether this backend calibrates on recorded samples during its build."""
+        return False
 
     @abstractmethod
     def to_dict(self) -> dict[str, Any]:

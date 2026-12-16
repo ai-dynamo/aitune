@@ -13,13 +13,12 @@ import torch.nn as nn
 from torch.nn.parallel import DistributedDataParallel
 
 from aitune.torch.backend.backend import BuildMode
+from aitune.torch.distributed import has_distributed_placement, is_distributed_module
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.utils.module import (
     count_parameters,
     format_num_parameters,
-    has_distributed_placement,
-    is_distributed_module,
     is_externally_managed_module,
     move_module_to_device,
     move_tensors_to_device,
@@ -73,7 +72,7 @@ def test_ordinary_module_is_not_distributed():
 
 
 def test_distributed_module_uses_enabled_integration_detector(mocker):
-    detector = mocker.patch("aitune.torch.utils.module.is_integration_distributed_module", return_value=True)
+    detector = mocker.patch("aitune.torch.distributed.is_integration_distributed_module", return_value=True)
     module = nn.Linear(2, 2)
 
     assert is_distributed_module(module)
@@ -82,7 +81,7 @@ def test_distributed_module_uses_enabled_integration_detector(mocker):
 
 def test_distributed_module_detects_dtensor_parameters(mocker):
     module = nn.Linear(2, 2)
-    mocker.patch("aitune.torch.utils.module.DTensor", nn.Parameter)
+    mocker.patch("aitune.torch.distributed.DTensor", nn.Parameter)
 
     assert is_distributed_module(module)
 
@@ -135,7 +134,7 @@ def test_ddp_module_tree_preserves_placement(ddp_module_tree, move, mocker):
 
 
 def test_integration_distributed_module_has_no_distributed_placement(mocker):
-    mocker.patch("aitune.torch.utils.module.is_integration_distributed_module", return_value=True)
+    mocker.patch("aitune.torch.distributed.is_integration_distributed_module", return_value=True)
     module = nn.Linear(2, 2)
 
     assert is_distributed_module(module)
@@ -144,7 +143,7 @@ def test_integration_distributed_module_has_no_distributed_placement(mocker):
 
 def test_dtensor_module_has_distributed_placement(mocker):
     module = nn.Linear(2, 2)
-    mocker.patch("aitune.torch.utils.module.DTensor", nn.Parameter)
+    mocker.patch("aitune.torch.distributed.DTensor", nn.Parameter)
 
     assert has_distributed_placement(module)
 
@@ -159,7 +158,7 @@ def test_move_module_moves_ordinary_module():
 
 def test_move_module_moves_integration_distributed_module(mocker):
     """Context-parallel modules replicate ordinary weights and can be restored after an offload."""
-    mocker.patch("aitune.torch.utils.module.is_integration_distributed_module", return_value=True)
+    mocker.patch("aitune.torch.distributed.is_integration_distributed_module", return_value=True)
     module = nn.Linear(2, 2)
 
     move_module_to_device(module, torch.device("meta"))
@@ -169,7 +168,7 @@ def test_move_module_moves_integration_distributed_module(mocker):
 
 def test_offload_releases_integration_distributed_module(mocker):
     """AOT backends must release replicated context-parallel weights before loading a compiled artifact."""
-    mocker.patch("aitune.torch.utils.module.is_integration_distributed_module", return_value=True)
+    mocker.patch("aitune.torch.distributed.is_integration_distributed_module", return_value=True)
     cleanup = mocker.patch("aitune.torch.utils.module.cleanup_memory")
     module = nn.Linear(2, 2)
 

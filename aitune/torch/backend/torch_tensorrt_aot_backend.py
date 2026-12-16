@@ -402,10 +402,11 @@ def _save_compiled_model(
     """Save a compiled graph and retry known direct-export failures with retracing.
 
     Prefer direct export to retain the compiled graph without another trace. Retry only specification
-    violations and the known error about enabling gradients on non-floating/non-complex tensors;
-    unrelated RuntimeError and filesystem failures propagate. The fallback uses explicit torch.export
-    with the supplied sample and dynamic_shapes, preserving keyword values and shape rules that
-    torch_tensorrt.save(retrace=True) cannot reliably handle on supported versions.
+    violations, the known error about enabling gradients on non-floating/non-complex tensors, and the
+    Torch-TensorRT <= 2.13 ``lift`` bug that omits ``persistent`` on ``InputKind.BUFFER`` specs;
+    unrelated RuntimeError, AssertionError, and filesystem failures propagate. The fallback uses
+    explicit torch.export with the supplied sample and dynamic_shapes, preserving keyword values and
+    shape rules that torch_tensorrt.save(retrace=True) cannot reliably handle on supported versions.
 
     sample contains real flat example tensors, not torch_tensorrt.Input profile descriptors.
     dynamic_shapes must describe this compiled graph's positional arguments, without the adapter's
@@ -418,9 +419,12 @@ def _save_compiled_model(
             program = _export_compiled_model(module)
             torch_tensorrt.save(program, path.as_posix(), pickle_protocol=pickle_protocol)
         logger.info("Saved the Torch-TensorRT artifact without retracing.")
-    except (SpecViolationError, RuntimeError) as error:
+    except (SpecViolationError, RuntimeError, AssertionError) as error:
         integer_parameter_error = "Only Tensors of floating point and complex dtype can require gradients"
+        buffer_persistent_error = "Failed to specify persistent flag on BUFFER."
         if isinstance(error, RuntimeError) and integer_parameter_error not in str(error):
+            raise
+        if isinstance(error, AssertionError) and buffer_persistent_error not in str(error):
             raise
         logger.warning(
             "Direct Torch-TensorRT serialization failed; re-exporting the compiled graph with torch.export.",

@@ -41,6 +41,47 @@ def _tune_cuda_graphs(device, monkeypatch, static_batches, **cache_options):
 
 
 @pytest.mark.matrix("other.cuda-graphs-fp32")
+@pytest.mark.parametrize("use_cuda_graphs", [False, True])
+def test_empty_tensor_input(device: torch.device, use_cuda_graphs: bool):
+    """Run TensorRT with an empty token stream and changing image tokens.
+
+    Args:
+        device: CUDA device for tuning and inference.
+        use_cuda_graphs: Whether to capture and replay the static profile.
+    """
+
+    class JoinTokens(torch.nn.Module):
+        """Combine text and image tokens."""
+
+        def forward(self, image: torch.Tensor, text: torch.Tensor) -> torch.Tensor:
+            """Join the two token streams.
+
+            Args:
+                image: Image tokens.
+                text: Text tokens, possibly empty.
+
+            Returns:
+                Concatenated tokens after ReLU.
+            """
+            return torch.cat((text, image), dim=1).relu()
+
+    backend = tensorrt_backend(use_cuda_graphs=use_cuda_graphs)
+    tuned = ait.Module(JoinTokens().eval().to(device), "join-tokens", strategy=pinned_strategy(backend))
+    sample = {"image": torch.ones(2, 64), "text": torch.empty(0, 64)}
+    ait.tune(tuned, [sample], batch_sizes=[1], device=device, ignore_failing_modules=False)
+
+    selected = selected_backend(tuned, TensorRTBackend)
+    assert isinstance(selected, TensorRTBackend)
+    reference = JoinTokens()
+    text = torch.empty(1, 0, 64, device=device)
+    for image in (torch.ones(1, 2, 64, device=device), torch.zeros(1, 2, 64, device=device)):
+        TENSORRT_FP32.assert_close(tuned(image=image, text=text), reference(image=image, text=text))
+    if use_cuda_graphs:
+        assert selected._cuda_graphs.active is not None
+        assert selected._cuda_graphs.active.graph is not None
+
+
+@pytest.mark.matrix("other.cuda-graphs-fp32")
 def test_cuda_graphs(device: torch.device, monkeypatch: pytest.MonkeyPatch):
     """Record static profiles, then alternate between graph replay and uncaptured shapes."""
     static_batches = (1, 3, 5)

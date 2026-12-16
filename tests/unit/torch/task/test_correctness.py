@@ -173,6 +173,47 @@ def test_check_inference_correctness_rejects_missing_input_mutations():
     )
 
 
+class SplitInfo:
+    """Opaque metadata without value equality."""
+
+
+@pytest.mark.parametrize(
+    ("actual", "expect_hint"),
+    [
+        ({"ctx": [SplitInfo()], "mode": 1}, True),
+        ({"ctx": [object()], "mode": 1}, False),
+        ({"mode": 1}, False),
+        ({"ctx": [SplitInfo()], "mode": 2}, False),
+    ],
+    ids=["identity", "different-type", "missing", "mixed"],
+)
+def test_post_input_identity_hint(actual, expect_hint):
+    """Suggest Locator only when object identity explains the entire mismatch.
+
+    Args:
+        actual: Inputs after backend execution.
+        expect_hint: Whether the error should explain identity comparison.
+    """
+    expected = SampleMetadata.from_inputs({"ctx": [SplitInfo()], "mode": 1}, strict=True)
+    with pytest.raises(CorrectnessInputMutationError) as error:
+        _check_post_input_metadata(expected, SampleMetadata.from_inputs(actual, strict=True), "backend")
+
+    message = str(error.value)
+    assert ("ctx[0] compares by identity" in message) == expect_hint
+    assert ("Locator.register_user_type(SplitInfo)" in message) == expect_hint
+    assert ("Locator.ignore_type(SplitInfo)" in message) == expect_hint
+
+
+def test_post_input_metadata_does_not_suggest_ignoring_callbacks():
+    """Different functions can change the computation despite comparing by identity."""
+    expected = SampleMetadata.from_inputs({"fn": lambda x: x + 1}, strict=True)
+    actual = SampleMetadata.from_inputs({"fn": lambda x: x * 3}, strict=True)
+
+    with pytest.raises(CorrectnessInputMutationError) as error:
+        _check_post_input_metadata(expected, actual, "backend")
+    assert "Locator." not in str(error.value)
+
+
 def test_post_input_metadata_comparison_ignores_leaf_order():
     expected = SampleMetadata.from_inputs({"first": 1, "second": 2}, strict=True)
     actual = SampleMetadata.from_inputs({"second": 2, "first": 1}, strict=True)
