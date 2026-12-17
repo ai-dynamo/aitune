@@ -3,7 +3,7 @@
 """Original ONNX tensor names survive the ordinary torch recording workflow."""
 
 import pickle
-from collections import OrderedDict
+from collections import OrderedDict, UserDict
 
 import onnx
 import pytest
@@ -215,3 +215,105 @@ def test_torch_export_uses_flat_tensor_names(tmp_path):
     exported = onnx.load(exporter.export(source, ((torch.ones(2, 3),), {}), graph))
     assert [value.name for value in exported.graph.input] == [input_name]
     assert [value.name for value in exported.graph.output] == [output_name]
+
+
+@pytest.mark.parametrize("use_dynamo", [False, True], ids=["trace", "dynamo"])
+def test_mapping_entry_and_attribute_have_distinct_tensor_bindings(tmp_path, use_dynamo):
+    """Keep both tensor values addressable by the input names in the exported model.
+
+    Args:
+        tmp_path: Directory for recorded samples and the exported ONNX model.
+        use_dynamo: Select Dynamo or legacy ONNX tracing.
+    """
+    import onnxruntime as ort
+
+    from aitune.torch.libs.exporting import ONNXExporter
+
+    class SubtractBias(torch.nn.Module):
+        def forward(self, payload):
+            return payload["bias"] - payload.bias
+
+    payload = UserDict(bias=torch.full((2, 3), 5.0))
+    vars(payload)["bias"] = torch.ones(2, 3)
+    sample = ((payload,), {})
+    model = SubtractBias()
+    recorder = RecordingModule(model, "bias", cache_dir_resolver=lambda: tmp_path)
+    recorder(payload)
+    (graph,) = recorder.graph_specs
+
+    restored = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+    calibration = prepare_calibration_data([sample], restored)
+    assert len(calibration) == 2
+    exporter = ONNXExporter(tmp_path / "bias.onnx", use_dynamo=use_dynamo)
+    path = exporter.export(model, sample, graph)
+    session = ort.InferenceSession(path.as_posix(), providers=["CPUExecutionProvider"])
+    entry, attribute = session.get_inputs()
+    assert {entry.name, attribute.name} == set(calibration)
+    torch.testing.assert_close(torch.from_numpy(calibration[entry.name]), payload["bias"])
+    torch.testing.assert_close(torch.from_numpy(calibration[attribute.name]), vars(payload)["bias"])
+    (result,) = session.run(None, calibration)
+    torch.testing.assert_close(torch.from_numpy(result), model(payload))
+
+
+def test_tensor_profiles_reserve_existing_input_names(tmp_path):
+    """Keep the original bias_attr key when generating a name for the bias attribute.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+    """
+    from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackend, TensorRTBackendConfig
+    from aitune.torch.backend.tensorrt.tensorrt_profile import TensorRTProfile
+
+    class Combine(torch.nn.Module):
+        def forward(self, payload):
+            return payload["bias"] + payload.bias + payload["bias_attr"]
+
+    payload = UserDict(bias=torch.ones(2, 3), bias_attr=torch.full((2, 3), 2.0))
+    vars(payload)["bias"] = torch.full((2, 3), 3.0)
+    recorder = RecordingModule(Combine(), "bias", cache_dir_resolver=lambda: tmp_path)
+    recorder(payload)
+    (graph,) = recorder.graph_specs
+    sample = ((payload,), {})
+    calibration = prepare_calibration_data([sample], graph)
+    assert len(calibration) == 3
+    torch.testing.assert_close(torch.from_numpy(calibration["input_payload_bias"]), payload["bias"])
+    torch.testing.assert_close(torch.from_numpy(calibration["input_payload_bias_attr"]), payload["bias_attr"])
+
+    profile = TensorRTProfile()
+    for key in ("bias", "bias_attr"):
+        profile.add_input_shape(("payload", key), (1, 3), (2, 3), (4, 3))
+    for backend in (TensorRTBackend(), TensorRTBackend(TensorRTBackendConfig(profiles=[profile]))):
+        (resolved,) = backend.get_profiles(graph, [sample])
+        assert set(resolved) == set(calibration)
+
+
+def test_legacy_onnx_preserves_dynamic_entry_and_attribute_updates(tmp_path):
+    """Keep distinct dynamic state outputs when forward updates both tensors.
+
+    Args:
+        tmp_path: Directory for recorded samples and the exported ONNX model.
+    """
+    from aitune.torch.libs.exporting import ONNXExporter
+
+    class UpdateBias(torch.nn.Module):
+        def forward(self, payload):
+            payload["bias"] = payload["bias"] + 1
+            payload.bias = payload.bias + 2
+            return payload["bias"] - payload.bias
+
+    def make_payload(size):
+        payload = UserDict(bias=torch.ones(size, 3))
+        vars(payload)["bias"] = torch.zeros(size, 3)
+        return payload
+
+    model = UpdateBias()
+    recorder = RecordingModule(model, "updates", cache_dir_resolver=lambda: tmp_path)
+    recorder(make_payload(2))
+    recorder(make_payload(4))
+    (graph,) = recorder.graph_specs
+    exporter = ONNXExporter(tmp_path / "updates.onnx", use_dynamo=False)
+    exported = onnx.load(exporter.export(model, ((make_payload(2),), {}), graph))
+    assert len(set(graph.output_names())) == 3
+    assert tuple(output.name for output in exported.graph.output) == graph.output_names()
+    assert all(value.type.tensor_type.shape.dim[0].dim_param for value in exported.graph.input)
+    assert all(value.type.tensor_type.shape.dim[0].dim_param for value in exported.graph.output)
