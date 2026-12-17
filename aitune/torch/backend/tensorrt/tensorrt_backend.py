@@ -121,7 +121,12 @@ class TensorRTBackendConfig(BackendConfig):
     cuda_graph_cache_policy: CudaGraphCachePolicy = "lfu"
 
     def __post_init__(self):
-        """Validate the graph cache capacity and policy."""
+        """Validate the export opset and graph cache settings."""
+        if self.use_modelopt_translation:
+            if self.opset_version is None:
+                self.opset_version = 23
+            elif self.opset_version < 23:
+                raise ValueError("ModelOpt Dynamo export requires ONNX opset 23 or higher.")
         if (
             isinstance(self.max_cuda_graphs, bool)
             or not isinstance(self.max_cuda_graphs, int)
@@ -130,6 +135,15 @@ class TensorRTBackendConfig(BackendConfig):
             raise ValueError("max_cuda_graphs must be a positive integer")
         if self.cuda_graph_cache_policy not in ("lru", "lfu"):
             raise ValueError("cuda_graph_cache_policy must be 'lru' or 'lfu'")
+
+    @property
+    def use_modelopt_translation(self) -> bool:
+        """Whether to translate ModelOpt INT8 and FP8 operators during Dynamo export."""
+        return (
+            self.use_dynamo
+            and isinstance(self.quantization_config, TorchQuantizationConfig)
+            and self.quantization_config.supports_dynamo_translation
+        )
 
     @classmethod
     def from_dict(cls, data: dict) -> "TensorRTBackendConfig":
@@ -448,7 +462,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         try:
             step = TensorRTBuildStep.MODELOPT_TORCH_QUANTIZATION
             with annotate(step.annotation), self._track_build_step(step):
-                torch_quantizer = TorchQuantizer()
+                torch_quantizer = TorchQuantizer(use_dynamo=self._config.use_modelopt_translation)
                 module = torch_quantizer.quantize(
                     module=module,
                     samples=calibration_samples,
@@ -646,6 +660,9 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                     use_dynamo=self._config.use_dynamo,
                     opset_version=self._config.opset_version,
                     output_path=path,
+                    custom_translation_table=TorchQuantizer.dynamo_translations(module)
+                    if self._config.use_modelopt_translation
+                    else None,
                 )
                 exporter.export(module=module, sample=sample, graph_spec=graph_spec, device=self._device)
                 size = path.stat().st_size

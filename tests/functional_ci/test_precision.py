@@ -27,23 +27,27 @@ PRECISION_CASES = {
 }
 
 
-TORCH_2_15_OR_NEWER = Version(torch.__version__).release[:2] >= (2, 15)
 MODELOPT_VERSION = package_version("nvidia-modelopt")
-MODELOPT_0_48_OR_NEWER = MODELOPT_VERSION is not None and MODELOPT_VERSION >= Version("0.48")
-MODELOPT_TORCH_EXPORT_XFAIL = pytest.mark.xfail(
-    TORCH_2_15_OR_NEWER,
-    reason="torch.export of a ModelOpt-quantized module fails on torch>=2.15: fake tensor in the exported program "
-    "constants (input_quantizer.lifted_tensor_0); no fix in nvidia-modelopt<=0.49.0rc0",
-    raises=AssertionError,
-    strict=True,
-)
 MODELOPT_DYNAMO_ONNX_XFAIL = pytest.mark.xfail(
-    not TORCH_2_15_OR_NEWER and MODELOPT_0_48_OR_NEWER,
-    reason="torch.onnx.export(..., dynamo=True) has no ONNX translation for ModelOpt's tensorrt.quantize_op / "
-    "tensorrt.dynamic_block_quantize_op on nvidia-modelopt>=0.48",
-    raises=AssertionError,
+    Version(torch.__version__).release[:2] >= (2, 14)
+    and MODELOPT_VERSION is not None
+    and MODELOPT_VERSION.release[:2] == (0, 47),
+    reason="ModelOpt 0.47 lacks Dynamo ONNX translations for TensorRT quantization ops on PyTorch 2.14+",
+    raises=pytest.RaisesExc(AssertionError, match="expected one selected backend, found 0"),
     strict=True,
 )
+MODELOPT_NVFP4_XFAIL = pytest.mark.xfail(
+    Version(torch.__version__).release[:2] >= (2, 15)
+    or (MODELOPT_VERSION is not None and MODELOPT_VERSION >= Version("0.48")),
+    reason="Dynamo export lacks NVFP4 block quantization and weight packing",
+    raises=pytest.RaisesExc(AssertionError, match="expected one selected backend, found 0"),
+    strict=True,
+)
+PRECISION_MARKS = {
+    "modelopt-int8": MODELOPT_DYNAMO_ONNX_XFAIL,
+    "modelopt-fp8": MODELOPT_DYNAMO_ONNX_XFAIL,
+    "modelopt-nvfp4": (MODELOPT_NVFP4_XFAIL, MODELOPT_DYNAMO_ONNX_XFAIL),
+}
 
 
 @pytest.mark.matrix("other.input-{precision}")
@@ -79,13 +83,7 @@ def test_token_id_inputs(case: BackendCase, precision: str, device: torch.device
 @pytest.mark.matrix("other.{case_id}/functional-ci")
 @pytest.mark.parametrize(
     "case_id",
-    [
-        pytest.param(
-            case_id,
-            marks=(MODELOPT_TORCH_EXPORT_XFAIL, MODELOPT_DYNAMO_ONNX_XFAIL) if case_id.startswith("modelopt-") else (),
-        )
-        for case_id in PRECISION_CASES
-    ],
+    [pytest.param(case_id, marks=PRECISION_MARKS.get(case_id, ())) for case_id in PRECISION_CASES],
 )
 def test_tensorrt_precision_lifecycle(case_id: str, device: torch.device, tmp_path):
     """Tune, save, and reload a TensorRT engine with the requested precision or runtime option, then replay it."""
