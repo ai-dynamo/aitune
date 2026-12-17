@@ -200,7 +200,7 @@ def build_dynamic_shapes(
         if entry is not None:
             rule, group = entry
             rank = len(tensor_spec.shape)
-            if rule.axis is not None and -rank <= rule.axis < rank:
+            if not rule.infer_shape_only and rule.axis is not None and -rank <= rule.axis < rank:
                 shared_axes[rule.axis % rank] = f"aitune_shared_axis_{group}"
         if definition is not None:
             dims = axis_dims_for_shape_definition(
