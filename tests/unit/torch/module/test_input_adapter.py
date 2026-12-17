@@ -20,6 +20,7 @@ from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
 from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.sample_metadata import SampleMetadata
+from tests.utilities.helpers import make_graph_spec
 
 
 class FeatureHistory:
@@ -319,6 +320,48 @@ def test_export_keeps_infer_only_stream_independent(tmp_path: Path, use_dynamic:
         assert right[1] is torch.export.Dim.DYNAMIC
     else:
         assert (right[1].min, right[1].max) == (4, 5)
+
+
+@pytest.mark.parametrize("alias_chunk", [False, True], ids=["separate-chunk", "aliased-chunk"])
+def test_contiguous_conversion_preserves_tensor_aliases(alias_chunk: bool) -> None:
+    """Keep writes visible through every reference to the same converted tensor.
+
+    Args:
+        alias_chunk: Whether the unmarked chunk also references the shared stream tensor.
+    """
+
+    def describe(port: Locator, history: FeatureHistory) -> tuple[int, tuple[TensorInputRule, ...]]:
+        count, rules = _describe(port, history)
+        return count, tuple(replace(rule, contiguous=True) for rule in rules)
+
+    adapter = InputAdapter("example.contiguous-streams.v1", describe=describe)
+    Locator.register_user_type(FeatureHistory, only_tensors=True, input_adapter=adapter)
+    try:
+        model = AccumulateFeatures()
+        shared = torch.zeros(2, 4, 3).transpose(1, 2)
+        chunk = shared if alias_chunk else shared.clone()
+        history = FeatureHistory()
+        history.streams = [shared, shared]
+        sample = ((chunk, history), {})
+        graph = make_graph_spec(model.forward, sample)
+        exported = prepare_tensor_export(model, sample, graph)
+        arguments = {"chunk": chunk, "history": history}
+        prepared_chunk, left, right = graph.prepare_inputs(arguments)
+
+        assert exported.flat_inputs[1] is exported.flat_inputs[2]
+        assert left.is_contiguous()
+        assert left is right
+        if alias_chunk:
+            assert prepared_chunk is left
+        else:
+            assert prepared_chunk is chunk
+        left.add_(1)
+        torch.testing.assert_close(right, torch.ones_like(shared))
+        _, next_left, next_right = graph.prepare_inputs(arguments)
+        assert next_left is next_right
+        torch.testing.assert_close(next_left, torch.zeros_like(shared))
+    finally:
+        Locator.unregister_user_type(FeatureHistory)
 
 
 @pytest.mark.usefixtures("feature_history_adapter")

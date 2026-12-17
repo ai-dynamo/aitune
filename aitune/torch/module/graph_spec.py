@@ -98,7 +98,9 @@ class GraphSpec:
         """Prepare flat tensor inputs for the compiled boundary.
 
         Flatten normalized arguments in the recorded tensor order, then apply input layout rules,
-        such as making selected tensors contiguous.
+        such as making selected tensors contiguous. When any path requires a contiguous
+        copy, reuse it for every reference to that tensor so writes remain visible through
+        aliases, including paths without a layout rule.
 
         Args:
             arguments: Normalized forward arguments.
@@ -110,10 +112,11 @@ class GraphSpec:
         contiguous = {locator for locator, (rule, _) in self.input_spec.input_tensor_rules.items() if rule.contiguous}
         if not contiguous:
             return flat
-        return tuple(
-            tensor.contiguous() if locator in contiguous else tensor
-            for (locator, _), tensor in zip(self.input_spec.tensor_data, flat, strict=True)
-        )
+        converted: dict[int, torch.Tensor] = {}
+        for (locator, _), tensor in zip(self.input_spec.tensor_data, flat, strict=True):
+            if locator in contiguous and id(tensor) not in converted:
+                converted[id(tensor)] = tensor.contiguous()
+        return tuple(converted.get(id(tensor), tensor) for tensor in flat)
 
     def restore_outputs(
         self,
