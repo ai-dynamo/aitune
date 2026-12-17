@@ -18,6 +18,11 @@ The AITune tuning workflow is structured as follows:
 
 ## The Tuning Process
 
+Use separate `AITUNE_CACHE_DIR` values for independent tuning jobs. Overlapping `ait.tune()` calls
+on the same cache raise `AITuneUserInputError`. Distributed ranks can share a root because they lock
+separate subdirectories. The lock only covers `ait.tune()`, so it does not protect samples recorded
+by calling wrapped modules before tuning.
+
 ### 1. Sample Gathering Phase
 
 When you call `ait.tune()`, AITune first enters the sample gathering phase:
