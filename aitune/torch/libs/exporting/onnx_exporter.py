@@ -174,10 +174,11 @@ class ONNXExporter:
     @staticmethod
     def _create_dynamic_axes(graph_spec: GraphSpec) -> dict[str, list[int] | dict[int, str]]:
         """Create dynamic-axis rules for the legacy ONNX tracer."""
-        # Inferred axes use index lists; explicit definitions use axis-name dictionaries.
+        # Use index lists for fully inferred inputs and dictionaries for named dimensions.
         dynamic_axes: defaultdict[str, list[int] | dict[int, str]] = defaultdict(list)
 
         for locator, tensor_spec in graph_spec.input_spec.tensor_data:
+            input_name = format_tensor_name(locator.path, "input")
             definition = graph_spec.get_shape_definition(locator)
             if definition is not None:
                 axes = {
@@ -186,14 +187,20 @@ class ONNXExporter:
                     if isinstance(dimension, DynamicDim)
                 }
                 if axes:
-                    dynamic_axes[format_tensor_name(locator.path, "input")] = axes
+                    dynamic_axes[input_name] = axes
                 continue
 
-            for axis, (min_size, max_size) in enumerate(
-                zip(tensor_spec.min_shape, tensor_spec.max_shape, strict=False)
-            ):
-                if min_size != max_size:
-                    cast(list[int], dynamic_axes[format_tensor_name(locator.path, "input")]).append(axis)
+            bounds = zip(tensor_spec.min_shape, tensor_spec.max_shape, strict=False)
+            inferred_axes = [axis for axis, (minimum, maximum) in enumerate(bounds) if minimum != maximum]
+            shared = graph_spec.get_shared_input_dimension(locator)
+            if shared is not None:
+                # The tracer needs names for every dynamic axis on an input with a named shared axis.
+                shared_axis, dimension = shared
+                axes = {axis: f"{input_name}_dim_{axis}" for axis in inferred_axes}
+                axes[shared_axis] = dimension.name
+                dynamic_axes[input_name] = axes
+            elif inferred_axes:
+                dynamic_axes[input_name] = inferred_axes
 
         for locator, tensor_spec in graph_spec.output_spec.tensor_data:
             for axis, (min_size, max_size) in enumerate(
