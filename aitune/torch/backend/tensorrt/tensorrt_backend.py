@@ -138,7 +138,7 @@ class TensorRTBackendConfig(BackendConfig):
 
     @property
     def use_modelopt_translation(self) -> bool:
-        """Whether to translate ModelOpt INT8 and FP8 operators during Dynamo export."""
+        """Whether to translate ModelOpt quantization operators during Dynamo export."""
         return (
             self.use_dynamo
             and isinstance(self.quantization_config, TorchQuantizationConfig)
@@ -656,15 +656,18 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             if isinstance(module, OnnxModule):
                 path, size = (Path(module.path), module.path.stat().st_size)
             else:
+                translations = (
+                    TorchQuantizer.dynamo_translations(module) if self._config.use_modelopt_translation else None
+                )
                 exporter = ONNXExporter(
                     use_dynamo=self._config.use_dynamo,
                     opset_version=self._config.opset_version,
                     output_path=path,
-                    custom_translation_table=TorchQuantizer.dynamo_translations(module)
-                    if self._config.use_modelopt_translation
-                    else None,
+                    custom_translation_table=translations,
                 )
                 exporter.export(module=module, sample=sample, graph_spec=graph_spec, device=self._device)
+                if translations and torch.ops.tensorrt.dynamic_block_quantize_op.default in translations:
+                    TorchQuantizer.pack_nvfp4_weights(path)
                 size = path.stat().st_size
 
             result["onnx_size_bytes"] = size
