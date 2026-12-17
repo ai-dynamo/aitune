@@ -62,6 +62,48 @@ def test_recording_module_same_rank_tensors_different_other_data(tmp_path):
     assert len(rec_module.graph_specs) == 2
 
 
+class ScaledList(list):
+    """Keep the scale used by forward in a slot without an instance dictionary."""
+
+    __slots__ = ("scale",)
+    scale: int
+
+
+@pytest.mark.parametrize("strict_mode, expected_graphs", [(True, 2), (False, 1)])
+def test_recording_matches_public_container_slots(tmp_path, strict_mode, expected_graphs):
+    """Use a slotted scalar to select graphs only in strict mode.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+        strict_mode: Whether scalar inputs participate in graph matching.
+        expected_graphs: Number of graphs for two distinct scales.
+    """
+
+    class ApplyScale(torch.nn.Module):
+        """Scale the tensor using the container's public slot."""
+
+        def forward(self, state: ScaledList) -> torch.Tensor:
+            """Multiply the first tensor by the current scale.
+
+            Args:
+                state: Tensor list with a scalar multiplier.
+
+            Returns:
+                The scaled tensor.
+            """
+            return state[0] * state.scale
+
+    config = AITuneConfig()
+    config.strict_mode = strict_mode
+    recorder = RecordingModule(ApplyScale(), "scaled-list", config, cache_dir_resolver=lambda: tmp_path)
+    for scale in (2, 3, 2):
+        state = ScaledList([torch.ones(2)])
+        state.scale = scale
+        recorder(state)
+
+    assert len(recorder.graph_specs) == expected_graphs
+
+
 def test_recording_module_call_multiple_graphs(tmp_path):
     rec_module = recording_module(strict_mode=False, tmp_path=tmp_path)
     rec_module(torch.tensor(42))  # first graph - dtype int
