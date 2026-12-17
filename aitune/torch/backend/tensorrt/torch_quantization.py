@@ -117,7 +117,7 @@ class TorchQuantizer:
             if slot == "weight_quantizer":
                 weight = dict(model.get_submodule(parent).named_parameters(recurse=False)).get("weight")
             check_underflow(quantizer, name, weight)
-        return {torch.ops.tensorrt.quantize_op.default: _dynamo_onnx._translate_quantize_op}
+        return {torch.ops.tensorrt.quantize_op.default: _translate_quantize_op}
 
     def quantize(
         self,
@@ -329,3 +329,43 @@ def _check_int8_scale_underflow(quantizer, name: str, weight: torch.Tensor | Non
     # Zero weights stay zero even when ONNX replaces an underflowing scale with one.
     if weight is None or weight.detach()[underflow.expand_as(weight)].any():
         raise ValueError(f"{name} has a zero or underflowing INT8 calibration range.")
+
+
+def _translate_quantize_op(
+    inputs,
+    amax,
+    num_bits: int,
+    exponent_bits: int,
+    unsigned: bool,
+    narrow_range: bool,
+    high_precision_dtype: str | None = None,
+    block_size: int | None = None,
+    axis: int | None = None,
+):
+    """Adapt ModelOpt's Dynamo translation for symbolic INT8 inputs and FP16 activation scales."""
+    import modelopt.torch.quantization._dynamo_onnx as dyn
+    import onnx_ir as ir
+    import onnxscript
+
+    op: Any = onnxscript.opset23
+    args = (num_bits, exponent_bits, unsigned, narrow_range, high_precision_dtype, block_size, axis)
+    if num_bits == 8 and exponent_bits == 0 and not all(isinstance(d, int) for d in inputs.shape):
+        # ModelOpt 0.48/0.49 reads only the rank, but calls int() on every dimension.
+        # Keep the temporary rank information local to an identity node.
+        proxy = op.Identity(inputs)
+        proxy.shape = ir.Shape([d if isinstance(d, int) else -1 for d in inputs.shape])
+        proxy.dtype = inputs.dtype
+        output = dyn._translate_quantize_op(proxy, amax, *args)
+        proxy.shape = inputs.shape
+        return output
+
+    if exponent_bits == 4 and amax is not None and Version(modelopt.__version__) < Version("0.49"):
+        # Match eager and ModelOpt 0.49: use a safe range for zero and divide by 448 in FP32.
+        shape = amax.shape
+        amax = op.Cast(amax, to=ir.DataType.FLOAT)
+        amax = op.Where(op.LessOrEqual(amax, 448.0 / torch.finfo(torch.float32).max), 1.0, amax)
+        amax.shape = shape
+        if inputs.dtype == ir.DataType.FLOAT16:
+            output = dyn._translate_quantize_op(op.Cast(inputs, to=ir.DataType.FLOAT), amax, *args)
+            return op.Cast(output, to=inputs.dtype)
+    return dyn._translate_quantize_op(inputs, amax, *args)

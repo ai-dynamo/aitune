@@ -9,6 +9,7 @@ from copy import deepcopy
 
 import modelopt
 import modelopt.torch.quantization as mtq
+import onnx
 import pytest
 import torch
 from packaging.version import Version
@@ -42,6 +43,37 @@ def test_dynamo_export_rejects_int8_underflow_outside_inputs_and_weights(name):
     model.add_module(name, TensorQuantizer(amax=2e-8))
     with pytest.raises(ValueError, match=name):
         TorchQuantizer.dynamo_translations(model)
+
+
+@requires_cuda
+@pytest.mark.skipif(Version(modelopt.__version__) < Version("0.48"), reason="Requires ModelOpt Dynamo translations")
+@pytest.mark.parametrize(
+    "preset, magnitude", [("INT8_DEFAULT_CFG", 1.0), ("FP8_DEFAULT_CFG", 1e-5), ("FP8_DEFAULT_CFG", 0.0)]
+)
+def test_dynamo_export_dynamic_batch_and_nonzero_scales(preset, magnitude):
+    """Preserve symbolic batches and tiny FP8 activation scales on FP16 inputs."""
+    model = torch.nn.Sequential(torch.nn.Linear(128, 64, bias=False)).cuda().half().eval()
+    sample = torch.full((2, 128), magnitude, device="cuda", dtype=torch.float16)
+    quantizer = TorchQuantizer(use_dynamo=True)
+    quantized = quantizer.quantize(model, [((sample,), {})], TorchQuantizationConfig(preset))
+    program = torch.onnx.export(
+        quantized,
+        (sample,),
+        dynamo=True,
+        opset_version=23,
+        dynamic_shapes=({0: torch.export.Dim("batch", min=1, max=8)},),
+        custom_translation_table=quantizer.dynamo_translations(quantized),
+    )
+    assert program is not None
+    graph = program.model_proto.graph
+    batch = graph.input[0].type.tensor_type.shape.dim[0].dim_param
+    assert batch and graph.output[0].type.tensor_type.shape.dim[0].dim_param == batch
+    scales = {node.input[1] for node in graph.node if node.op_type.endswith("QuantizeLinear")}
+    values = [onnx.numpy_helper.to_array(t) for t in graph.initializer if t.name in scales]
+    assert len(values) == 2 and all((value > 0).all() for value in values)
+    if preset == "FP8_DEFAULT_CFG":
+        expected = (magnitude or 1.0) / 448
+        assert any(value.item() == pytest.approx(expected, rel=2e-3) for value in values)
 
 
 @requires_cuda
