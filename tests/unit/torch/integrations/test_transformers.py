@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for Transformers cache integration."""
+"""Tests for Transformers cache integration and device reporting."""
 
 from collections import OrderedDict
 from copy import deepcopy
@@ -22,12 +22,23 @@ from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.tuned_module import TunedModule
+from tests.toy_models.device_reporting import EXECUTION_DEVICE, DeviceReportingModel, wrap_child
 from tests.utilities.helpers import make_graph_spec, make_recorded_graph_spec, update_input_spec
 
 transformers = pytest.importorskip("transformers")
 from transformers import DynamicCache, DynamicLayer, EncoderDecoderCache, StaticCache, StaticLayer  # noqa: E402
 from transformers.models.llama import LlamaConfig  # noqa: E402
 from transformers.models.whisper import WhisperConfig  # noqa: E402
+
+
+@pytest.mark.skipif(not config.enable_transformers_integration, reason="Transformers integration is disabled")
+def test_transformers_module_utils_mixin_device_is_patched():
+    """Report the tuned encoder's device through the Transformers mixin."""
+    modeling_utils = pytest.importorskip("transformers.modeling_utils")
+    parent = DeviceReportingModel()
+    wrap_child(parent, "encoder").to("meta")
+
+    assert modeling_utils.ModuleUtilsMixin.device.fget(parent) == EXECUTION_DEVICE
 
 
 class _AppendDynamicCache(nn.Module):

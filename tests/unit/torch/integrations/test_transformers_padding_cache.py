@@ -10,11 +10,11 @@ import pytest
 import torch
 from torch import nn
 
-from aitune.torch.integrations import device as device_integration
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.task.correctness import check_inference_output_correctness
+from aitune.torch.utils import device_patch
 
 _VOXTRAL_REALTIME_MODULE = "transformers.models.voxtral_realtime.modeling_voxtral_realtime"
 _CHANNELS = 2
@@ -66,7 +66,7 @@ def padding_cache_integration(monkeypatch):
     monkeypatch.setattr(voxtral_realtime, "VoxtralRealtimeConv1dCacheLayer", _PaddingCacheLayer, raising=False)
     monkeypatch.setitem(sys.modules, _VOXTRAL_REALTIME_MODULE, voxtral_realtime)
     # The device property is already patched when aitune.torch is imported; do not wrap it again.
-    monkeypatch.setattr(device_integration, "patch_device_property", lambda cls: None)
+    monkeypatch.setattr(device_patch, "patch_device_property", lambda cls: None)
 
     spec = importlib.util.find_spec("aitune.torch.integrations.transformers")
     assert spec is not None
