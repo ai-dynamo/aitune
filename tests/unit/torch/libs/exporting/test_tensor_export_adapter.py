@@ -527,6 +527,66 @@ def test_adapter_replaces_tensor_in_user_dict_nested_in_dataclass():
     torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
 
 
+def test_adapter_rejects_transformed_mapping_reads():
+    """Reject a mapping whose read would apply the same transformation twice."""
+
+    class ScaledDict(dict):
+        """Store half of each tensor and restore its logical value on read."""
+
+        def __getitem__(self, key):
+            """Return the logical value of a stored tensor."""
+            return super().__getitem__(key) * 2
+
+        def __setitem__(self, key, value):
+            """Store the inverse of the read transformation."""
+            super().__setitem__(key, value / 2)
+
+    payload = ScaledDict()
+    payload["bias"] = torch.full((2,), 2.0)
+    state = PayloadState(payload)
+    x = torch.zeros(2)
+    model = MappingStateModule()
+    sample = ((x, state), {})
+    graph = make_graph_spec(model.forward, sample, model(x, state))
+
+    with pytest.raises(AITuneUserInputError, match=r'ScaledDict.*state\.payload\["bias"\].*__getitem__'):
+        TensorExportAdapter(model, sample, graph)
+
+
+def test_adapter_rejects_transformed_list_reads():
+    """Reject a list that returns a different tensor with the same values."""
+
+    class CopyOnRead(list):
+        """Isolate reads from the stored tensor."""
+
+        def __getitem__(self, index):
+            """Copy the selected tensor."""
+            return super().__getitem__(index).clone()
+
+    model = IncrementState()
+    sample = ((torch.ones(2), CopyOnRead([torch.zeros(2)])), {})
+    graph = make_graph_spec(model.forward, sample)
+    with pytest.raises(AITuneUserInputError, match=r"CopyOnRead.*state\[0\].*__getitem__"):
+        TensorExportAdapter(model, sample, graph)
+
+
+def test_adapter_preserves_pass_through_mapping_reads():
+    """Allow custom accessors that return the stored tensor unchanged."""
+
+    class PassThroughDict(dict):
+        """Expose the underlying dictionary entries directly."""
+
+        def __getitem__(self, key):
+            """Return the stored object."""
+            return super().__getitem__(key)
+
+    x = torch.ones(2)
+    state = PayloadState(PassThroughDict(bias=torch.zeros(2)))
+    adapter, _ = make_adapter(MappingStateModule(), ((x, state), {}))
+    replacement = torch.full((2,), 3.0)
+    torch.testing.assert_close(adapter(x, replacement), (x + replacement,))
+
+
 @pytest.mark.parametrize("payload_type", [list, dict, UserDict, ListSubclass, DictSubclass])
 def test_adapter_exports_builtin_containers_and_subclasses(payload_type):
     """Export built-in containers and preserve their subclass identity.
