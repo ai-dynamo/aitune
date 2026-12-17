@@ -271,6 +271,10 @@ def prepare_export_sample(sample: Sample, graph_spec: GraphSpec) -> Sample:
                     and tensor_spec.max_shape[axis] >= 2
                 )
             ]
+            # A single observation can hide a dynamic axis inherited from another adapter input.
+            shared = graph_spec.get_shared_input_dimension(locator)
+            if shared is not None and shared[0] not in dynamic_axes:
+                dynamic_axes.append(shared[0])
         for axis in dynamic_axes:
             if tensor.shape[axis] <= 1:
                 tensor = torch.cat([tensor, tensor], dim=axis)
