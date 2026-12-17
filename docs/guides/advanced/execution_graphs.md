@@ -444,7 +444,7 @@ tensor results, preserving the caller's history object. Return only scalars or t
 snapshots, and effects. Register the same adapter name and contract before using a saved graph in a new process.
 All calls matched to one graph must have the same structural effect.
 
-The [Transformers DynamicCache adapter](../../../aitune/torch/integrations/dynamic_cache.py) uses the same API.
+The [Transformers DynamicCache adapter](../../../aitune/torch/integrations/transformers/dynamic_cache.py) uses the same API.
 It records layer readiness, groups populated tensors by shared length, and creates missing layers on replay.
 
 See [`test_input_adapter.py`](../../../tests/unit/torch/module/test_input_adapter.py) for a `FeatureHistory`

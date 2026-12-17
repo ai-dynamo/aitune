@@ -5,7 +5,6 @@
 import importlib.util
 import sys
 import types
-from pathlib import Path
 
 import pytest
 import torch
@@ -17,7 +16,6 @@ from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.task.correctness import check_inference_output_correctness
 
-_TRANSFORMERS_INTEGRATION_PATH = Path(__file__).parents[4] / "aitune" / "torch" / "integrations" / "transformers.py"
 _VOXTRAL_REALTIME_MODULE = "transformers.models.voxtral_realtime.modeling_voxtral_realtime"
 _CHANNELS = 2
 _LEFT_PAD = 2
@@ -70,9 +68,7 @@ def padding_cache_integration(monkeypatch):
     # The device property is already patched when aitune.torch is imported; do not wrap it again.
     monkeypatch.setattr(device_integration, "patch_device_property", lambda cls: None)
 
-    spec = importlib.util.spec_from_file_location(
-        "_aitune_torch_integrations_transformers_test", _TRANSFORMERS_INTEGRATION_PATH
-    )
+    spec = importlib.util.find_spec("aitune.torch.integrations.transformers")
     assert spec is not None
     assert spec.loader is not None
     spec.loader.exec_module(importlib.util.module_from_spec(spec))

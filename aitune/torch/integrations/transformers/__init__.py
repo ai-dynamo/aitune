@@ -95,7 +95,7 @@ except ImportError:
 try:
     from transformers import DynamicCache, DynamicLayer, __version__
 
-    from aitune.torch.integrations.dynamic_cache import register_dynamic_cache
+    from aitune.torch.integrations.transformers.dynamic_cache import register_dynamic_cache
 
     if __version__.split(".", 1)[0] == "5":
         register_dynamic_cache(DynamicCache, DynamicLayer)
