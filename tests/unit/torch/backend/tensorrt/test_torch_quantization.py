@@ -25,7 +25,7 @@ from tests.utilities.helpers import requires_cuda
 def test_modelopt_dynamo_opset(preset):
     """Named presets and their dictionary equivalents use the same opset rules."""
     for config in (TorchQuantizationConfig(preset), TorchQuantizationConfig(getattr(mtq, preset))):
-        if preset in ("INT4_AWQ_CFG", "NVFP4_DEFAULT_CFG"):
+        if preset == "INT4_AWQ_CFG":
             assert TensorRTBackendConfig(quantization_config=config, opset_version=21).opset_version == 21
             continue
         assert TensorRTBackendConfig(quantization_config=config).opset_version == 23
@@ -84,13 +84,47 @@ def test_dynamo_export_dynamic_batch_and_nonzero_scales(preset, magnitude, dtype
 
 @requires_cuda
 @pytest.mark.skipif(Version(modelopt.__version__) < Version("0.48"), reason="Requires ModelOpt Dynamo translations")
-def test_dynamo_export_rejects_zero_activation_range():
-    """Reject an INT8 activation range that ONNX cannot reproduce."""
+@pytest.mark.parametrize("preset", ["INT8_DEFAULT_CFG", "NVFP4_DEFAULT_CFG"])
+def test_dynamo_export_rejects_zero_activation_range(preset):
+    """Reject an activation range that ONNX cannot reproduce."""
     model = torch.nn.Sequential(torch.nn.Linear(128, 64)).cuda().eval()
     sample = torch.zeros(2, 128, device="cuda")
-    quantized = mtq.quantize(model, mtq.INT8_DEFAULT_CFG, lambda m: m(sample))
+    quantized = mtq.quantize(model, getattr(mtq, preset), lambda m: m(sample))
     with pytest.raises(ValueError, match="input_quantizer"):
         TorchQuantizer.dynamo_translations(quantized)
+
+
+@requires_cuda
+@pytest.mark.skipif(Version(modelopt.__version__) < Version("0.48"), reason="Requires ModelOpt Dynamo translations")
+def test_nvfp4_dynamic_sequence_export(tmp_path):
+    """Packing must preserve symbolic sequence lengths and BF16 projection outputs."""
+    model = torch.nn.Sequential(torch.nn.Linear(128, 64)).cuda().bfloat16().eval()
+    value = torch.randn(2, 4, 128, device="cuda", dtype=torch.bfloat16)
+    quantizer = TorchQuantizer(use_dynamo=True)
+    config = deepcopy(mtq.NVFP4_DEFAULT_CFG)
+    config["quant_cfg"].append({
+        "quantizer_name": "*output_quantizer",
+        "cfg": {"num_bits": (2, 1), "block_sizes": {-1: 16, "type": "dynamic", "scale_bits": (4, 3)}},
+    })
+    quantized = quantizer.quantize(model, [((value,), {})], TorchQuantizationConfig(config))
+    path = tmp_path / "model.onnx"
+    torch.onnx.export(
+        quantized,
+        (value,),
+        path,
+        dynamo=True,
+        opset_version=23,
+        dynamic_shapes=({1: torch.export.Dim("sequence")},),
+        custom_translation_table=quantizer.dynamo_translations(quantized),
+    )
+    quantizer.pack_nvfp4_weights(path)
+    onnx.checker.check_model(str(path))
+    graph = onnx.load(path).graph
+    assert any(weight.data_type == onnx.TensorProto.FLOAT4E2M1 for weight in graph.initializer)
+    assert sum(node.op_type == "TRT_FP4DynamicQuantize" for node in graph.node) == 2
+    output = graph.output[0].type.tensor_type
+    assert output.elem_type == onnx.TensorProto.BFLOAT16
+    assert output.shape.dim[1].dim_param == graph.input[0].type.tensor_type.shape.dim[1].dim_param != ""
 
 
 @requires_cuda

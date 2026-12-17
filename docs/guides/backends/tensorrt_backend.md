@@ -294,8 +294,12 @@ config = TensorRTBackendConfig(quantization_config=TorchQuantizationConfig(quant
 
 For ModelOpt versions before 0.44, use `custom["quant_cfg"]["*time_embedder*"] = {"enable": False}` instead of appending a rule.
 
-With ModelOpt 0.48 or newer, Dynamo export for PyTorch INT8 and FP8 quantization defaults to
+With ModelOpt 0.48 or newer, Dynamo export for PyTorch INT8, FP8, and NVFP4 quantization defaults to
 ONNX opset 23 and rejects lower opsets.
+
+For NVFP4 linear layers, the batch and sequence dimensions can vary. Use rank 2 or 3 inputs
+with a fixed last dimension divisible by 16. Use max calibration for weights because ModelOpt
+recomputes scales from the original weights when packing them for TensorRT.
 
 ### Choosing sample limits for calibration
 

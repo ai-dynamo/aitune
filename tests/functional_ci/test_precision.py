@@ -14,6 +14,7 @@ from tests.functional_ci.lifecycle import TENSORRT_FP32, Tolerance, assert_match
 from tests.functional_ci.models import make_input, make_mlp, seeded
 
 FP16 = Tolerance(rtol=1e-2, atol=1e-2)
+NVFP4 = Tolerance(rtol=1e-1, atol=0.2)
 QUANTIZED = Tolerance(rtol=1e-1, atol=1e-1)
 
 # id: (`tensorrt_backend` overrides, tolerance, minimum compute capability)
@@ -22,7 +23,7 @@ PRECISION_CASES = {
     "onnx-int8": ({"quantization_config": ONNXQuantizationConfig(precision="int8")}, QUANTIZED, (7, 5)),
     "modelopt-int8": ({"quantization_config": TorchQuantizationConfig("INT8_DEFAULT_CFG")}, QUANTIZED, (7, 5)),
     "modelopt-fp8": ({"quantization_config": TorchQuantizationConfig("FP8_DEFAULT_CFG")}, QUANTIZED, (8, 9)),
-    "modelopt-nvfp4": ({"quantization_config": TorchQuantizationConfig("NVFP4_DEFAULT_CFG")}, QUANTIZED, (10, 0)),
+    "modelopt-nvfp4": ({"quantization_config": TorchQuantizationConfig("NVFP4_DEFAULT_CFG")}, NVFP4, (10, 0)),
     "cuda-graphs-fp32": ({"use_cuda_graphs": True}, TENSORRT_FP32, (7, 0)),
 }
 
@@ -36,17 +37,10 @@ MODELOPT_DYNAMO_ONNX_XFAIL = pytest.mark.xfail(
     raises=pytest.RaisesExc(AssertionError, match="expected one selected backend, found 0"),
     strict=True,
 )
-MODELOPT_NVFP4_XFAIL = pytest.mark.xfail(
-    Version(torch.__version__).release[:2] >= (2, 15)
-    or (MODELOPT_VERSION is not None and MODELOPT_VERSION >= Version("0.48")),
-    reason="Dynamo export lacks NVFP4 block quantization and weight packing",
-    raises=pytest.RaisesExc(AssertionError, match="expected one selected backend, found 0"),
-    strict=True,
-)
 PRECISION_MARKS = {
     "modelopt-int8": MODELOPT_DYNAMO_ONNX_XFAIL,
     "modelopt-fp8": MODELOPT_DYNAMO_ONNX_XFAIL,
-    "modelopt-nvfp4": (MODELOPT_NVFP4_XFAIL, MODELOPT_DYNAMO_ONNX_XFAIL),
+    "modelopt-nvfp4": MODELOPT_DYNAMO_ONNX_XFAIL,
 }
 
 
@@ -96,3 +90,28 @@ def test_tensorrt_precision_lifecycle(case_id: str, device: torch.device, tmp_pa
     restored = run_lifecycle(backend, partial(make_mlp, device), make_input(device), tmp_path / "model.ait", tolerance)
     # Two new inputs check that a replayed engine (for example a CUDA graph) does not reuse stale input buffers.
     assert_matches_eager(restored, make_mlp(device), device, tolerance, seeds=(11, 12))
+    if case_id == "modelopt-nvfp4" and MODELOPT_VERSION is not None and MODELOPT_VERSION >= Version("0.48"):
+        # NVFP4 rounding alone can differ from FP32 by 0.16. Check export against quantized eager more tightly.
+        import modelopt.torch.quantization as mtq
+
+        reference = mtq.quantize(make_mlp(device), mtq.NVFP4_DEFAULT_CFG, lambda m: m(make_input(device)))
+        assert_matches_eager(restored, reference, device, FP16, seeds=(11, 12))
+
+
+@pytest.mark.matrix("other.modelopt-nvfp4/functional-ci")
+@pytest.mark.skipif(MODELOPT_VERSION is None or MODELOPT_VERSION < Version("0.48"), reason="Requires ModelOpt 0.48+")
+@pytest.mark.parametrize("reuse", [False, True], ids=["large-bias", "reused-linear"])
+def test_modelopt_nvfp4_linear(reuse, device: torch.device, tmp_path):
+    """Preserve FP32 biases outside FP16 range and support repeated calls to the same projection."""
+    if torch.cuda.get_device_capability(device) < (10, 0):
+        pytest.skip("NVFP4 requires compute capability 10.0+")
+
+    def model_factory(seed=0):
+        with torch.no_grad():
+            layer = torch.nn.Linear(128, 128, device=device)
+            torch.nn.init.eye_(layer.weight)
+            layer.bias.fill_(1.0 if reuse else 100_000.0)
+        return torch.nn.Sequential(layer, layer).eval() if reuse else torch.nn.Sequential(layer).eval()
+
+    backend = tensorrt_backend(quantization_config=TorchQuantizationConfig("NVFP4_DEFAULT_CFG"))
+    run_lifecycle(backend, model_factory, torch.ones(2, 128, device=device), tmp_path / "model.ait", FP16)
