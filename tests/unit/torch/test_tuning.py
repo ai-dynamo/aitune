@@ -132,7 +132,7 @@ def test_tune_rejects_busy_cache_before_clearing_or_recording(aitune_cache_dir):
         contender.assert_not_called()
         assert sample.exists()
 
-    tune(record, DummyDataset(size=1), batch_sizes=[1])
+    tune(record, DummyDataset(size=1), batch_sizes=[1], clear_cache=True)
     tune(contender, DummyDataset(size=1), batch_sizes=[1], clear_cache=True)
     contender.assert_called_once()
     assert not sample.exists()
@@ -154,7 +154,7 @@ def test_tune_clear_cache_clears_configured_cache_dir(mocker, tmp_path, aitune_c
     tune(mock_module, DummyDataset(size=1), batch_sizes=[1], clear_cache=True)
 
     # then
-    assert not any(configured_cache_dir.iterdir())
+    assert list(configured_cache_dir.iterdir()) == [configured_cache_dir / ".aitune.lock"]
     assert (aitune_cache_dir / "test_module").is_dir()
 
 

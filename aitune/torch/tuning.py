@@ -3,7 +3,6 @@
 """Main tune function."""
 
 import fcntl
-import os
 import shutil
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
@@ -34,6 +33,7 @@ from aitune.utils.timer import Timer
 logger = getLogger(__name__)
 
 LOG_FORMAT = "%(asctime)s - %(levelname)s - %(message)s"
+_CACHE_LOCK_FILE = ".aitune.lock"
 
 
 @annotate(color="yellow")
@@ -217,17 +217,17 @@ def _lock_tuning_cache() -> Generator[None, None, None]:
         with coordinator.raise_if_any_rank_fails("Locking the tuning cache", AITuneUserInputError):
             for path in directories:
                 path.mkdir(parents=True, exist_ok=True)
-                fd = os.open(path, os.O_DIRECTORY)
-                locks.callback(os.close, fd)
+                lock = locks.enter_context((path / _CACHE_LOCK_FILE).open("a"))
                 mode = fcntl.LOCK_EX if path == cache else fcntl.LOCK_SH
                 try:
-                    fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                    fcntl.flock(lock, mode | fcntl.LOCK_NB)
                 except BlockingIOError as error:
                     raise AITuneUserInputError(
                         f"Another tuning run is using {path}. Wait for it to finish or set a different AITUNE_CACHE_DIR."
                     ) from error
-                # Forked data loader workers may still hold a copy of the descriptor.
-                locks.callback(fcntl.flock, fd, fcntl.LOCK_UN)
+                # Unlock explicitly because forked DataLoader workers can keep the lock
+                # alive after the parent closes its file descriptor.
+                locks.callback(fcntl.flock, lock, fcntl.LOCK_UN)
         yield
 
 
@@ -279,11 +279,13 @@ def _describe_module(module: Module):
 
 
 def _clear_cache():
-    """Clear the contents without removing the locked directory."""
+    """Keep the lock file so competing runs cannot lock a new inode during cleanup."""
     cache_dir = distributed_cache_dir(global_config.cache_dir)
     if cache_dir.is_symlink():
         raise AITuneUserInputError(f"Cannot clear a symlinked cache directory: {cache_dir}")
     for path in cache_dir.iterdir():
+        if path.name == _CACHE_LOCK_FILE:
+            continue
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
         else:
