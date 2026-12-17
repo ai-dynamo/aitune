@@ -365,10 +365,12 @@ class ONNXRuntimeBackend(Backend[ONNXRuntimeBackendConfig]):
         ONNX may remove unused inputs during export. The shared executor binds
         tensors on their current device.
         """
+        if self._graph_spec is None or self._session is None:
+            raise RuntimeError("ONNX Runtime inputs require a loaded graph and an active session.")
         session_input_names = {inp.name for inp in self._session.get_inputs()}
         inputs: dict[str, Any] = {}
         for locator, tensor_spec in self._graph_spec.input_spec.tensor_data:
-            name = GraphSpec.tensor_name(locator, tensor_spec, "input")
+            name = self._graph_spec.tensor_name(locator, tensor_spec, "input")
             if name not in session_input_names:
                 logger.debug("Input: %s not found in session inputs", name)
                 continue
@@ -388,7 +390,7 @@ class ONNXRuntimeBackend(Backend[ONNXRuntimeBackendConfig]):
         """
         graph_spec = cast(GraphSpec, self._graph_spec)
         user_output_names = tuple(
-            GraphSpec.tensor_name(locator, spec, "output") for locator, spec in graph_spec.output_spec.tensor_data
+            graph_spec.tensor_name(locator, spec, "output") for locator, spec in graph_spec.output_spec.tensor_data
         )
         state_output_names = graph_spec.output_names()[len(user_output_names) :]
         flat_outputs = tuple(outputs[name] for name in user_output_names + state_output_names)
