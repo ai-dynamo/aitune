@@ -527,3 +527,36 @@ def test_strict_input_metadata_includes_container_attributes(subclass):
     assert left != right
     assert len(left.tensor_data) == len(right.tensor_data) == 1
     assert {locator.leaf_name: value for locator, value in left.other_data} == {"scale": 2}
+
+
+def test_container_metadata_includes_initialized_public_slots():
+    """Record inherited slots alongside ordinary attributes, skipping private and unset slots."""
+
+    class SlottedDict(dict):
+        """Store tensor and scalar inputs separately from mapping entries."""
+
+        __slots__ = ("_internal", "bias", "scale", "unset")
+        _internal: int
+        bias: torch.Tensor
+        scale: int
+
+    class DerivedDict(SlottedDict):
+        """Add an instance dictionary to the inherited slots."""
+
+        offset: int
+
+    state = DerivedDict()
+    state.scale = 2
+    state.bias = torch.ones(2)
+    state.offset = 3
+    state._internal = 4
+    inputs = {"state": state}
+
+    strict = SampleMetadata.from_inputs(inputs, strict=True)
+    assert {locator.path: value for locator, value in strict.other_data} == {
+        ("state", "scale"): 2,
+        ("state", "offset"): 3,
+    }
+    for metadata in (strict, SampleMetadata.from_inputs(inputs, strict=False)):
+        (bias,) = metadata.flatten_tensors(inputs)
+        assert bias is state.bias
