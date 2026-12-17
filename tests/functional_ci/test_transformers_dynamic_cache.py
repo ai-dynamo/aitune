@@ -12,14 +12,14 @@ from transformers import DynamicCache, DynamicLayer
 from transformers.models.llama import LlamaConfig
 
 import aitune.torch as ait
-from aitune.torch.backend import Backend
+from aitune.torch.backend import Backend, ONNXRuntimeBackend
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
 from tests.functional_ci.backends import BackendCase, with_backends
-from tests.functional_ci.lifecycle import Tolerance, pinned_strategy
+from tests.functional_ci.lifecycle import Tolerance, assert_onnx_provider_active, pinned_strategy
 from tests.functional_ci.models import seeded
 
 HEAD_DIM = 32
@@ -223,6 +223,8 @@ def _assert_pinned_backends(tuned: object, backend: Backend) -> None:
     for selected in tuned.backends.values():
         assert type(selected) is type(backend)
         assert selected.key() == backend.key()
+        if isinstance(selected, ONNXRuntimeBackend):
+            assert_onnx_provider_active(selected)
 
 
 @torch.no_grad()
