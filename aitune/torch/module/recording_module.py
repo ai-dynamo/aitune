@@ -16,11 +16,10 @@ import torch
 from aitune.exceptions import AITuneUserInputError
 from aitune.torch.config import AITuneConfig
 from aitune.torch.config import config as global_config
-from aitune.torch.dynamic_shapes import BatchDim, DynamicDim, DynamicShapes, ShapeDefinition
+from aitune.torch.dynamic_shapes import BatchDim, DynamicDim, DynamicShapes
 from aitune.torch.module.forward_effects_spec import ForwardEffectsCapture, ForwardEffectsSpec
-from aitune.torch.module.forward_signature import ForwardSignature
+from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
-from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample, SampleStore
@@ -219,99 +218,86 @@ class RecordingModule:
             path = locator.path
             if isinstance(path, int):
                 continue
-            shape_definition = self._get_shape_definition(
-                locator, tensor_spec.min_shape, inputs_metadata, shared_dimensions
-            )
-            if shape_definition is None:
+            shape_definition = self._dynamic_shapes.get(path)
+            entry = inputs_metadata.input_tensor_rules.get(locator)
+            if entry is None and shape_definition is None:
+                continue
+            if entry is not None and entry[0].infer_shape_only:
                 continue
 
             recorded_shape = tensor_spec.min_shape
-            # The shape definition rank must match the recorded tensor rank.
-            if len(shape_definition) != len(recorded_shape):
-                raise AITuneUserInputError(
-                    f"Dynamic shape for module {self._name!r}, input {path!r} expects rank {len(shape_definition)}, "
-                    f"got shape {recorded_shape!r}."
-                )
+            if shape_definition is not None:
+                # The shape definition rank must match the recorded tensor rank.
+                if len(shape_definition) != len(recorded_shape):
+                    raise AITuneUserInputError(
+                        f"Dynamic shape for module {self._name!r}, input {path!r} expects rank {len(shape_definition)}, "
+                        f"got shape {recorded_shape!r}."
+                    )
+                resolved[path] = shape_definition
 
-            for axis, (dimension, recorded_size) in enumerate(zip(shape_definition, recorded_shape, strict=True)):
-                # Integer dimensions are static and must match exactly.
-                if isinstance(dimension, int):
-                    if recorded_size != dimension:
+            # Validate an inherited axis without storing a full shape that freezes unrelated axes.
+            dimensions = dict(enumerate(shape_definition or ()))
+            if entry is not None:
+                rule, group = entry
+                shared = shared_dimensions.get(group)
+                rank = len(recorded_shape)
+                if shared is not None and rule.axis is not None and -rank <= rule.axis < rank:
+                    axis = rule.axis % rank
+                    if axis in dimensions and dimensions[axis] != shared:
                         raise AITuneUserInputError(
-                            f"Dynamic shape for module {self._name!r}, input {path!r}, axis {axis} expects "
-                            f"size {dimension}, got {recorded_size} from shape {recorded_shape!r}."
+                            f"Use the same DynamicDim for inputs in the shared dimension group: {path!r}, axis {axis}."
                         )
-                    continue
+                    dimensions[axis] = shared
 
-                # Dynamic dimensions must contain the recorded size.
-                if not dimension.min <= recorded_size <= dimension.max:
-                    raise AITuneUserInputError(
-                        f"Dynamic shape for module {self._name!r}, input {path!r}, axis {axis} expects "
-                        f"{dimension.name!r} between {dimension.min} and {dimension.max}, got {recorded_size} "
-                        f"from shape {recorded_shape!r}."
-                    )
-
-                # Track shared dimensions by name and require their sizes to match within this sample.
-                expected_size = dimension_sizes_by_name.setdefault(dimension.name, recorded_size)
-                if expected_size != recorded_size:
-                    raise AITuneUserInputError(
-                        f"Dynamic dimension {dimension.name!r} for module {self._name!r} must have the same size "
-                        f"across inputs; input {path!r}, axis {axis} expected {expected_size}, got {recorded_size} "
-                        f"from shape {recorded_shape!r}."
-                    )
-
-            resolved[path] = shape_definition
+            self._validate_recorded_shape(path, recorded_shape, dimensions, dimension_sizes_by_name)
 
         return resolved
 
-    def _get_shape_definition(
+    def _validate_recorded_shape(
         self,
-        locator: Locator,
-        shape: list[int],
-        metadata: SampleMetadata,
-        shared_dimensions: dict[int, DynamicDim],
-    ) -> ShapeDefinition | None:
-        """Resolve the explicit or adapter-derived shape for a recorded tensor.
+        path: ForwardInputPath,
+        recorded_shape: list[int],
+        dimensions: dict[int, int | DynamicDim],
+        dimension_sizes_by_name: dict[str, int],
+    ) -> None:
+        """Check declared and inherited dimensions against the same sample.
 
         Args:
-            locator: Recorded tensor path.
-            shape: Recorded tensor dimensions.
-            metadata: Recorded inputs and adapter rules.
-            shared_dimensions: Explicit dimensions indexed by adapter group.
-
-        Returns:
-            The shape definition, or None to infer it from recorded samples.
+            path: Input tensor path.
+            recorded_shape: Observed tensor dimensions for this call.
+            dimensions: Constraints keyed by axis. Unlisted axes remain inferred.
+            dimension_sizes_by_name: First size observed for each dimension name in this call.
 
         Raises:
-            AITuneUserInputError: An explicit shape disagrees with its shared dimension.
+            AITuneUserInputError: An axis violates its bounds or disagrees with a shared size.
         """
-        path = locator.path
-        if isinstance(path, int):
-            return None
-        definition = self._dynamic_shapes.get(path)
-        entry = metadata.input_tensor_rules.get(locator)
-        if entry is None:
-            return definition
-        rule, group = entry
-        if rule.infer_shape_only:
-            return None
-        dimension = shared_dimensions.get(group)
-        if rule.axis is None or dimension is None or not -len(shape) <= rule.axis < len(shape):
-            return definition
-        if definition is None:
-            axis = rule.axis % len(shape)
-            if not dimension.min <= shape[axis] <= dimension.max:
+        for axis, dimension in dimensions.items():
+            recorded_size = recorded_shape[axis]
+            # Integer dimensions are static and must match exactly.
+            if isinstance(dimension, int):
+                if recorded_size != dimension:
+                    raise AITuneUserInputError(
+                        f"Dynamic shape for module {self._name!r}, input {path!r}, axis {axis} expects "
+                        f"size {dimension}, got {recorded_size} from shape {recorded_shape!r}."
+                    )
+                continue
+
+            # Dynamic dimensions must contain the recorded size.
+            if not dimension.min <= recorded_size <= dimension.max:
                 raise AITuneUserInputError(
-                    f"Shared dimension {dimension.name!r} for {path!r}, axis {axis} requires "
-                    f"{dimension.min}..{dimension.max}, got {shape[axis]}."
+                    f"Dynamic shape for module {self._name!r}, input {path!r}, axis {axis} expects "
+                    f"{dimension.name!r} between {dimension.min} and {dimension.max}, got {recorded_size} "
+                    f"from shape {recorded_shape!r}."
                 )
-            # GraphSpec applies this per-axis override without fixing other inferred axes.
-            return None
-        if len(definition) == len(shape) and definition[rule.axis] != dimension:
-            raise AITuneUserInputError(
-                f"Use the same DynamicDim for inputs in the shared dimension group: {path!r}, axis {rule.axis}."
-            )
-        return definition
+
+            # Track shared dimensions by name and require their sizes to match within this sample.
+            expected_size = dimension_sizes_by_name.setdefault(dimension.name, recorded_size)
+            if expected_size != recorded_size:
+                raise AITuneUserInputError(
+                    f"Dynamic dimension {dimension.name!r} for module {self._name!r} must have the same size "
+                    f"across inputs; input {path!r}, axis {axis} expected {expected_size}, got {recorded_size} "
+                    f"from shape {recorded_shape!r}."
+                )
 
     def _resolve_shared_dimensions(self, metadata: SampleMetadata) -> dict[int, DynamicDim]:
         """Collect explicit non-batch dimensions for adapter groups.

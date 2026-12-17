@@ -11,6 +11,7 @@ import pytest
 import torch
 from torch import nn
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
 from aitune.torch.libs.exporting import ONNXExporter, TorchExporter, prepare_tensor_export
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
@@ -215,6 +216,30 @@ def test_structure_replay_uses_surviving_input_alias(tmp_path: Path):
     assert len(history.streams) == 1
     assert history.streams[0] is result
     torch.testing.assert_close(result, chunk + 1)
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+@pytest.mark.parametrize("configured_stream", [0, 1], ids=["explicit-first", "inherited-first"])
+def test_recording_rejects_unequal_shared_stream_lengths(tmp_path: Path, configured_stream: int):
+    """Reject unequal in-range lengths before forward changes either stream.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+        configured_stream: Stream declaring the shared dimension.
+    """
+    length = DynamicDim("history_length", min=2, max=8)
+    recorder = RecordingModule(
+        AccumulateFeatures(),
+        "shared-history",
+        dynamic_shapes={("history", "streams", configured_stream): (2, length, 3, 4)},
+        cache_dir_resolver=lambda: tmp_path,
+    )
+    history = FeatureHistory()
+    history.streams = [torch.ones(2, 2, 3, 4), torch.ones(2, 3, 3, 4)]
+
+    with pytest.raises(AITuneUserInputError, match="history_length.*must have the same size"):
+        recorder(torch.ones(2, 1, 3, 4), history)
+    assert [stream.shape[1] for stream in history.streams] == [2, 3]
 
 
 @pytest.mark.usefixtures("feature_history_adapter")
