@@ -28,6 +28,7 @@ from tests.utilities.helpers import make_graph_spec, make_recorded_graph_spec, u
 transformers = pytest.importorskip("transformers")
 from transformers import DynamicCache, DynamicLayer, EncoderDecoderCache, StaticCache, StaticLayer  # noqa: E402
 from transformers.models.llama import LlamaConfig  # noqa: E402
+from transformers.models.mistral import MistralConfig  # noqa: E402
 from transformers.models.whisper import WhisperConfig  # noqa: E402
 
 
@@ -91,6 +92,49 @@ def test_dynamic_cache_exports_layer_append_and_preserves_identity():
     assert layer.values is values
     torch.testing.assert_close(keys, value)
     torch.testing.assert_close(values, value * 2)
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
+@pytest.mark.parametrize("history", [0, 2, 5], ids=["lazy", "growing", "saturated"])
+def test_sliding_window_cache_export_restores_live_history(history: int):
+    """Compare visible attention states and retained history after a sliding-window update.
+
+    Args:
+        history: Number of tokens processed before recording the call.
+    """
+    model = _AppendDynamicCache().eval()
+    window = 4
+    cache = DynamicCache(config=MistralConfig(num_hidden_layers=1, sliding_window=window))
+    if history:
+        prefix = torch.arange(history * 4, dtype=torch.float32).reshape(1, 1, history, 4)
+        model(prefix, cache)
+
+    value = torch.ones(1, 1, 1, 4)
+    sample = ((value, deepcopy(cache)), {})
+    graph = make_recorded_graph_spec(model, sample)
+    exported = TorchExporter().export(model, sample, graph).exported_program.module()
+    graph = GraphSpec.from_dict(graph.to_dict())
+
+    # A saturated window has the same tensor shapes at different logical positions.
+    if history >= window:
+        model(value * 3, cache)
+    reference = deepcopy(cache)
+    token = value * 7
+    expected_keys, expected_values, _ = model(token, reference)
+    arguments = {"value": token, "cache": cache}
+    outputs = exported(*graph.prepare_inputs(arguments))
+    keys, values, returned = graph.restore_outputs(outputs, arguments)
+
+    assert returned is cache
+    assert cache.get_seq_length() == reference.get_seq_length()
+    torch.testing.assert_close(keys, expected_keys)
+    torch.testing.assert_close(values, expected_values)
+    layer, expected = cache.layers[0], reference.layers[0]
+    assert isinstance(layer, DynamicLayer) and isinstance(expected, DynamicLayer)
+    assert layer.keys is not None
+    assert layer.keys.shape[-2] == min(reference.get_seq_length(), window - 1)
+    torch.testing.assert_close(layer.keys, expected.keys)
+    torch.testing.assert_close(layer.values, expected.values)
 
 
 @pytest.mark.usefixtures("dynamic_cache_5")

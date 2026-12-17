@@ -11,6 +11,7 @@ import torch
 from torch import nn
 from transformers import DynamicCache, DynamicLayer
 from transformers.models.llama import LlamaConfig
+from transformers.models.mistral import MistralConfig
 
 import aitune.torch as ait
 from aitune.torch.backend import Backend, ONNXRuntimeBackend, TorchInductorAotBackend, TorchInductorJitBackend
@@ -61,7 +62,7 @@ class DynamicCacheModel(nn.Module):
 
 @pytest.mark.matrix("aot_tuning.models.transformers-dynamic-cache")
 @with_backends("base")
-@pytest.mark.parametrize("cache_state", ["bare", "lazy"])
+@pytest.mark.parametrize("cache_state", ["bare", "lazy", "sliding"])
 def test_dynamic_cache_aot(case: BackendCase, device: torch.device, tmp_path: Path, cache_state: str) -> None:
     """Check prefill, decode, and caller cache updates after AOT tuning and checkpoint reload.
 
@@ -120,7 +121,7 @@ def _check_dynamic_cache_aot(case: BackendCase, device: torch.device, tmp_path: 
     try:
         with torch.no_grad():
             ait.tune(pipeline, [_input(device)[0]], batch_sizes=[1], device=device, ignore_failing_modules=False)
-        _assert_pinned_backends(tuned.module, backend)
+        _assert_pinned_backends(tuned.module, backend, cache_state)
         _check_updates(tuned, device, case.tolerance, cache_state)
 
         checkpoint = tmp_path / "dynamic_cache.ait"
@@ -128,7 +129,7 @@ def _check_dynamic_cache_aot(case: BackendCase, device: torch.device, tmp_path: 
         tuned.deactivate()
         restored = ait.load(DynamicCacheModel(device, seed=1).eval(), checkpoint)
         assert isinstance(restored, ait.Module)
-        _assert_pinned_backends(restored.module, backend)
+        _assert_pinned_backends(restored.module, backend, cache_state)
         _check_updates(restored, device, case.tolerance, cache_state)
     finally:
         if isinstance(restored, ait.Module):
@@ -138,12 +139,14 @@ def _check_dynamic_cache_aot(case: BackendCase, device: torch.device, tmp_path: 
 
 @pytest.mark.matrix("jit_tuning.models.transformers-dynamic-cache")
 @with_backends("base")
-def test_dynamic_cache_jit(case: BackendCase, device: torch.device) -> None:
+@pytest.mark.parametrize("cache_state", ["bare", "sliding"])
+def test_dynamic_cache_jit(case: BackendCase, device: torch.device, cache_state: str) -> None:
     """Check prefill, decode, and caller cache updates after JIT tuning.
 
     Args:
         case: Backend factory and numerical tolerance.
         device: Device for model parameters and inputs.
+        cache_state: Start with a bare cache or a configured sliding window.
     """
     backend = case.factory()
     jit_config.mode = JITMode.TUNE_EAGER
@@ -154,13 +157,13 @@ def test_dynamic_cache_jit(case: BackendCase, device: torch.device) -> None:
     with prepare_for_jit_tuning():
         model = DynamicCacheModel(device).eval()
     with torch.no_grad():
-        _record_updates(model, _input(device), "bare")
+        _record_updates(model, _input(device), cache_state)
     (head,) = PatchedModule.heads
     assert head._state == ModuleState.TUNED
     tuned = head._wrapper
     try:
-        _assert_pinned_backends(tuned, backend)
-        _check_updates(model, device, case.tolerance, "bare")
+        _assert_pinned_backends(tuned, backend, cache_state)
+        _check_updates(model, device, case.tolerance, cache_state)
     finally:
         if isinstance(tuned, TunedModule):
             tuned.deactivate()
@@ -222,13 +225,16 @@ def _make_cache(device: torch.device, cache_state: str) -> DynamicCache:
 
     Args:
         device: Device for any initialized tensors.
-        cache_state: Whether to start with a bare, lazy, or initialized empty cache.
+        cache_state: Whether to start with a bare, lazy, sliding, or initialized empty cache.
 
     Returns:
         A new cache in the requested state.
     """
     if cache_state == "bare":
         return DynamicCache()
+    if cache_state == "sliding":
+        # Two prefill tokens and three decode steps cover growth and eviction.
+        return DynamicCache(config=MistralConfig(num_hidden_layers=1, sliding_window=4))
     config = LlamaConfig(
         num_hidden_layers=1, num_attention_heads=1, num_key_value_heads=1, hidden_size=HEAD_DIM, head_dim=HEAD_DIM
     )
@@ -264,15 +270,19 @@ def _record_updates(model: Callable, value: torch.Tensor, cache_state: str) -> N
         model(value * (step + 1), cache)
 
 
-def _assert_pinned_backends(tuned: object, backend: Backend) -> None:
+def _assert_pinned_backends(tuned: object, backend: Backend, cache_state: str) -> None:
     """Check that prefill and decode both selected the requested backend.
 
     Args:
         tuned: Wrapper containing the tuned graphs.
         backend: Backend pinned for this case.
+        cache_state: Sliding windows may select a separate graph after saturation.
     """
     assert isinstance(tuned, TunedModule)
-    assert len(tuned.backends) == 2
+    if cache_state == "sliding":
+        assert len(tuned.backends) >= 2
+    else:
+        assert len(tuned.backends) == 2
     for selected in tuned.backends.values():
         assert type(selected) is type(backend)
         assert selected.key() == backend.key()
@@ -310,7 +320,9 @@ def _check_updates(model: Callable, device: torch.device, tolerance: Tolerance, 
             assert isinstance(layer, DynamicLayer)
             if previous_layer is not None:
                 assert layer is previous_layer
-            assert keys is layer.keys and values is layer.values
+            # Sliding attention returns the full context and retains only the next step's history.
+            if cache_state != "sliding":
+                assert keys is layer.keys and values is layer.values
             assert keys is not previous_keys
             tolerance.assert_close(keys, expected_keys)
             tolerance.assert_close(values, expected_values)
@@ -319,3 +331,4 @@ def _check_updates(model: Callable, device: torch.device, tolerance: Tolerance, 
             assert isinstance(actual_layer, DynamicLayer)
             assert isinstance(reference_layer, DynamicLayer)
             tolerance.assert_close(actual_layer.keys, reference_layer.keys)
+            tolerance.assert_close(actual_layer.values, reference_layer.values)
