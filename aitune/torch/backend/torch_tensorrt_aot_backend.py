@@ -31,7 +31,6 @@ from aitune.torch.module.sample_store import Sample, SampleStore
 from aitune.torch.utils.cuda_utils import assert_is_available as assert_cuda_is_available
 from aitune.torch.utils.cuda_utils import get_device as get_cuda_device
 from aitune.torch.utils.module import move_module_to_device
-from aitune.torch.utils.tensor import format_tensor_name
 
 try:
     import torch_tensorrt
@@ -240,7 +239,7 @@ class TorchTensorRTAotBackend(Backend[TorchTensorRTAotBackendConfig]):
         # Optimization-profile inputs for TRT engine building.
         input_signature = []
         for locator, tensor_spec in graph_spec.input_spec.tensor_data:
-            input_name = format_tensor_name(locator.path, "input")
+            input_name = graph_spec.export_input_names[locator]
             min_shape, opt_shape, max_shape = graph_spec.get_effective_input_shapes(locator, tensor_spec)
             input_i = torch_tensorrt.Input(
                 min_shape=min_shape,

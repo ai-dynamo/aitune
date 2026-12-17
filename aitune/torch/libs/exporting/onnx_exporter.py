@@ -114,7 +114,7 @@ class ONNXExporter:
         """
         dynamic_shapes = build_dynamic_shapes(graph_spec)
         log_dynamic_shapes(dynamic_shapes)
-        input_names = self._input_names(graph_spec)
+        input_names = list(graph_spec.export_input_names.values())
         output_names = list(graph_spec.output_names())
         # Torch 2.8 rejects mutated inputs while grad mode is enabled; the exported graph is inference-only.
         with torch.no_grad():
@@ -159,17 +159,12 @@ class ONNXExporter:
                 kwargs=None,
                 f=self.output_path.as_posix(),
                 dynamo=False,
-                input_names=self._input_names(graph_spec),
+                input_names=list(graph_spec.export_input_names.values()),
                 output_names=list(graph_spec.output_names()),
                 opset_version=self.opset_version,
                 dynamic_axes=dynamic_axes,
                 verbose=verbose,
             )
-
-    @staticmethod
-    def _input_names(graph_spec: GraphSpec) -> list[str]:
-        """Return names for flat inputs in their recorded order."""
-        return [format_tensor_name(locator.path, "input") for locator, _ in graph_spec.input_spec.tensor_data]
 
     @staticmethod
     def _create_dynamic_axes(graph_spec: GraphSpec) -> dict[str, list[int] | dict[int, str]]:
@@ -178,6 +173,7 @@ class ONNXExporter:
         dynamic_axes: defaultdict[str, list[int] | dict[int, str]] = defaultdict(list)
 
         for locator, tensor_spec in graph_spec.input_spec.tensor_data:
+            input_name = graph_spec.export_input_names[locator]
             definition = graph_spec.get_shape_definition(locator)
             if definition is not None:
                 axes = {
@@ -186,14 +182,14 @@ class ONNXExporter:
                     if isinstance(dimension, DynamicDim)
                 }
                 if axes:
-                    dynamic_axes[format_tensor_name(locator.path, "input")] = axes
+                    dynamic_axes[input_name] = axes
                 continue
 
             for axis, (min_size, max_size) in enumerate(
                 zip(tensor_spec.min_shape, tensor_spec.max_shape, strict=False)
             ):
                 if min_size != max_size:
-                    cast(list[int], dynamic_axes[format_tensor_name(locator.path, "input")]).append(axis)
+                    cast(list[int], dynamic_axes[input_name]).append(axis)
 
         for locator, tensor_spec in graph_spec.output_spec.tensor_data:
             for axis, (min_size, max_size) in enumerate(
@@ -219,15 +215,15 @@ class ONNXExporter:
             return
 
         post_tensor_specs = dict(graph_spec.post_input_spec.tensor_data)
-        for mutation in graph_spec.extra_tensor_mutations():
-            tensor_spec = post_tensor_specs.get(mutation.locator)
+        for locator, state_name in graph_spec.state_output_names.items():
+            tensor_spec = post_tensor_specs.get(locator)
             if tensor_spec is None:
                 continue
             for axis, (min_size, max_size) in enumerate(
                 zip(tensor_spec.min_shape, tensor_spec.max_shape, strict=False)
             ):
                 if min_size != max_size:
-                    dynamic_axes[format_tensor_name(mutation.locator.path, "state")].append(axis)
+                    dynamic_axes[state_name].append(axis)
 
 
 def _name_optimized_graph_interface(graph: ir.Graph, input_names: list[str], output_names: list[str]) -> None:
