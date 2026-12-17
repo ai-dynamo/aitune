@@ -113,27 +113,6 @@
       "severity": "error"
     },
     {
-      "column": 52,
-      "path": "aitune/torch/backend/onnx_runtime_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `get_inputs`",
-      "severity": "error"
-    },
-    {
-      "column": 37,
-      "path": "aitune/torch/backend/onnx_runtime_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `input_spec`",
-      "severity": "error"
-    },
-    {
-      "column": 37,
-      "path": "aitune/torch/backend/onnx_runtime_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `output_spec`",
-      "severity": "error"
-    },
-    {
       "column": 36,
       "path": "aitune/torch/backend/onnx_runtime_backend.py",
       "name": "missing-attribute",
@@ -187,27 +166,6 @@
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `outputs`",
-      "severity": "error"
-    },
-    {
-      "column": 37,
-      "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `output_spec`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `input_names`",
-      "severity": "error"
-    },
-    {
-      "column": 37,
-      "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `input_spec`",
       "severity": "error"
     },
     {
