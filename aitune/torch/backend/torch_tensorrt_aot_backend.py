@@ -32,6 +32,7 @@ from aitune.torch.utils.cuda_utils import assert_is_available as assert_cuda_is_
 from aitune.torch.utils.cuda_utils import get_device as get_cuda_device
 from aitune.torch.utils.module import move_module_to_device
 from aitune.torch.utils.tensor import format_tensor_name
+from aitune.torch.utils.version import is_torch_version
 
 try:
     import torch_tensorrt
@@ -392,6 +393,34 @@ def _export_compiled_model(module: torch.fx.GraphModule) -> ExportedProgram:
     return program
 
 
+def _save_exported_program(program: ExportedProgram, path: Path, pickle_protocol: int) -> None:
+    """Save a Torch-TensorRT exported program to disk.
+
+    On PyTorch 2.9, modify `program.graph_signature` and `program.state_dict` in place
+    to save integer parameters as persistent buffers.
+
+    Args:
+        program: Exported program to save.
+        path: Destination artifact path.
+        pickle_protocol: Pickle protocol used for serialization.
+
+    Raises:
+        OSError: If the artifact cannot be written.
+    """
+    if is_torch_version(2, 9):
+        # PyTorch 2.9 reloads parameters with requires_grad=True (pytorch/pytorch#164290).
+        for spec in program.graph_signature.input_specs:
+            if spec.kind != InputKind.PARAMETER or spec.target is None:
+                continue
+            tensor = program.state_dict[spec.target]
+            if not (tensor.is_floating_point() or tensor.is_complex()):
+                spec.kind = InputKind.BUFFER
+                spec.persistent = True
+                program.state_dict[spec.target] = tensor.detach()
+    # _save_compiled_model checks that Torch-TensorRT is available before calling this helper.
+    torch_tensorrt.save(program, path.as_posix(), pickle_protocol=pickle_protocol)  # pyrefly: ignore[missing-attribute]
+
+
 def _save_compiled_model(
     module: torch.fx.GraphModule,
     path: Path,
@@ -417,7 +446,7 @@ def _save_compiled_model(
     try:
         with torch_tensorrt_errors(torch_tensorrt):
             program = _export_compiled_model(module)
-            torch_tensorrt.save(program, path.as_posix(), pickle_protocol=pickle_protocol)
+            _save_exported_program(program, path, pickle_protocol)
         logger.info("Saved the Torch-TensorRT artifact without retracing.")
     except (SpecViolationError, RuntimeError, AssertionError) as error:
         integer_parameter_error = "Only Tensors of floating point and complex dtype can require gradients"
@@ -436,5 +465,5 @@ def _save_compiled_model(
             program = torch.export.export(
                 module, tuple(args), kwargs or None, dynamic_shapes=dynamic_shapes, strict=False
             )
-            torch_tensorrt.save(program, path.as_posix(), pickle_protocol=pickle_protocol)
+            _save_exported_program(program, path, pickle_protocol)
         logger.info("Saved the Torch-TensorRT artifact using the retracing fallback.")
