@@ -7,7 +7,6 @@ from __future__ import annotations
 import dataclasses
 from collections import OrderedDict, UserDict
 from enum import Enum
-from types import MemberDescriptorType
 from typing import Any, cast
 
 import torch
@@ -16,7 +15,7 @@ from torch.utils import _pytree
 
 from aitune.exceptions import AITuneUserInputError
 from aitune.torch.module.graph_spec import GraphSpec
-from aitune.torch.module.locator import ObjectType
+from aitune.torch.module.locator import ObjectType, get_slot_names
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample
 
@@ -424,10 +423,9 @@ def _argument_copy_attributes(
         attributes.pop("data", None)
     if dataclasses.is_dataclass(value):
         attributes.update((field.name, getattr(value, field.name)) for field in dataclasses.fields(value))
-    for base in type(value).__mro__:
-        for name, descriptor in vars(base).items():
-            if isinstance(descriptor, MemberDescriptorType) and hasattr(value, name):
-                attributes[name] = getattr(value, name)
+    for name in get_slot_names(type(value)):
+        if hasattr(value, name):
+            attributes[name] = getattr(value, name)
     if not isinstance(value, (dict, list, tuple, UserDict)):
         for tensor_path in tensor_indices:
             if tensor_path[: len(path)] == path and len(tensor_path) > len(path):
