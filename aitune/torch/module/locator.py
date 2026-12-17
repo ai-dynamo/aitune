@@ -438,16 +438,18 @@ class Locator:
         child_only_tensors = Locator._resolve_only_tensors(type(obj), only_tensors)
 
         mutation_fields = Locator._resolve_mutation_fields(type(obj)) if include_mutation_fields else frozenset()
-        stack = [(iter_handler(obj), child_only_tensors, mutation_fields)]
+        # Track only the active path. A sibling may legitimately reference the same container.
+        ancestors = {id(obj)}
+        stack = [(iter_handler(obj), child_only_tensors, mutation_fields, id(obj))]
         path = []
 
         while stack:
-            parent_iter, current_only_tensors, current_mutation_fields = stack[-1]
+            parent_iter, current_only_tensors, current_mutation_fields, parent_id = stack[-1]
             try:
                 # Get next child
                 accessor, value, obj_type = next(parent_iter)
 
-                if type(value) in Locator._ignored_types:
+                if type(value) in Locator._ignored_types or id(value) in ancestors:
                     continue
 
                 path.append((accessor, obj_type))
@@ -459,7 +461,8 @@ class Locator:
                     next_mutation_fields = (
                         Locator._resolve_mutation_fields(type(value)) if include_mutation_fields else frozenset()
                     )
-                    stack.append((child_iter_handler(value), next_only_tensors, next_mutation_fields))
+                    ancestors.add(id(value))
+                    stack.append((child_iter_handler(value), next_only_tensors, next_mutation_fields, id(value)))
                 else:
                     # It is a leaf
                     if (
@@ -472,6 +475,7 @@ class Locator:
 
             except StopIteration:
                 stack.pop()
+                ancestors.remove(parent_id)
                 if stack:
                     path.pop()
 
@@ -484,9 +488,15 @@ class Locator:
         Ignored objects are normally excluded. include_ignored yields their paths so mutation capture
         can record validation exclusions, but never traverses their contents.
         """
-        stack = [(Locator((), is_output), obj)]
+        ancestors: set[int] = set()
+        stack: list[tuple[Locator | None, object]] = [(Locator((), is_output), obj)]
         while stack:
             locator, value = stack.pop()
+            if locator is None:
+                ancestors.remove(id(value))
+                continue
+            if id(value) in ancestors:
+                continue
             if Locator.is_ignored(value):
                 if include_ignored:
                     yield locator, value
@@ -496,6 +506,9 @@ class Locator:
             iter_handler = Locator._get_iter_handler(type(value), is_output)
             if iter_handler is None:
                 continue
+            # Exit this container after its children, before visiting any sibling aliases.
+            ancestors.add(id(value))
+            stack.append((None, value))
             for accessor, child, obj_type in reversed(list(iter_handler(value))):
                 stack.append((Locator((*locator._access_path, (accessor, obj_type)), is_output), child))
 
