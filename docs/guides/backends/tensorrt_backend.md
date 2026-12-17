@@ -294,6 +294,9 @@ config = TensorRTBackendConfig(quantization_config=TorchQuantizationConfig(quant
 
 For ModelOpt versions before 0.44, use `custom["quant_cfg"]["*time_embedder*"] = {"enable": False}` instead of appending a rule.
 
+With ModelOpt 0.48 or newer, Dynamo export for PyTorch INT8 and FP8 quantization defaults to
+ONNX opset 23 and rejects lower opsets.
+
 ### Choosing sample limits for calibration
 
 For ModelOpt calibration, pass the quantizing strategy to `ait.Module` or `ait.wrap` before recording.

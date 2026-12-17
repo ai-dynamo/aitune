@@ -3,7 +3,7 @@
 """NVIDIA ModelOpt PyTorch quantization module for TensorRT backend."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
@@ -60,6 +60,25 @@ class TorchQuantizationConfig:
         if not isinstance(self.quantization_config, dict):
             _validate_torch_quantization_config(self.quantization_config)
 
+    @property
+    def supports_dynamo_translation(self) -> bool:
+        """Whether the installed ModelOpt provides the INT8/FP8 translation for this config."""
+        if Version(modelopt.__version__) < Version("0.48"):
+            return False
+        config = self.quantization_config
+        if isinstance(config, str):
+            return config.startswith(("INT8_", "FP8_"))
+
+        from modelopt.torch.quantization.config import normalize_quant_cfg_list
+
+        # Custom configs can mix formats. This translation handles only INT8 (8) and FP8 (4, 3).
+        # Block quantizers and sequential quantizers (lists) need different export handling.
+        entries = normalize_quant_cfg_list(config.get("quant_cfg", []))
+        formats = [entry.cfg for entry in entries if entry.enable and entry.cfg is not None]
+        return bool(formats) and all(
+            not isinstance(cfg, list) and not cfg.block_sizes and cfg.num_bits in (8, (4, 3)) for cfg in formats
+        )
+
     @classmethod
     def from_dict(cls, state_dict: dict):
         """Convert dict to TorchQuantizationConfig."""
@@ -73,6 +92,32 @@ class TorchQuantizer:
     for deployment with TensorRT. It supports various quantization modes including
     INT8, FP8, and INT4 quantization with different calibration methods.
     """
+
+    def __init__(self, *, use_dynamo: bool = False):
+        """Select quantizer settings for the requested ONNX exporter."""
+        self.use_dynamo = use_dynamo
+
+    @staticmethod
+    def dynamo_translations(model: nn.Module) -> dict[Callable, Callable]:
+        """Provide the ModelOpt INT8 and FP8 translation for AITune's ONNX exporter."""
+        # get_onnx_bytes_and_metadata cannot merge AITune's custom translations.
+        # https://nvidia.github.io/Model-Optimizer/guides/_pytorch_quantization.html#apply-post-training-quantization-ptq
+        import modelopt.torch.quantization._dynamo_onnx as _dynamo_onnx
+        from modelopt.torch.quantization.nn import TensorQuantizer
+
+        # Keep the fallback because requiring ModelOpt 0.49 would drop PyTorch 2.8 and 2.9 support.
+        check_underflow = getattr(_dynamo_onnx, "_check_int8_scale_underflow", _check_int8_scale_underflow)
+        for name, quantizer in model.named_modules():
+            if not isinstance(quantizer, TensorQuantizer) or not quantizer.is_enabled:
+                continue
+            if quantizer.num_bits != 8 or getattr(quantizer, "_amax", None) is None:
+                continue
+            parent, _, slot = name.rpartition(".")
+            weight = None
+            if slot == "weight_quantizer":
+                weight = dict(model.get_submodule(parent).named_parameters(recurse=False)).get("weight")
+            check_underflow(quantizer, name, weight)
+        return {torch.ops.tensorrt.quantize_op.default: _dynamo_onnx._translate_quantize_op}
 
     def quantize(
         self,
@@ -241,7 +286,7 @@ class TorchQuantizer:
         """Configure quantizers in the model for ONNX export.
 
         Sets appropriate attributes on input and weight quantizers to ensure proper ONNX export.
-        For input quantizers, sets dynamic quantization mode and half precision.
+        For input quantizers, sets dynamic quantization mode.
         For weight quantizers, sets static quantization mode.
 
         Args:
@@ -251,10 +296,13 @@ class TorchQuantizer:
 
         for name, module in model.named_modules():
             if isinstance(module, torch.nn.Linear | torch.nn.Conv2d):
-                if hasattr(module, "input_quantizer") and module.input_quantizer is not None:
+                input_quantizer = getattr(module, "input_quantizer", None)
+                if input_quantizer is not None:
                     logger.info("Setting quantizer attributes for %s.input_quantizer", name)
-                    module.input_quantizer._onnx_quantizer_type = "dynamic"
-                    module.input_quantizer._trt_high_precision_dtype = "Half"
+                    input_quantizer._onnx_quantizer_type = "dynamic"
+                    # Dynamo infers the input dtype. Forcing Half breaks FP32 INT8 graphs.
+                    if not self.use_dynamo:
+                        input_quantizer._trt_high_precision_dtype = "Half"
 
                 if hasattr(module, "weight_quantizer") and module.weight_quantizer is not None:
                     logger.info("Setting quantizer attributes for %s.weight_quantizer", name)
@@ -264,3 +312,20 @@ class TorchQuantizer:
         """Clean up memory."""
         torch.cuda.empty_cache()
         gc_collect()
+
+
+def _check_int8_scale_underflow(quantizer, name: str, weight: torch.Tensor | None) -> None:
+    """Reject INT8 scales that underflow during Dynamo export below ModelOpt 0.49.
+
+    Requiring ModelOpt 0.49 for its built-in check would drop support for PyTorch 2.8 and 2.9.
+    """
+    amax = quantizer._amax.float()
+    underflow = amax <= 2**-24
+    if quantizer.trt_high_precision_dtype == "Half":
+        scale = (amax / quantizer.maxbound).half()
+        underflow |= scale < torch.finfo(torch.float16).smallest_normal
+    if not underflow.any():
+        return
+    # Zero weights stay zero even when ONNX replaces an underflowing scale with one.
+    if weight is None or weight.detach()[underflow.expand_as(weight)].any():
+        raise ValueError(f"{name} has a zero or underflowing INT8 calibration range.")

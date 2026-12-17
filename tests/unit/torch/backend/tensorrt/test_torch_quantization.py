@@ -5,6 +5,7 @@
 
 import weakref
 from collections.abc import Sequence
+from copy import deepcopy
 
 import modelopt
 import modelopt.torch.quantization as mtq
@@ -16,6 +17,76 @@ from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackendConfig
 from aitune.torch.backend.tensorrt.torch_quantization import TorchQuantizationConfig, TorchQuantizer
 from tests.toy_models.torch_models import ToyTorchModel
 from tests.utilities.helpers import requires_cuda
+
+
+@pytest.mark.skipif(Version(modelopt.__version__) < Version("0.48"), reason="Requires ModelOpt Dynamo translations")
+@pytest.mark.parametrize("preset", ["INT8_DEFAULT_CFG", "FP8_DEFAULT_CFG", "INT4_AWQ_CFG", "NVFP4_DEFAULT_CFG"])
+def test_modelopt_dynamo_opset(preset):
+    """Named presets and their dictionary equivalents use the same opset rules."""
+    for config in (TorchQuantizationConfig(preset), TorchQuantizationConfig(getattr(mtq, preset))):
+        if preset in ("INT4_AWQ_CFG", "NVFP4_DEFAULT_CFG"):
+            assert TensorRTBackendConfig(quantization_config=config, opset_version=21).opset_version == 21
+            continue
+        assert TensorRTBackendConfig(quantization_config=config).opset_version == 23
+        with pytest.raises(ValueError, match="opset 23"):
+            TensorRTBackendConfig(quantization_config=config, opset_version=17)
+
+
+@pytest.mark.skipif(Version(modelopt.__version__) < Version("0.48"), reason="Requires ModelOpt Dynamo translations")
+@pytest.mark.parametrize("name", ["output_quantizer", "standalone"])
+def test_dynamo_export_rejects_int8_underflow_outside_inputs_and_weights(name):
+    """Output and standalone quantizers also emit quantization nodes."""
+    from modelopt.torch.quantization.nn import TensorQuantizer
+
+    model = torch.nn.Module()
+    model.add_module(name, TensorQuantizer(amax=2e-8))
+    with pytest.raises(ValueError, match=name):
+        TorchQuantizer.dynamo_translations(model)
+
+
+@requires_cuda
+@pytest.mark.skipif(Version(modelopt.__version__) < Version("0.48"), reason="Requires ModelOpt Dynamo translations")
+def test_dynamo_export_rejects_zero_activation_range():
+    """Reject an INT8 activation range that ONNX cannot reproduce."""
+    model = torch.nn.Sequential(torch.nn.Linear(128, 64)).cuda().eval()
+    sample = torch.zeros(2, 128, device="cuda")
+    quantized = mtq.quantize(model, mtq.INT8_DEFAULT_CFG, lambda m: m(sample))
+    with pytest.raises(ValueError, match="input_quantizer"):
+        TorchQuantizer.dynamo_translations(quantized)
+
+
+@requires_cuda
+@pytest.mark.skipif(Version(modelopt.__version__) < Version("0.48"), reason="Requires ModelOpt Dynamo translations")
+@pytest.mark.parametrize("weight", [0.0, 2e-8])
+def test_dynamo_export_int8_weight_underflow(weight):
+    """Zero weight channels are safe, but tiny nonzero weights can diverge from eager."""
+    layer = torch.nn.Linear(128, 64, bias=False)
+    model = torch.nn.Sequential(layer).cuda().eval()
+    sample = torch.ones(2, 128, device="cuda")
+    with torch.no_grad():
+        layer.weight[0].fill_(weight)
+    quantized = mtq.quantize(model, mtq.INT8_DEFAULT_CFG, lambda m: m(sample))
+    if weight == 0:
+        assert TorchQuantizer.dynamo_translations(quantized)
+        return
+    with pytest.raises(ValueError, match="weight_quantizer"):
+        TorchQuantizer.dynamo_translations(quantized)
+
+
+@requires_cuda
+@pytest.mark.skipif(Version(modelopt.__version__) < Version("0.48"), reason="Requires ModelOpt Dynamo translations")
+def test_dynamo_export_rejects_int8_half_scale_underflow():
+    """A representable activation range can underflow after division by the INT8 maximum."""
+    model = torch.nn.Sequential(torch.nn.Linear(128, 64)).cuda().half().eval()
+    sample = torch.full((2, 128), 1e-6, device="cuda", dtype=torch.float16)
+    config = deepcopy(mtq.INT8_DEFAULT_CFG)
+    config["quant_cfg"].append({
+        "quantizer_name": "*input_quantizer",
+        "cfg": {"num_bits": 8, "axis": None, "trt_high_precision_dtype": "Half"},
+    })
+    quantized = mtq.quantize(model, config, lambda m: m(sample))
+    with pytest.raises(ValueError, match="input_quantizer"):
+        TorchQuantizer.dynamo_translations(quantized)
 
 
 def test_create_forward_loop():

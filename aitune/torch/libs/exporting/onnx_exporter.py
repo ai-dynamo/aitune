@@ -4,6 +4,7 @@
 
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -52,13 +53,22 @@ class ONNXExporter:
         output_path: Destination for the ONNX artifact.
         use_dynamo: Use Dynamo export if True; otherwise use the legacy tracer.
         opset_version: ONNX operator-set version, or None to use Torch's default.
+        custom_translation_table: Additional Dynamo translations. Registered AITune patches take precedence.
     """
 
-    def __init__(self, output_path: Path, use_dynamo: bool = False, opset_version: int | None = None):
+    def __init__(
+        self,
+        output_path: Path,
+        use_dynamo: bool = False,
+        opset_version: int | None = None,
+        *,
+        custom_translation_table: dict[Callable, Callable] | None = None,
+    ):
         """Initialize the output path and ONNX export mode."""
         self.use_dynamo = use_dynamo
         self.opset_version = opset_version
         self.output_path = output_path
+        self.custom_translation_table = custom_translation_table or {}
 
     def export(
         self,
@@ -127,7 +137,7 @@ class ONNXExporter:
                 input_names=input_names,
                 output_names=output_names,
                 dynamic_shapes=dynamic_shapes,
-                custom_translation_table=merge_dynamo_translations(),
+                custom_translation_table=self.custom_translation_table | merge_dynamo_translations(),
                 verbose=verbose,
             )
         if onnx_program is None:
