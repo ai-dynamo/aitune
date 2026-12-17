@@ -41,7 +41,8 @@ NVIDIA ModelOpt ONNX quantization module for TensorRT backend.
 class aitune.torch.backend.ONNXQuantizationConfig(
     precision: aitune.torch.backend.tensorrt.onnx_quantization.QuantizationPrecision,
     calibration_method: aitune.torch.backend.tensorrt.onnx_quantization.CalibrationMethod | None = None,
-    use_model_opt_post_processing: bool = False
+    use_model_opt_post_processing: bool = False,
+    modelopt_kwargs: dict[str, typing.Any] = dict()
 )
 ```
 
@@ -68,8 +69,15 @@ Configuration for ONNX quantization.
 Whether to apply ModelOpt post-processing to the quantized model
 </ParamField>
 
+<ParamField path="modelopt_kwargs" type="dict[str, Any]" default="dict()">
+Additional keyword arguments for ``modelopt.onnx.quantization.quantize``.
+</ParamField>
+
 
 <ParamField path="calibration_method" type="CalibrationMethod | None = None">
+</ParamField>
+
+<ParamField path="modelopt_kwargs" type="dict[str, Any] = field(default_factory=dict)">
 </ParamField>
 
 <ParamField path="precision" type="QuantizationPrecision">
@@ -90,7 +98,7 @@ aitune.torch.backend.ONNXQuantizationConfig.__post_init__()
 
 <Indent>
 
-Validate precision and calibration_method after initialization.
+Validate quantization settings before building the engine.
 
 
 </Indent>
@@ -112,6 +120,23 @@ aitune.torch.backend.ONNXQuantizationConfig.from_dict(
 <Badge>classmethod</Badge>
 
 Convert dict to ONNXQuantizationConfig.
+
+
+</Indent>
+<Anchor id="aitune-torch-backend-tensorrt-onnx_quantization-ONNXQuantizationConfig-validate_modelopt_kwargs">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.ONNXQuantizationConfig.validate_modelopt_kwargs() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Reject overrides of arguments supplied by AITune.
 
 
 </Indent>

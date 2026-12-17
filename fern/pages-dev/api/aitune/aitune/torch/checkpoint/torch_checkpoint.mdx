@@ -276,8 +276,6 @@ For pipelines, it extracts state dictionaries from all tuned modules in the pipe
 The pipeline is expected to be an object with attributes that are tuned modules (WrapperModule instances).
 Only tuned modules are saved in the state dictionary, as regular torch modules don't have tuning information.
 
-If no tuned modules are found in the pipeline, a ValueError is raised.
-
 **Parameters:**
 
 <ParamField path="module_or_pipeline" type="TorchModule | Any">
@@ -289,6 +287,11 @@ or a pipeline object with module attributes. For pipelines, only tuned modules
 <ParamField path="path" type="str | Path">
 The path where the module state should be saved.
 </ParamField>
+
+**Raises:**
+
+- `AITuneUserInputError`: If the module's state dictionary is empty.
+- `ValueError`: If the pipeline has no tuned modules.
 
 
 </Indent>
