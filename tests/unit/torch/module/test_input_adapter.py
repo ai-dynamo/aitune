@@ -4,6 +4,7 @@
 
 import pickle
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 import onnx
@@ -268,6 +269,56 @@ def test_shared_dimension_keeps_unconfigured_axes_inferred(tmp_path: Path):
     shapes = build_dynamic_shapes(graph)
     assert shapes is not None
     assert shapes["flat_inputs"][1][1] is shapes["flat_inputs"][2][1]
+
+
+@pytest.mark.parametrize("use_dynamic", [True, False], ids=["dynamic-hints", "bounded"])
+def test_export_keeps_infer_only_stream_independent(tmp_path: Path, use_dynamic: bool) -> None:
+    """Keep an infer-only stream independent even when its rule specifies the same axis and group.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+        use_dynamic: Export inferred axes with dynamic hints or recorded bounds.
+    """
+
+    class JoinStreams(nn.Module):
+        """Concatenate streams whose lengths can differ."""
+
+        def forward(self, history: FeatureHistory) -> torch.Tensor:
+            """Join streams along the sequence axis.
+
+            Args:
+                history: Streams to concatenate.
+
+            Returns:
+                Features from both streams in order.
+            """
+            return torch.cat(history.streams, dim=1)
+
+    def describe(port: Locator, history: FeatureHistory) -> tuple[int, tuple[TensorInputRule, ...]]:
+        count, (first, second) = _describe(port, history)
+        return count, (first, replace(second, infer_shape_only=True))
+
+    adapter = InputAdapter("example.independent-streams.v1", describe=describe)
+    Locator.register_user_type(FeatureHistory, only_tensors=True, input_adapter=adapter)
+    try:
+        recorder = RecordingModule(JoinStreams(), "independent-streams", cache_dir_resolver=lambda: tmp_path)
+        for length in (2, 3):
+            history = FeatureHistory()
+            history.streams = [torch.ones(2, length, 4), torch.ones(2, length + 2, 4)]
+            recorder(history)
+        (graph,) = recorder.graph_specs
+        shapes = build_dynamic_shapes(graph, use_dynamic=use_dynamic)
+    finally:
+        Locator.unregister_user_type(FeatureHistory)
+
+    assert shapes is not None
+    left, right = shapes["flat_inputs"]
+    assert (left[1].min, left[1].max) == (2, 3)
+    assert right[1] is not left[1]
+    if use_dynamic:
+        assert right[1] is torch.export.Dim.DYNAMIC
+    else:
+        assert (right[1].min, right[1].max) == (4, 5)
 
 
 @pytest.mark.usefixtures("feature_history_adapter")
