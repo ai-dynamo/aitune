@@ -83,6 +83,10 @@ Reconstruction copies ordinary containers to isolate calls and can preserve sele
 by identity. It does not itself detect or apply input mutations. Backend integration and
 mutation restoration build on these operations separately from export preparation.
 
+For container subclasses, `__getitem__` must return the stored object unchanged along each exported
+tensor path. Export reconstruction writes entries directly to storage. If a getter scales or copies
+a tensor, move that operation into `forward` so it runs once on the current input.
+
 The corresponding checks live in `tests/unit/torch/module/test_sample_metadata.py`
 (tensor order, identity, container isolation, and conversion timings) and
 `tests/unit/torch/libs/exporting/test_onnx_exporter.py`
