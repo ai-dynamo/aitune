@@ -8,7 +8,7 @@ import dataclasses
 from collections import OrderedDict, UserDict
 from enum import Enum
 from types import MemberDescriptorType
-from typing import Any
+from typing import Any, cast
 
 import torch
 import torch.nn as nn
@@ -83,6 +83,7 @@ class TensorExportAdapter(nn.Module):
         self.training = module.training
         forward_inputs = graph_spec.forward_signature.normalize(*sample)
         arguments = forward_inputs.arguments
+        _validate_container_reads(arguments, graph_spec.input_spec)
         arguments_template = graph_spec.input_spec.without_tensors(arguments)
         reconstruction = _prepare_argument_reconstruction(arguments, arguments_template, graph_spec.input_spec)
 
@@ -137,6 +138,41 @@ class TensorExportAdapter(nn.Module):
         for index, tensor in zip(self._tensor_leaf_indices, flat_inputs, strict=True):
             argument_leaves[index] = tensor
         return _pytree.tree_unflatten(argument_leaves, self._argument_tree_spec)
+
+
+def _validate_container_reads(arguments: dict[str, Any], input_spec: SampleMetadata) -> None:
+    """Check indexed reads on recorded tensor paths before replacing tensors with placeholders.
+
+    Flattening uses Python indexing, but reconstruction writes directly to container storage.
+    A getter that transforms an entry would apply that transformation again during forward.
+
+    Args:
+        arguments: Normalized inputs from the export sample.
+        input_spec: Recorded tensor paths used for flattening.
+
+    Raises:
+        AITuneUserInputError: An indexed read returns a different object from the stored entry.
+    """
+    for locator, _ in input_spec.tensor_data:
+        parent: Any = arguments
+        for key, kind in locator.path_iter():
+            if kind in (ObjectType.DATACLASS, ObjectType.USER_TYPE):
+                parent = getattr(parent, cast(str, key))
+                continue
+            child = parent[key]
+            if kind == ObjectType.DICT:
+                storage = parent.data if isinstance(parent, UserDict) else parent
+                stored = dict.__getitem__(storage, key)
+            elif isinstance(parent, list):
+                stored = list.__getitem__(parent, cast(int, key))
+            else:
+                stored = tuple.__getitem__(parent, cast(int, key))
+            if child is not stored:
+                raise AITuneUserInputError(
+                    f"Cannot export {type(parent).__name__} on tensor path {locator}: "
+                    "__getitem__ must return the stored object unchanged. Move the transformation into forward."
+                )
+            parent = child
 
 
 @dataclasses.dataclass(eq=False)
