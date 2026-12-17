@@ -100,18 +100,24 @@ def test_tensorrt_precision_lifecycle(case_id: str, device: torch.device, tmp_pa
 
 @pytest.mark.matrix("other.modelopt-nvfp4/functional-ci")
 @pytest.mark.skipif(MODELOPT_VERSION is None or MODELOPT_VERSION < Version("0.48"), reason="Requires ModelOpt 0.48+")
-@pytest.mark.parametrize("reuse", [False, True], ids=["large-bias", "reused-linear"])
-def test_modelopt_nvfp4_linear(reuse, device: torch.device, tmp_path):
-    """Preserve FP32 biases outside FP16 range and support repeated calls to the same projection."""
+@pytest.mark.parametrize("case", ["large-bias", "reused-large-input", "odd-width-fp16"])
+def test_modelopt_nvfp4_linear(case, device: torch.device, tmp_path):
+    """Preserve odd output widths and FP32 biases and activations outside FP16 range."""
     if torch.cuda.get_device_capability(device) < (10, 0):
         pytest.skip("NVFP4 requires compute capability 10.0+")
 
+    reuse = case == "reused-large-input"
+    odd = case == "odd-width-fp16"
+    dtype = torch.float16 if odd else torch.float32
+
     def model_factory(seed=0):
         with torch.no_grad():
-            layer = torch.nn.Linear(128, 128, device=device)
+            layer = torch.nn.Linear(128, 65 if odd else 128, bias=not odd, device=device, dtype=dtype)
             torch.nn.init.eye_(layer.weight)
-            layer.bias.fill_(1.0 if reuse else 100_000.0)
+            if layer.bias is not None:
+                layer.bias.fill_(1.0 if reuse else 100_000.0)
         return torch.nn.Sequential(layer, layer).eval() if reuse else torch.nn.Sequential(layer).eval()
 
     backend = tensorrt_backend(quantization_config=TorchQuantizationConfig("NVFP4_DEFAULT_CFG"))
-    run_lifecycle(backend, model_factory, torch.ones(2, 128, device=device), tmp_path / "model.ait", FP16)
+    value = torch.full((2, 128), 100_000.0 if reuse else 1.0, device=device, dtype=dtype)
+    run_lifecycle(backend, model_factory, value, tmp_path / "model.ait", FP16)

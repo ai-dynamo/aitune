@@ -137,7 +137,6 @@ class TorchQuantizer:
         """Pack NVFP4 weights and preserve the original precision outside quantized projections."""
         import onnx
         import onnx_graphsurgeon as gs
-        from modelopt.onnx.export import NVFP4QuantExporter
         from onnx_graphsurgeon.exporters.onnx_exporter import dtype_to_onnx
 
         model = onnx.load(path)
@@ -146,22 +145,24 @@ class TorchQuantizer:
             return
         weights.update(n.output[0] for n in model.graph.node if n.op_type == "Transpose" and n.input[0] in weights)
         targets = {n.output[0] for n in model.graph.node if n.op_type in ("Gemm", "MatMul") and n.input[1] in weights}
-        graph = gs.import_onnx(NVFP4QuantExporter.process_model(model))
+        graph = gs.import_onnx(_pack_nvfp4_model(model))
         for node in list(graph.nodes):
             if node.op not in ("Gemm", "MatMul") or node.outputs[0].name not in targets:
                 continue
             output = node.outputs[0]
             original_dtype = dtype_to_onnx(output.dtype)
-            # ModelOpt casts only the first consumer of each packed weight.
-            if node.i(1).op != "Cast":
-                dtype = onnx.TensorProto.FLOAT16 if original_dtype == onnx.TensorProto.FLOAT else original_dtype
-                for i, tensor in enumerate(node.inputs[:2]):
-                    node.inputs[i] = graph.layer(op="Cast", inputs=[tensor], outputs=["nvfp4"], attrs={"to": dtype})[0]
-            else:
-                dtype = node.i(1).attrs["to"]
+            # ModelOpt casts only the first consumer and can overflow FP32 inputs in FP16.
+            dtype = onnx.TensorProto.BFLOAT16 if original_dtype == onnx.TensorProto.FLOAT else original_dtype
+            has_casts = node.i(1).op == "Cast"
+            for i, tensor in enumerate(node.inputs[:2]):
+                if has_casts:
+                    if node.i(i).attrs["to"] == dtype:
+                        continue
+                    tensor = node.i(i).inputs[0]
+                node.inputs[i] = graph.layer(op="Cast", inputs=[tensor], outputs=["nvfp4"], attrs={"to": dtype})[0]
             if original_dtype == dtype:
                 continue
-            # Add the linear bias in the original dtype to avoid clipping FP32 values to FP16.
+            # Add the linear bias in the original dtype.
             bias = node.inputs.pop() if len(node.inputs) == 3 else None
             projected = gs.Variable(output.name + "_nvfp4", dtype=dtype, shape=output.shape)
             node.outputs = [projected]
@@ -443,6 +444,37 @@ def _check_nvfp4_amax(quantizer, name: str, weight: torch.Tensor | None) -> None
         raise ValueError(f"{name} requires max calibration for NVFP4 weight packing.")
 
 
+def _pack_nvfp4_model(model):
+    """Pack odd and even output widths with ModelOpt's NVFP4 exporter."""
+    from modelopt.onnx.export import NVFP4QuantExporter
+
+    # ModelOpt 0.49 flattens the weights before packing pairs of FP4 values.
+    if Version(modelopt.__version__) >= Version("0.49"):
+        return NVFP4QuantExporter.process_model(model)
+
+    # ModelOpt 0.48 requires an even first dimension. Repeat the last row so odd
+    # output widths pack without changing the calibration range or block scales.
+    names = {node.input[0] for node in model.graph.node if node.op_type == "TRT_FP4QDQ"}
+    padded = set()
+    for weight in model.graph.initializer:
+        if weight.name in names and weight.dims[0] % 2:
+            row_bytes = len(weight.raw_data) // weight.dims[0]
+            weight.raw_data += weight.raw_data[-row_bytes:]
+            weight.dims[0] += 1
+            padded.update(weight.name + suffix for suffix in ("_f4", "_f8_scale", "_f32_scale"))
+    model = NVFP4QuantExporter.process_model(model)
+    if padded:
+        for tensor in model.graph.initializer:
+            if tensor.name in padded:
+                row_bytes = len(tensor.raw_data) // tensor.dims[0]
+                tensor.raw_data = tensor.raw_data[:-row_bytes]
+                tensor.dims[0] -= 1
+        for info in (*model.graph.input, *model.graph.value_info):
+            if info.name in padded:
+                info.type.tensor_type.shape.dim[0].dim_value -= 1
+    return model
+
+
 def _translate_block_quantize(
     inputs,
     block_size: int,
@@ -477,14 +509,16 @@ def _translate_block_quantize(
             "NVFP4 requires rank 2 or 3 and a fixed feature dimension divisible by the block size."
         )
     # Only the last dimension changes for block scales. ModelOpt requires all dimensions to be static.
-    op = dyn._OPSET
+    op: Any = dyn._OPSET
     values = dyn._cast(inputs, dyn._resolve_dtype(inputs, high_precision_dtype))
     scale = (
         op.Constant(value_float=1.0)
         if amax is None
         else op.Div(op.Cast(amax, to=onnxscript.ir.DataType.FLOAT), 448.0 * 6.0)
     )
-    quantized, scales = dyn._fp4_dynamic_quantize(values, scale, block_size)
+    # The Dynamo tracer returns mutable IR values despite ONNX Script's tensor annotations.
+    dynamic_quantize: Any = dyn._fp4_dynamic_quantize
+    quantized, scales = dynamic_quantize(values, scale, block_size)
     quantized.dtype = onnxscript.ir.DataType.FLOAT4E2M1
     quantized.shape = shape
     scales.dtype = onnxscript.ir.DataType.FLOAT8E4M3FN
