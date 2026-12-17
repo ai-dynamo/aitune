@@ -421,7 +421,12 @@ Notice that only tensors are tracked!
 
 By default during tuning, AITune operates in **strict mode** (`config.strict_mode=True`), which means `SampleMetadata` captures both tensors and non-tensor data (primitives, strings, etc.). This ensures different argument values create different execution graphs.
 
-However, when calling `SampleMetadata.from_inputs()` directly with `strict=False`, it only tracks tensors and ignores all other data types. This is useful when you only care about tensor shapes for optimization purposes.
+For list and dictionary subclasses, strict matching includes public instance attributes and initialized
+public `__slots__`, including inherited slots. For example, if `forward` multiplies a tensor by `state.scale`,
+setting the slot to `2` and then `3` selects separate graphs.
+
+With `strict=False`, changing that scalar alone reuses the same graph. Both modes track the concrete
+container type and tensors stored in public slots.
 
 **Strict mode** (`strict=True`) is useful for:
 
