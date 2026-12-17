@@ -3,11 +3,13 @@
 """Locator for an object in a nested structure."""
 
 import dataclasses
+import inspect
 import itertools
 from collections import UserDict
 from collections.abc import Generator, Iterable
 from enum import IntEnum
 from functools import cache, cached_property
+from types import MemberDescriptorType
 from typing import Any, ClassVar, cast
 
 import torch
@@ -315,7 +317,14 @@ class Locator:
         Yields:
             Public instance attributes using attribute access paths.
         """
-        for name, value in getattr(current, "__dict__", {}).items():
+        attributes = getattr(current, "__dict__", {})
+        slot_names = get_slot_names(type(current))
+        if slot_names:
+            attributes = dict(attributes)
+            for name in slot_names:
+                if not name.startswith("_") and hasattr(current, name):
+                    attributes[name] = getattr(current, name)
+        for name, value in attributes.items():
             if name.startswith("_"):
                 continue
             # Entries already expose the backing dictionary; aliases must not duplicate tensor inputs.
@@ -566,6 +575,27 @@ class Locator:
         """Unignore a type."""
         Locator._ignored_types.discard(cls)
         Locator._get_iter_handler.cache_clear()
+
+
+@cache
+def get_slot_names(cls: type) -> tuple[str, ...]:
+    """Find slots shared by input traversal and export reconstruction.
+
+    Inspect descriptors without invoking properties that shadow inherited slots.
+    Only names are cached because each instance can initialize different slots.
+
+    Args:
+        cls: Concrete input type.
+
+    Returns:
+        Visible slot names, including those inherited from base classes.
+    """
+    return tuple(
+        name
+        for base in cls.__mro__
+        for name, descriptor in vars(base).items()
+        if isinstance(descriptor, MemberDescriptorType) and inspect.getattr_static(cls, name) is descriptor
+    )
 
 
 @cache
