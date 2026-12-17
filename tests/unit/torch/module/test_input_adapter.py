@@ -6,12 +6,13 @@ import pickle
 from copy import deepcopy
 from pathlib import Path
 
+import onnx
 import pytest
 import torch
 from torch import nn
 
 from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
-from aitune.torch.libs.exporting import TorchExporter, prepare_tensor_export
+from aitune.torch.libs.exporting import ONNXExporter, TorchExporter, prepare_tensor_export
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
@@ -271,3 +272,44 @@ def test_export_sample_expands_both_shared_streams(tmp_path: Path):
     assert left.shape == right.shape == (2, 2, 3, 4)
     assert prepared_chunk.shape == (2, 1, 3, 4)
     assert all(stream.shape == (2, 1, 3, 4) for stream in history.streams)
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+@pytest.mark.parametrize("vary_batch", [False, True], ids=["single-sample", "varying-batch"])
+def test_legacy_onnx_export_preserves_shared_stream_length(tmp_path: Path, vary_batch: bool):
+    """Keep the inherited length symbolic and preserve any inferred batch axis.
+
+    Args:
+        tmp_path: Directory for recorded samples and the exported ONNX model.
+        vary_batch: Record a second batch size to exercise independently inferred axes.
+    """
+    model = AccumulateFeatures()
+    length = DynamicDim("history_length", min=1, max=6)
+    batch = BatchDim("batch", min=1, max=4)
+    recorder = RecordingModule(
+        model,
+        "legacy-history",
+        dynamic_shapes={("history", "streams", 0): (batch, length, 3, 4)},
+        cache_dir_resolver=lambda: tmp_path,
+    )
+
+    def sample(batch_size: int) -> tuple[torch.Tensor, FeatureHistory]:
+        history = FeatureHistory()
+        history.streams = [torch.ones(batch_size, 2, 3, 4), torch.zeros(batch_size, 2, 3, 4)]
+        return torch.ones(batch_size, 1, 3, 4), history
+
+    # Both streams have the same fixed observation. Only the first declares a dynamic length.
+    recorder(*sample(2))
+    if vary_batch:
+        recorder(*sample(3))
+    (graph,) = recorder.graph_specs
+    exporter = ONNXExporter(tmp_path / "history.onnx", use_dynamo=False)
+    exported = onnx.load(exporter.export(model, (sample(2), {}), graph))
+
+    _, left, right = exported.graph.input
+    left_dims = left.type.tensor_type.shape.dim
+    right_dims = right.type.tensor_type.shape.dim
+    assert left_dims[1].dim_param == right_dims[1].dim_param == length.name
+    if vary_batch:
+        assert right_dims[0].dim_param
+        assert right_dims[0].dim_param != length.name
