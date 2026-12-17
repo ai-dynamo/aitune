@@ -22,7 +22,11 @@ from aitune.torch.libs.exporting.patches.onnx import (
     register_legacy_symbolics,
     rewrite_onnx_model,
 )
-from aitune.torch.libs.exporting.preparation import TensorExportPreparation, prepare_tensor_export
+from aitune.torch.libs.exporting.preparation import (
+    TensorExportPreparation,
+    export_needs_named_inputs,
+    prepare_tensor_export,
+)
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
 from aitune.torch.utils.tensor import format_tensor_name
@@ -87,9 +91,12 @@ class ONNXExporter:
         logger.info("Exporting PyTorch module to ONNX: %s", self.output_path)
 
         try:
-            preparation = prepare_tensor_export(module, sample, graph_spec, device=device)
+            use_named_inputs = self.use_dynamo and export_needs_named_inputs()
+            preparation = prepare_tensor_export(
+                module, sample, graph_spec, device=device, use_named_inputs=use_named_inputs
+            )
             if self.use_dynamo:
-                self._export_dynamo(preparation, graph_spec, verbose)
+                self._export_dynamo(preparation, graph_spec, verbose, use_named_inputs=use_named_inputs)
             else:
                 self._export_trace(preparation, graph_spec, verbose)
             self.verify_model(self.output_path)
@@ -115,6 +122,8 @@ class ONNXExporter:
         preparation: TensorExportPreparation,
         graph_spec: GraphSpec,
         verbose: bool | None = None,
+        *,
+        use_named_inputs: bool,
     ) -> None:
         """Export, sort, and save the prepared adapter with Dynamo.
 
@@ -136,7 +145,7 @@ class ONNXExporter:
                 opset_version=self.opset_version,
                 input_names=input_names,
                 output_names=output_names,
-                dynamic_shapes=dynamic_shapes,
+                dynamic_shapes=dynamic_shapes["flat_inputs"] if use_named_inputs and dynamic_shapes else dynamic_shapes,
                 custom_translation_table=self.custom_translation_table | merge_dynamo_translations(),
                 verbose=verbose,
             )
