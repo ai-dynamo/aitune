@@ -602,6 +602,96 @@ def test_jit_first_proxy_forward_without_prior_restore_does_not_crash():
     assert inner._forward_hooks == patched._current_forward_hooks
 
 
+class _RaisingOnFlagModule(torch.nn.Module):
+    """Module whose forward raises when asked to, used to simulate a failing call."""
+
+    def __init__(self):
+        super().__init__()
+        self.linear = torch.nn.Linear(4, 4)
+
+    def forward(self, x, fail=False):
+        if fail:
+            raise RuntimeError("forward failed")
+        return self.linear(x)
+
+
+@pytest.mark.parametrize("failing_call", [0, 1], ids=["first_call", "recording_call"])
+def test_jit_hooks_and_patching_survive_forward_exception(failing_call):
+    """A forward that raises must not leave user hooks cleared or the module unpatched."""
+    config.mode = JITMode.TUNE_EAGER
+    config.min_samples = 10  # keep recording so no tuning runs
+    config.min_parameters = 0
+    with prepare_for_jit_tuning():
+        module = _RaisingOnFlagModule()
+
+    hooks_history = []
+    module.register_forward_pre_hook(lambda mod, args: hooks_history.append("pre_hook"))
+    module.register_forward_hook(lambda mod, args, output: hooks_history.append("forward_hook"))
+    x = torch.randn(2, 4)
+
+    for _ in range(failing_call):
+        module(x)
+    with pytest.raises(RuntimeError, match="forward failed"):
+        module(x, fail=True)
+    patched = PatchedModule.heads[0]
+    # The failed call must not be counted: only the successful calls before it are.
+    assert patched._call_count == failing_call
+
+    hooks_history.clear()
+    module(x)
+
+    assert hooks_history == ["pre_hook", "forward_hook"]
+    assert patched._state == ModuleState.RECORDING
+    assert patched._call_count == failing_call + 1
+    assert len(module._forward_pre_hooks) == 1
+    assert len(module._forward_hooks) == 1
+
+
+def test_jit_first_call_retry_keeps_child_under_parent(mocker, tmp_path):
+    """A first call that raises before reaching a child must not turn that child into a separate head on retry."""
+
+    class ParentWithChild(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.child = torch.nn.Linear(4, 4)
+
+        def forward(self, x, fail=False):
+            if fail:
+                raise RuntimeError("forward failed")
+            return self.child(x)
+
+    mocker.patch("aitune.torch.tune_data.reporting.config").cache_dir = tmp_path / "cache"
+    config.mode = JITMode.TUNE_EAGER
+    config.device = torch.device("cpu")
+    config.dry_run = True
+    config.dry_run_failure_probability = 0.0
+    config.detect_graph_breaks = False
+    config.min_samples = 1
+    config.min_parameters = 0
+    config.max_depth_level = 1
+    config.cache_dir = tmp_path / "jit-cache"
+    config.strategy = DummyTuneStrategy()
+
+    with prepare_for_jit_tuning():
+        model = ParentWithChild()
+
+    child_hook_calls = []
+    model.child.register_forward_hook(lambda mod, args, output: child_hook_calls.append("child_hook"))
+    x = torch.randn(2, 4)
+
+    with pytest.raises(RuntimeError, match="forward failed"):
+        model(x, fail=True)
+    model(x)  # retry records and tunes the parent
+
+    assert len(PatchedModule.heads) == 1
+    parent = PatchedModule.heads[0]
+    assert parent._state == ModuleState.TUNED
+
+    child_hook_calls.clear()
+    model(x)
+    assert child_hook_calls == ["child_hook"]
+
+
 def test_jit_tuning_backend_added_hooks():
     """Test that backend added hooks are preserved after a proxy forward."""
     hook_calls = []
