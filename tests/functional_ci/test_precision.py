@@ -120,4 +120,5 @@ def test_modelopt_nvfp4_linear(case, device: torch.device, tmp_path):
 
     backend = tensorrt_backend(quantization_config=TorchQuantizationConfig("NVFP4_DEFAULT_CFG"))
     value = torch.full((2, 128), 100_000.0 if reuse else 1.0, device=device, dtype=dtype)
-    run_lifecycle(backend, model_factory, value, tmp_path / "model.ait", FP16)
+    tolerance = Tolerance(rtol=0, atol=0.01) if case == "large-bias" else FP16
+    run_lifecycle(backend, model_factory, value, tmp_path / "model.ait", tolerance)
