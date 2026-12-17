@@ -48,12 +48,18 @@ def test_dynamo_export_rejects_int8_underflow_outside_inputs_and_weights(name):
 @requires_cuda
 @pytest.mark.skipif(Version(modelopt.__version__) < Version("0.48"), reason="Requires ModelOpt Dynamo translations")
 @pytest.mark.parametrize(
-    "preset, magnitude", [("INT8_DEFAULT_CFG", 1.0), ("FP8_DEFAULT_CFG", 1e-5), ("FP8_DEFAULT_CFG", 0.0)]
+    "preset, magnitude, dtype",
+    [
+        ("INT8_DEFAULT_CFG", 1.0, torch.float16),
+        ("FP8_DEFAULT_CFG", 1e-5, torch.float16),
+        ("FP8_DEFAULT_CFG", 0.0, torch.float16),
+        ("FP8_DEFAULT_CFG", 1.0, torch.bfloat16),
+    ],
 )
-def test_dynamo_export_dynamic_batch_and_nonzero_scales(preset, magnitude):
-    """Preserve symbolic batches and tiny FP8 activation scales on FP16 inputs."""
-    model = torch.nn.Sequential(torch.nn.Linear(128, 64, bias=False)).cuda().half().eval()
-    sample = torch.full((2, 128), magnitude, device="cuda", dtype=torch.float16)
+def test_dynamo_export_dynamic_batch_and_nonzero_scales(preset, magnitude, dtype):
+    """Preserve symbolic batches and compute FP8 scales in FP32 for FP16 and BF16 inputs."""
+    model = torch.nn.Sequential(torch.nn.Linear(128, 64, bias=False)).cuda().to(dtype).eval()
+    sample = torch.full((2, 128), magnitude, device="cuda", dtype=dtype)
     quantizer = TorchQuantizer(use_dynamo=True)
     quantized = quantizer.quantize(model, [((sample,), {})], TorchQuantizationConfig(preset))
     program = torch.onnx.export(
@@ -72,8 +78,8 @@ def test_dynamo_export_dynamic_batch_and_nonzero_scales(preset, magnitude):
     values = [onnx.numpy_helper.to_array(t) for t in graph.initializer if t.name in scales]
     assert len(values) == 2 and all((value > 0).all() for value in values)
     if preset == "FP8_DEFAULT_CFG":
-        expected = (magnitude or 1.0) / 448
-        assert any(value.item() == pytest.approx(expected, rel=2e-3) for value in values)
+        expected = float(torch.tensor(magnitude or 1.0, dtype=dtype)) / 448
+        assert any(value.item() == pytest.approx(expected) for value in values)
 
 
 @requires_cuda

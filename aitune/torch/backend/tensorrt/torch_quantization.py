@@ -342,7 +342,7 @@ def _translate_quantize_op(
     block_size: int | None = None,
     axis: int | None = None,
 ):
-    """Adapt ModelOpt's Dynamo translation for symbolic INT8 inputs and FP16 activation scales."""
+    """Adapt ModelOpt's Dynamo translation for symbolic INT8 inputs and FP8 scale precision."""
     import modelopt.torch.quantization._dynamo_onnx as dyn
     import onnx_ir as ir
     import onnxscript
@@ -365,7 +365,7 @@ def _translate_quantize_op(
         amax = op.Cast(amax, to=ir.DataType.FLOAT)
         amax = op.Where(op.LessOrEqual(amax, 448.0 / torch.finfo(torch.float32).max), 1.0, amax)
         amax.shape = shape
-        if inputs.dtype == ir.DataType.FLOAT16:
+        if inputs.dtype in (ir.DataType.FLOAT16, ir.DataType.BFLOAT16):
             output = dyn._translate_quantize_op(op.Cast(inputs, to=ir.DataType.FLOAT), amax, *args)
             return op.Cast(output, to=inputs.dtype)
     return dyn._translate_quantize_op(inputs, amax, *args)
