@@ -394,6 +394,19 @@ def _export_compiled_model(module: torch.fx.GraphModule) -> ExportedProgram:
 
 
 def _save_exported_program(program: ExportedProgram, path: Path, pickle_protocol: int) -> None:
+    """Save a Torch-TensorRT exported program to disk.
+
+    On PyTorch 2.9, modify `program.graph_signature` and `program.state_dict` in place
+    to save integer parameters as persistent buffers.
+
+    Args:
+        program: Exported program to save.
+        path: Destination artifact path.
+        pickle_protocol: Pickle protocol used for serialization.
+
+    Raises:
+        OSError: If the artifact cannot be written.
+    """
     if is_torch_version(2, 9):
         # PyTorch 2.9 reloads parameters with requires_grad=True (pytorch/pytorch#164290).
         for spec in program.graph_signature.input_specs:
