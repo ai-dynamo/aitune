@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 import torch.nn as nn
+from torchao.quantization import Int8WeightOnlyConfig, quantize_
 
 from aitune.records import BoundedTensorSpec, DeploymentArtifact, DType, RuntimeConfig
 from aitune.torch.backend import ArtifactPath
@@ -307,6 +308,52 @@ def test_call_effects_capture_exception_does_not_fail_backend_build(mocker, tmp_
     assert backend.is_active
     with pytest.raises(RuntimeError, match="capture failed"):
         backend.artifact()
+
+
+def test_build_can_offload_torchao_weights_after_export(mocker, tmp_path):
+    model = nn.Sequential(nn.Linear(64, 64)).eval()
+    quantize_(model, Int8WeightOnlyConfig())
+    weight = model[0].weight
+    samples = [((torch.randn(2, 64),), {})]
+    mocker.patch.object(torch._inductor, "aoti_compile_and_package", side_effect=_fake_aoti_compile)
+    mocker.patch.object(torch._inductor, "aoti_load_package", return_value=Mock())
+
+    TorchInductorAotBackend().build(
+        model,
+        _graph_spec_for(model, samples),
+        make_sample_store(samples, tmp_path),
+        device=torch.device("cpu"),
+        cache_dir=tmp_path,
+    )
+
+    assert model[0].weight is weight
+    model.to("meta")
+    assert model[0].weight.is_meta
+
+
+def test_build_restores_shared_torchao_weight_when_export_fails(mocker, tmp_path):
+    model = nn.Sequential(nn.Linear(64, 64), nn.Linear(64, 64)).eval()
+    quantize_(model, Int8WeightOnlyConfig())
+    weight = model[0].weight
+    model[1].weight = weight
+    samples = [((torch.randn(2, 64),), {})]
+
+    def fail_export(*args, **kwargs):
+        assert model[0].weight is model[1].weight
+        assert model[0].weight is not weight
+        raise RuntimeError("export failed")
+
+    mocker.patch("torch.export.export", side_effect=fail_export)
+    with pytest.raises(RuntimeError, match="export failed"):
+        TorchInductorAotBackend().build(
+            model,
+            _graph_spec_for(model, samples),
+            make_sample_store(samples, tmp_path),
+            device=torch.device("cpu"),
+            cache_dir=tmp_path,
+        )
+
+    assert model[0].weight is model[1].weight is weight
 
 
 def test_build_delegates_placement_preserving_module_operations(mocker, tmp_path):

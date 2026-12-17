@@ -4,6 +4,7 @@
 
 import itertools
 import logging
+import random
 from collections import OrderedDict
 from collections.abc import Callable
 from copy import deepcopy
@@ -21,7 +22,7 @@ from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSigna
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.module.sample_metadata import SampleMetadata
-from aitune.torch.module.sample_store import SampleStore
+from aitune.torch.module.sample_store import Sample, SampleStore
 
 INPUT_METADATA_PREFIX = "input"
 OUTPUT_METADATA_PREFIX = "output"
@@ -40,6 +41,7 @@ class RecordingModule:
         dynamic_shapes: DynamicShapes | None = None,
         *,
         cache_dir_resolver: Callable[[], Path],
+        record_calibration_samples: bool = False,
     ) -> None:
         """Initialize BaseModule.
 
@@ -49,6 +51,7 @@ class RecordingModule:
             config: Configuration for the module, if not provided, global config is used.
             dynamic_shapes: Explicit input shape definitions.
             cache_dir_resolver: Callable that resolves the cache directory for this module.
+            record_calibration_samples: Whether to record samples for backends that calibrate.
         """
         super().__init__()
         if not isinstance(module, torch.nn.Module):
@@ -61,8 +64,10 @@ class RecordingModule:
         self._forward_signature = ForwardSignature.from_callable(module.forward)
         self._dynamic_shapes = dynamic_shapes or {}
         self._cache_dir_resolver = cache_dir_resolver
+        self._record_calibration_samples = record_calibration_samples
 
         self._samples: dict[SampleMetadata, SampleStore] = {}
+        self._calibration: dict[SampleMetadata, _CalibrationReservoir] = {}
         self._graph_specs: OrderedDict[SampleMetadata, GraphSpec] = OrderedDict()
         self._graphs_counter = itertools.count()
 
@@ -121,6 +126,10 @@ class RecordingModule:
         if len(samples) < self._config.max_num_samples_stored:
             samples.append((sample_args, sample_kwargs))
 
+        reservoir = self._calibration.get(inputs_metadata)
+        if reservoir is not None:
+            reservoir.offer((sample_args, sample_kwargs))
+
         return outputs
 
     @property
@@ -132,14 +141,6 @@ class RecordingModule:
     def forward_signature(self) -> ForwardSignature:
         """Get the forward signature used to normalize inputs."""
         return self._forward_signature
-
-    @property
-    def is_ready_for_optimization(self) -> bool:
-        """Check if the module is ready for tuning.
-
-        All graphs would have proper amount of samples.
-        """
-        return all(len(samples) >= self._config.min_num_samples for samples in self._samples.values())
 
     @property
     def graph_specs(self) -> list[GraphSpec]:
@@ -187,7 +188,13 @@ class RecordingModule:
         graph_cache_dir = self._cache_dir_resolver() / graph_name
         # Samples must remain isolated because tuning writes backend artifacts
         # alongside the samples directory in the graph cache directory.
-        self._samples[inputs_metadata] = SampleStore.create(graph_cache_dir, "samples")
+        samples = SampleStore.create(graph_cache_dir, "samples")
+        if self._record_calibration_samples:
+            capacity = self._config.max_num_calibration_samples
+            calibration_store = SampleStore.create(graph_cache_dir, "calibration_samples")
+            samples.calibration = calibration_store
+            self._calibration[inputs_metadata] = _CalibrationReservoir(calibration_store, capacity)
+        self._samples[inputs_metadata] = samples
 
     def _resolve_and_validate_dynamic_shapes(self, inputs_metadata: SampleMetadata) -> DynamicShapes:
         """Match explicit shape definitions to tensors in a recorded sample.
@@ -269,3 +276,23 @@ class RecordingModule:
                 "Cannot copy model inputs. Model is not in no_grad mode. "
                 "Tip: you can use \n---\nwith torch.no_grad():\n    model()\n---\ncontext manager to fix this."
             ) from e
+
+
+class _CalibrationReservoir:
+    """Keep a uniform random sample of a graph's calls with a fixed seed (reservoir sampling)."""
+
+    def __init__(self, store: SampleStore, capacity: int | float) -> None:
+        self._store = store
+        self._capacity = capacity
+        self._calls_seen = 0
+        self._random = random.Random(0)
+
+    def offer(self, sample: Sample) -> None:
+        """Record ``sample`` with the probability that keeps every call equally likely."""
+        if self._calls_seen < self._capacity:
+            self._store.append(sample)
+        else:
+            index = self._random.randrange(self._calls_seen + 1)
+            if index < self._capacity:
+                self._store.replace(index, sample)
+        self._calls_seen += 1

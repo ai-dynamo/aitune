@@ -4,6 +4,7 @@
 
 import re
 
+import pytest
 import torch
 
 from aitune.torch.jit.config import JITMode, config
@@ -103,3 +104,44 @@ def test_jit_inspect_module_hooks(torch_device):
     assert re.match(r".*TestNet.*state=inspect.*call_count=2", sink.output[1])
     assert re.match(r".*Linear.*state=inspect.*call_count=2", sink.output[2])
     assert re.match(r".*Linear.*state=inspect.*call_count=2", sink.output[3])
+
+
+class TiedNet(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.linear1 = torch.nn.Linear(10, 10)
+        self.linear2 = torch.nn.Linear(10, 10)
+        self.linear2.weight = self.linear1.weight
+
+    def forward(self, x):
+        return self.linear2(self.linear1(x))
+
+
+def _report_stats(path) -> tuple[str, str]:
+    content = path.read_text(encoding="utf-8")
+    modules = re.search(r'stat-number">([^<]*)</span>\s*<span class="stat-label">Modules', content)
+    parameters = re.search(r'stat-number">([^<]*)</span>\s*<span class="stat-label">Parameters', content)
+    assert modules is not None
+    assert parameters is not None
+    return modules.group(1), parameters.group(1)
+
+
+@pytest.mark.parametrize(
+    ("net_class", "expected_parameters"),
+    [(TestNet, "220"), (TiedNet, "120")],
+    ids=["nested", "shared-weight"],
+)
+def test_jit_inspect_report_counts_each_parameter_once(tmp_path, net_class, expected_parameters):
+    config.mode = JITMode.INSPECT
+    config.detect_graph_breaks = False
+    config.max_depth_level = 2
+
+    with prepare_for_jit_tuning():
+        net = net_class()
+
+    net(torch.randn(2, 10))
+
+    assert sum(p.numel() for p in net.parameters()) == int(expected_parameters)
+    report = tmp_path / "report.html"
+    InspectModule.save_report(report, "net")
+    assert _report_stats(report) == ("3", expected_parameters)

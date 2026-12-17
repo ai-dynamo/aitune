@@ -209,6 +209,58 @@ def test_torchao_backend_build(quantization, dtype, model, sample_data, torch_de
     do_test_backend(backend, dtype, model, sample_data, torch_device, tmp_path)
 
 
+@pytest.mark.parametrize("mode", ["max-autotune", "reduce-overhead", "max-autotune-no-cudagraphs", "default", None])
+@pytest.mark.parametrize("supports_cloning", [True, False])
+def test_torchao_compile_options_preserve_live_outputs(mocker, mode, supports_cloning):
+    """Keep the preset intact except for the options needed to protect retained outputs.
+
+    Args:
+        mocker: Pytest mock fixture.
+        mode: Requested compile mode.
+        supports_cloning: Whether Inductor can copy live outputs before replay.
+    """
+    cloning = "triton.cudagraph_trees_generation_cloning"
+    mocker.patch(
+        "aitune.torch.backend.torchao_backend.list_options", return_value=[cloning] if supports_cloning else []
+    )
+    backend = TorchAOBackend(TorchAOBackendConfig(quantization="int8wo", mode=mode))
+    expected = torch._inductor.list_mode_options(mode or "default").copy()
+    if mode in ("max-autotune", "reduce-overhead"):
+        if supports_cloning:
+            expected[cloning] = "user_visible"
+        else:
+            expected["triton.cudagraphs"] = False
+
+    assert backend._compile_options() == expected
+
+
+@requires_cuda
+def test_torchao_retained_outputs_match_eager(torch_device, tmp_path):
+    """Keep earlier results alive across CUDA graph replays with the default compile mode.
+
+    Args:
+        torch_device: CUDA device for the model and inputs.
+        tmp_path: Temporary backend cache directory.
+    """
+    model = nn.Linear(64, 64, device=torch_device).eval()
+    # Use TF32-exact weights so the test measures output retention, not matmul precision.
+    nn.init.eye_(model.weight)
+    inputs = [torch.full((1, 64), float(value), device=torch_device) for value in range(4)]
+    with torch.no_grad():
+        expected = [model(x) for x in inputs]
+
+    # Isolate output ownership from quantization error.
+    config = TorchAOBackendConfig(quantization="int8wo", filter_fn=lambda _module, _name: False)
+    samples = [((inputs[0],), {})]
+    backend = build_backend(TorchAOBackend(config), torch.float32, model, samples, torch_device, tmp_path)
+    try:
+        outputs = [backend.infer(x) for x in inputs]
+        for output, reference in zip(outputs, expected, strict=True):
+            torch.testing.assert_close(output, reference)
+    finally:
+        backend.deactivate()
+
+
 @requires_cuda
 def test_torchao_releases_source_memory_before_quantization(mocker, model, sample_data, torch_device, tmp_path):
     import aitune.torch.utils.module as module_utils

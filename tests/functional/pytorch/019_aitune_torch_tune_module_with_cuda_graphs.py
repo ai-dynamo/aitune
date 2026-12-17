@@ -28,10 +28,11 @@ class AddOneModule(torch.nn.Module):
 
 
 # Retain one tuning sample per static profile, restoring the global setting afterward.
-@patch.object(global_config, "max_num_samples_stored", len(BATCH_SIZES))
+@patch.dict(vars(global_config))
 def test_custom_module_with_cuda_graphs():
     """Test custom module with TensorRT backend using CUDA graphs for optimized inference."""
     # given
+    global_config.max_num_samples_stored = len(BATCH_SIZES)
     device = torch.device("cuda")
 
     model = AddOneModule()

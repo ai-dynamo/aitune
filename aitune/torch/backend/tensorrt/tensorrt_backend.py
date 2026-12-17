@@ -121,7 +121,12 @@ class TensorRTBackendConfig(BackendConfig):
     cuda_graph_cache_policy: CudaGraphCachePolicy = "lfu"
 
     def __post_init__(self):
-        """Validate the graph cache capacity and policy."""
+        """Validate the export opset and graph cache settings."""
+        if self.use_modelopt_translation:
+            if self.opset_version is None:
+                self.opset_version = 23
+            elif self.opset_version < 23:
+                raise ValueError("ModelOpt Dynamo export requires ONNX opset 23 or higher.")
         if (
             isinstance(self.max_cuda_graphs, bool)
             or not isinstance(self.max_cuda_graphs, int)
@@ -130,6 +135,15 @@ class TensorRTBackendConfig(BackendConfig):
             raise ValueError("max_cuda_graphs must be a positive integer")
         if self.cuda_graph_cache_policy not in ("lru", "lfu"):
             raise ValueError("cuda_graph_cache_policy must be 'lru' or 'lfu'")
+
+    @property
+    def use_modelopt_translation(self) -> bool:
+        """Whether to translate ModelOpt quantization operators during Dynamo export."""
+        return (
+            self.use_dynamo
+            and isinstance(self.quantization_config, TorchQuantizationConfig)
+            and self.quantization_config.supports_dynamo_translation
+        )
 
     @classmethod
     def from_dict(cls, data: dict) -> "TensorRTBackendConfig":
@@ -255,6 +269,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         self._output_allocator = None
         self._output_input_aliases: dict[str, str] = {}
         self._aliased_outputs: dict[str, torch.Tensor] = {}
+        self._empty_input_buffers: dict[str, torch.Tensor] = {}
         self._trt_runtime = None
         self._trt_optimization_profiles: list[Profile] = []
 
@@ -269,6 +284,18 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
     def describe(self) -> str:
         """Returns the description of the backend."""
         return f"{self.__class__.__name__}({self._config.describe()})"
+
+    def calibrates(self) -> bool:
+        """Return whether this backend calibrates on recorded samples."""
+        config = self._config.quantization_config
+        if isinstance(config, ONNXQuantizationConfig) and config.calibration_method == "rtn_dq":
+            # rtn_dq sets weight scales from the weights alone; it never reads the samples.
+            return False
+        if isinstance(config, ONNXAutoCastConfig):
+            # ModelOpt reads autocast calibration data as one batch that must match the ONNX input shape,
+            # so autocast keeps using the stored samples.
+            return False
+        return config is not None
 
     def artifact(self) -> DeploymentArtifact:
         """Create the deployment record on request, including after deactivation."""
@@ -356,11 +383,16 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             # A previous graph or backend candidate may have offloaded this shared module to CPU.
             move_module_to_device(module, self.device)
 
+        calibration_samples = self._select_calibration_samples(samples)
         quantization_config = self._config.quantization_config
         if isinstance(quantization_config, TorchQuantizationConfig):
-            engine_path = self._build_modelopt_torch(module, graph_spec, samples, cache_dir, quantization_config)
+            engine_path = self._build_modelopt_torch(
+                module, graph_spec, samples, cache_dir, quantization_config, calibration_samples=calibration_samples
+            )
         elif isinstance(quantization_config, ONNXQuantizationConfig):
-            engine_path = self._build_modelopt_onnx(module, graph_spec, samples, cache_dir, quantization_config)
+            engine_path = self._build_modelopt_onnx(
+                module, graph_spec, samples, cache_dir, quantization_config, calibration_samples=calibration_samples
+            )
         elif isinstance(quantization_config, ONNXAutoCastConfig):
             engine_path = self._build_modelopt_onnx_autocast(
                 module, graph_spec, samples, cache_dir, quantization_config
@@ -381,6 +413,28 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         return self
 
+    def _select_calibration_samples(self, samples: SampleStore) -> SampleStore:
+        """Use the calibration store when available for a calibrating backend."""
+        if not self.calibrates():
+            return samples
+
+        if samples.calibration is None:
+            logger.warning(
+                "No separate calibration samples were recorded. Calibrating on %d stored sample(s). "
+                "For a separate calibration set, pass the quantizing strategy to `ait.Module` or `ait.wrap` "
+                "before recording in AOT mode.",
+                len(samples),
+            )
+            return samples
+
+        if len(samples.calibration) == 1:
+            logger.warning(
+                "Calibrating on 1 sample, so the static quantization scales may not fit other inputs. "
+                "Set `max_num_calibration_samples` above 1 before recording and record more than one call, for example "
+                "with `module.enable_recording(force=True)` and `ait.tune`."
+            )
+        return samples.calibration
+
     def _build_modelopt_torch(
         self,
         module: nn.Module,
@@ -388,6 +442,8 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         samples: Sequence[Sample],
         cache_dir: Path,
         quantization_config: TorchQuantizationConfig,
+        *,
+        calibration_samples: Sequence[Sample],
     ) -> Path:
         """Build the TensorRT model  ModelOpt torch quantization.
 
@@ -400,15 +456,16 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             samples: Recorded samples for the model.
             cache_dir (Path): The cache directory to store the TensorRT model.
             quantization_config (TorchQuantizationConfig): The quantization configuration.
+            calibration_samples: Samples used only for ModelOpt calibration.
 
         """
         try:
             step = TensorRTBuildStep.MODELOPT_TORCH_QUANTIZATION
             with annotate(step.annotation), self._track_build_step(step):
-                torch_quantizer = TorchQuantizer()
+                torch_quantizer = TorchQuantizer(use_dynamo=self._config.use_modelopt_translation)
                 module = torch_quantizer.quantize(
                     module=module,
-                    sample=samples[0],
+                    samples=calibration_samples,
                     config=quantization_config,
                 )
 
@@ -452,6 +509,8 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         samples: Sequence[Sample],
         cache_dir: Path,
         quantization_config: ONNXQuantizationConfig,
+        *,
+        calibration_samples: Sequence[Sample],
     ) -> Path:
         """Build the TensorRT model ModelOpt ONNX quantization.
 
@@ -464,6 +523,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             samples: Recorded samples for the model.
             cache_dir (Path): The cache directory to store the TensorRT model.
             quantization_config (ONNXQuantizationConfig): The quantization configuration.
+            calibration_samples: Samples used only for ModelOpt calibration.
         """
         try:
             onnx_path = self._export_onnx(module, graph_spec, samples[0], cache_dir)
@@ -483,7 +543,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                     input_onnx_path=onnx_path,
                     output_path=onnx_path_quantized,
                     config=quantization_config,
-                    samples=samples,
+                    samples=calibration_samples,
                     graph_spec=graph_spec,
                 )
                 result["onnx_size_bytes"] = onnx_path_quantized.stat().st_size
@@ -596,12 +656,18 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             if isinstance(module, OnnxModule):
                 path, size = (Path(module.path), module.path.stat().st_size)
             else:
+                translations = (
+                    TorchQuantizer.dynamo_translations(module) if self._config.use_modelopt_translation else None
+                )
                 exporter = ONNXExporter(
                     use_dynamo=self._config.use_dynamo,
                     opset_version=self._config.opset_version,
                     output_path=path,
+                    custom_translation_table=translations,
                 )
                 exporter.export(module=module, sample=sample, graph_spec=graph_spec, device=self._device)
+                if translations and torch.ops.tensorrt.dynamic_block_quantize_op.default in translations:
+                    TorchQuantizer.pack_nvfp4_weights(path)
                 size = path.stat().st_size
 
             result["onnx_size_bytes"] = size
@@ -906,6 +972,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             if self._cuda_stream is not None:
                 self._cuda_stream.synchronize()
             self._cuda_graphs.clear()
+            self._empty_input_buffers.clear()
             with contextlib.ExitStack() as stack:
                 if self._context:
                     stack.enter_context(self._context)
@@ -1084,13 +1151,33 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 )
             logger.debug("Set input shape for %s successfully", name)
 
-            success = self._context.set_tensor_address(name, tensor.data_ptr())
+            success = self._context.set_tensor_address(name, self._input_address(name, tensor))
             if not success:
                 raise RuntimeError(f"TensorRT rejected the address for input {name!r}")
             logger.debug("Set tensor address for %s successfully", name)
             bound_inputs[name] = tensor
 
         self._bind_aliased_outputs(bound_inputs)
+
+    def _input_address(self, name: str, tensor: torch.Tensor) -> int:
+        """Return the TensorRT binding address for an input and any output that aliases it.
+
+        Args:
+            name: Engine input name.
+            tensor: Input tensor on the execution device.
+
+        Returns:
+            A non-null device address valid through CUDA graph replay.
+        """
+        address = tensor.data_ptr()
+        if address:
+            return address
+
+        # TensorRT treats a null address as an unbound input even for empty tensors.
+        # Keep a distinct address per input until all captured graphs are released.
+        if name not in self._empty_input_buffers:
+            self._empty_input_buffers[name] = tensor.new_empty((1,))
+        return self._empty_input_buffers[name].data_ptr()
 
     def _bind_aliased_outputs(self, bound_inputs: dict[str, torch.Tensor]) -> None:
         """Bind aliased outputs to the addresses of their corresponding inputs."""
@@ -1099,7 +1186,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             tensor = bound_inputs.get(input_name)
             if tensor is None:
                 raise RuntimeError(f"Aliased TensorRT output {output_name!r} refers to missing input {input_name!r}")
-            success = self._context.set_tensor_address(output_name, tensor.data_ptr())
+            success = self._context.set_tensor_address(output_name, self._input_address(input_name, tensor))
             if not success:
                 raise RuntimeError(
                     f"TensorRT rejected aliased address for output {output_name!r} and input {input_name!r}"

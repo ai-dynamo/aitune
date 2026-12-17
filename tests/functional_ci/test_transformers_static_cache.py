@@ -12,14 +12,23 @@ from transformers import StaticCache, StaticLayer
 from transformers.models.llama import LlamaConfig
 
 import aitune.torch as ait
-from aitune.torch.backend import Backend, TensorRTBackend, TorchTensorRTAotBackend, TorchTensorRTJitBackend
+from aitune.torch.backend import (
+    Backend,
+    ONNXRuntimeBackend,
+    TensorRTBackend,
+    TorchTensorRTAotBackend,
+    TorchTensorRTJitBackend,
+)
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
-from aitune.torch.task.correctness import CorrectnessTensorShapeError
 from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.known_failures import (
+    TORCH_TENSORRT_STATIC_CACHE_AOT_XFAIL,
+    TORCH_TENSORRT_STATIC_CACHE_JIT_XFAIL,
+)
 from tests.functional_ci.lifecycle import Tolerance, pinned_strategy
 from tests.functional_ci.models import seeded
 
@@ -29,16 +38,6 @@ HEAD_DIM = 32
 DECODE_STEPS = 3
 # The projection and cache scaling differ from eager by up to 0.00176 on the CI runner.
 TENSORRT_CACHE_TOLERANCE = Tolerance(rtol=3e-3, atol=3e-3)
-TORCH_TENSORRT_JIT_XFAIL = pytest.mark.xfail(
-    reason="Torch-TensorRT JIT loses consecutive StaticCache updates; related upstream fix: pytorch/TensorRT#4894",
-    raises=(AssertionError, CorrectnessTensorShapeError),
-    strict=True,
-)
-TORCH_TENSORRT_AOT_XFAIL = pytest.mark.xfail(
-    reason="Torch-TensorRT AOT fails scalar StaticCache cumulative_length execution or serialization (aitune#188)",
-    raises=(RuntimeError, IndexError, AssertionError),
-    strict=True,
-)
 
 
 class StaticCacheModel(nn.Module):
@@ -59,7 +58,10 @@ class StaticCacheModel(nn.Module):
 @pytest.mark.matrix("aot_tuning.models.transformers-static-cache-{cache_state}")
 @with_backends(
     "base",
-    marks={"torch-tensorrt-aot": TORCH_TENSORRT_AOT_XFAIL, "torch-tensorrt-jit": TORCH_TENSORRT_JIT_XFAIL},
+    marks={
+        "torch-tensorrt-aot": TORCH_TENSORRT_STATIC_CACHE_AOT_XFAIL,
+        "torch-tensorrt-jit": TORCH_TENSORRT_STATIC_CACHE_JIT_XFAIL,
+    },
 )
 @pytest.mark.parametrize("cache_state", ["lazy", "initialized"])
 def test_static_cache_aot(case: BackendCase, device: torch.device, tmp_path: Path, cache_state: str):
@@ -103,7 +105,10 @@ def test_static_cache_aot(case: BackendCase, device: torch.device, tmp_path: Pat
 @pytest.mark.matrix("jit_tuning.models.transformers-static-cache-{cache_state}")
 @with_backends(
     "base",
-    marks={"torch-tensorrt-aot": TORCH_TENSORRT_AOT_XFAIL, "torch-tensorrt-jit": TORCH_TENSORRT_JIT_XFAIL},
+    marks={
+        "torch-tensorrt-aot": TORCH_TENSORRT_STATIC_CACHE_AOT_XFAIL,
+        "torch-tensorrt-jit": TORCH_TENSORRT_STATIC_CACHE_JIT_XFAIL,
+    },
 )
 @pytest.mark.parametrize("cache_state", ["lazy", "initialized"])
 def test_static_cache_jit(case: BackendCase, device: torch.device, cache_state: str):
@@ -165,7 +170,7 @@ def _record_updates(model: Callable, value: torch.Tensor, cache_state: str) -> d
 
 
 def _cache_tolerance(backend: Backend, default: Tolerance) -> Tolerance:
-    if isinstance(backend, (TensorRTBackend, TorchTensorRTAotBackend, TorchTensorRTJitBackend)):
+    if isinstance(backend, (ONNXRuntimeBackend, TensorRTBackend, TorchTensorRTAotBackend, TorchTensorRTJitBackend)):
         return TENSORRT_CACHE_TOLERANCE
     return default
 

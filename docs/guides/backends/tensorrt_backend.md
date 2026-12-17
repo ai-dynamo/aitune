@@ -252,7 +252,11 @@ config = TensorRTBackendConfig(
 
 # ONNX quantization
 config = TensorRTBackendConfig(
-    quantization_config=ONNXQuantizationConfig(precision="int8", calibration_method="max"),
+    quantization_config=ONNXQuantizationConfig(
+        precision="int8",
+        calibration_method="max",
+        modelopt_kwargs={"nodes_to_exclude": [".*time_embedder.*"]},
+    ),
 )
 
 # or
@@ -263,7 +267,70 @@ config = TensorRTBackendConfig(
 )
 ```
 
-For current ModelOpt preset names and version-specific support, use the Model Optimizer [documentation](https://github.com/NVIDIA/Model-Optimizer) for the installed version instead of copying preset lists into AITune docs.
+**ONNX.** Use `modelopt_kwargs` to pass additional options to [ModelOpt's ONNX quantizer](https://nvidia.github.io/Model-Optimizer/reference/generated/modelopt.onnx.quantization.quantize.html).
+In the INT8 example above, `nodes_to_exclude` uses a regular expression to skip quantization for
+ONNX nodes whose names contain `time_embedder`. Check the node names in the exported graph, as
+they can differ from PyTorch module names.
+
+To skip nodes during INT4 quantization, use `nodes_to_exclude`. With `calibration_method="rtn_dq"`,
+this requires ModelOpt 0.35.0 or later. ModelOpt 0.33.0 through 0.47.1 ignore `op_types_to_exclude` for INT4.
+
+Set `precision` and `calibration_method` directly on `ONNXQuantizationConfig`. AITune rejects
+overrides for `quantize_mode`, `calibration_method`, model paths and calibration inputs in `modelopt_kwargs`.
+
+**PyTorch.** `TorchQuantizationConfig` accepts a ModelOpt preset name or a configuration dictionary.
+For example, to [skip specific layers](https://nvidia.github.io/Model-Optimizer/guides/_quant_cfg.html#skipping-specific-layers),
+copy the FP8 preset and append the exclusion last so it takes precedence over earlier matching rules.
+
+```python
+from copy import deepcopy
+
+import modelopt.torch.quantization as mtq
+
+custom = deepcopy(mtq.FP8_DEFAULT_CFG)
+custom["quant_cfg"].append({"quantizer_name": "*time_embedder*", "enable": False})
+config = TensorRTBackendConfig(quantization_config=TorchQuantizationConfig(quantization_config=custom))
+```
+
+For ModelOpt versions before 0.44, use `custom["quant_cfg"]["*time_embedder*"] = {"enable": False}` instead of appending a rule.
+
+With ModelOpt 0.48 or newer, Dynamo export for PyTorch INT8, FP8, and NVFP4 quantization defaults to
+ONNX opset 23 and rejects lower opsets.
+
+For NVFP4 linear layers, the batch and sequence dimensions can vary. Use rank 2 or 3 inputs
+with a fixed last dimension divisible by 16. Use max calibration for weights because ModelOpt
+recomputes scales from the original weights when packing them for TensorRT.
+
+### Choosing sample limits for calibration
+
+For ModelOpt calibration, pass the quantizing strategy to `ait.Module` or `ait.wrap` before recording.
+Each limit applies **per execution graph** and accepts a positive integer or `float("inf")` for all calls.
+Each call counts as one sample, even if it contains a batch.
+
+| Setting | Default | What AITune keeps |
+| --- | ---: | --- |
+| `max_num_samples_stored` | 1 | The first calls for correctness checks, warmup and sample-based TensorRT profiles. Backends can include these samples in checkpoints. |
+| `max_num_calibration_samples` | 100 | A separate sample of calls for calibration only. These inputs use disk space in the tuning cache and are excluded from checkpoints. |
+
+By default, if a graph runs 200 times, AITune keeps the first call for regular use and randomly
+selects 100 calls for calibration using a fixed seed. AITune still observes every call for graph discovery.
+
+More samples can improve calibration accuracy by covering a wider range of activations, but they
+use more disk space in `AITUNE_CACHE_DIR` and can increase host memory use and tuning time.
+
+```python
+import aitune.torch as ait
+
+# Keep more calls for calibration without increasing warmup or checkpoint size.
+ait.config.max_num_calibration_samples = 128
+```
+
+With JIT tuning or a strategy supplied only at `Module.tune(strategy=...)`, TensorRT warns and
+calibrates on regular samples. ONNX autocast always uses regular samples because it requires a
+single batch matching the ONNX input shape. The weight-only `rtn_dq` method skips calibration.
+
+To apply a new limit to a tuned module, call `module.enable_recording(force=True)` and run `ait.tune`
+again. This keeps the original strategy. To change strategies, wrap the model again.
 
 ### enable_tf32
 

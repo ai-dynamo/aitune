@@ -148,13 +148,6 @@
       "severity": "error"
     },
     {
-      "column": 55,
-      "path": "aitune/torch/backend/tensorrt/onnx_quantization.py",
-      "name": "bad-assignment",
-      "concise_description": "`dict[str, ndarray]` is not assignable to dict key `calibration_data` with type `Literal['awq_clip', 'awq_full', 'awq_lite', 'entropy', 'fp8', 'int4', 'int8', 'max', 'rtn_dq'] | str | None`",
-      "severity": "error"
-    },
-    {
       "column": 21,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
@@ -358,13 +351,6 @@
       "severity": "error"
     },
     {
-      "column": 67,
-      "path": "aitune/torch/backend/tensorrt/torch_quantization.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['dynamic']` is not assignable to parameter `value` with type `Module | Tensor` in function `torch.nn.modules.module.Module.__setattr__`",
-      "severity": "error"
-    },
-    {
       "column": 21,
       "path": "aitune/torch/backend/tensorrt/torch_quantization.py",
       "name": "missing-attribute",
@@ -376,13 +362,6 @@
       "path": "aitune/torch/backend/tensorrt/torch_quantization.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `Module` has no attribute `_trt_high_precision_dtype`",
-      "severity": "error"
-    },
-    {
-      "column": 72,
-      "path": "aitune/torch/backend/tensorrt/torch_quantization.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['Half']` is not assignable to parameter `value` with type `Module | Tensor` in function `torch.nn.modules.module.Module.__setattr__`",
       "severity": "error"
     },
     {
@@ -558,27 +537,6 @@
       "path": "aitune/torch/backend/torchao_backend.py",
       "name": "unbound-name",
       "concise_description": "`NVFP4DynamicActivationNVFP4WeightConfig` may be uninitialized",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "aitune/torch/backend/torchao_backend.py",
-      "name": "bad-assignment",
-      "concise_description": "`Literal['fp8dq', 'fp8wo', 'int8dq', 'int8wo', 'mxfp8dq', 'nvfp4dq'] | None` is not assignable to dict key `quantization` with type `Literal['default', 'max-autotune', 'max-autotune-no-cudagraphs', 'reduce-overhead'] | bool | None`",
-      "severity": "error"
-    },
-    {
-      "column": 50,
-      "path": "aitune/torch/backend/torchao_backend.py",
-      "name": "bad-assignment",
-      "concise_description": "`AOBaseConfig` is not assignable to dict key `quantization_config` with type `Literal['default', 'max-autotune', 'max-autotune-no-cudagraphs', 'reduce-overhead'] | bool | None`",
-      "severity": "error"
-    },
-    {
-      "column": 40,
-      "path": "aitune/torch/backend/torchao_backend.py",
-      "name": "bad-assignment",
-      "concise_description": "`str` is not assignable to dict key `filter_fn` with type `Literal['default', 'max-autotune', 'max-autotune-no-cudagraphs', 'reduce-overhead'] | bool | None`",
       "severity": "error"
     },
     {
@@ -925,27 +883,6 @@
       "severity": "error"
     },
     {
-      "column": 34,
-      "path": "aitune/torch/task/find_max_batch_size.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `entries`",
-      "severity": "error"
-    },
-    {
-      "column": 70,
-      "path": "aitune/torch/task/find_max_batch_size.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `MeasuringStopStrategy | None` is not assignable to parameter `measuring_stop_strategy` with type `MeasuringStopStrategy` in function `get_throughput_per_batch_size`",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "aitune/torch/task/find_max_batch_size.py",
-      "name": "bad-return",
-      "concise_description": "Returned type `tuple[int, float, ProfilingResults | None]` is not assignable to declared return type `tuple[int, float, ProfilingResults]`",
-      "severity": "error"
-    },
-    {
       "column": 33,
       "path": "aitune/torch/task/profiling/measuring_strategy.py",
       "name": "bad-argument-type",
@@ -960,34 +897,6 @@
       "severity": "error"
     },
     {
-      "column": 37,
-      "path": "aitune/torch/task/profiling/profiling.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `should_stop`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "aitune/torch/task/profiling/profiling.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `do_measurement`",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "aitune/torch/task/profiling/profiling.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `should_stop`",
-      "severity": "error"
-    },
-    {
-      "column": 92,
-      "path": "aitune/torch/task/profiling/profiling.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[ProfilingResultEvent] | None` is not assignable to parameter `events` with type `list[ProfilingResultEvent]` in function `aitune.torch.task.profiling.events.get_inference_events`",
-      "severity": "error"
-    },
-    {
       "column": 51,
       "path": "aitune/torch/tune_data/reporting.py",
       "name": "bad-argument-type",
@@ -999,55 +908,6 @@
       "path": "aitune/torch/tune_data/reporting.py",
       "name": "unsupported-operation",
       "concise_description": "`-` is not supported between `float` and `None`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "aitune/torch/tune_strategy/latency_budget_strategy.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `entries`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "aitune/torch/tune_strategy/latency_budget_strategy.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `MeasuringStopStrategy | None` is not assignable to parameter `measuring_stop_strategy` with type `MeasuringStopStrategy` in function `_find_best_latency_budget_candidate`",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "aitune/torch/tune_strategy/latency_budget_strategy.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `MeasuringStopStrategy | None` is not assignable to parameter `measurement_stop_strategy` with type `MeasuringStopStrategy` in function `_LatencyBudgetProfilingStopStrategy.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "aitune/torch/tune_strategy/latency_budget_strategy.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `ProfilingStopStrategy | None` is not assignable to parameter `base_strategy` with type `ProfilingStopStrategy` in function `_LatencyBudgetProfilingStopStrategy.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "aitune/torch/tune_strategy/max_throughput_strategy.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `get_events`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "aitune/torch/tune_strategy/min_latency_strategy.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `get_events`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "aitune/torch/tune_strategy/min_latency_strategy.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `entries`",
       "severity": "error"
     },
     {
@@ -3207,20 +3067,6 @@
       "severity": "error"
     },
     {
-      "column": 16,
-      "path": "tests/unit/torch/task/test_profiling.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `entries`",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "tests/unit/torch/task/test_profiling.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `entries`",
-      "severity": "error"
-    },
-    {
       "column": 24,
       "path": "tests/unit/torch/task/test_profiling.py",
       "name": "bad-argument-type",
@@ -3232,20 +3078,6 @@
       "path": "tests/unit/torch/task/test_profiling.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `append`",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "tests/unit/torch/task/test_profiling.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `entries`",
-      "severity": "error"
-    },
-    {
-      "column": 47,
-      "path": "tests/unit/torch/task/test_profiling.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `entries`",
       "severity": "error"
     },
     {
