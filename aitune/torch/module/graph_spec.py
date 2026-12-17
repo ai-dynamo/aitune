@@ -3,7 +3,7 @@
 """Contains GraphSpec which represents a graph specification."""
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any, Literal, cast
@@ -14,7 +14,7 @@ from aitune.exceptions import AITuneUserInputError
 from aitune.torch.dynamic_shapes import DynamicDim, DynamicShapes, ShapeDefinition
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec, InputMutation, TensorMutationPolicy
 from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSignature
-from aitune.torch.module.locator import Locator
+from aitune.torch.module.locator import Locator, ObjectType
 from aitune.torch.module.output_reconstruction import OutputReconstruction
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.tensor_spec import TensorSpec
@@ -52,10 +52,23 @@ class GraphSpec:
     dynamic_shapes: DynamicShapes = field(default_factory=dict)
     post_input_spec: SampleMetadata | None = None
 
-    @staticmethod
-    def tensor_name(locator: Locator, spec: TensorSpec, kind: Literal["input", "output"]) -> str:
-        """Use original graph tensor names when available, otherwise derive them from Python paths."""
-        return spec.name if spec.name is not None else format_tensor_name(locator.path, kind)
+    @cached_property
+    def export_input_names(self) -> Mapping[Locator, str]:
+        """Return unique Torch export names in the recorded input order."""
+        return _binding_names((locator for locator, _ in self.input_spec.tensor_data), "input")
+
+    @cached_property
+    def state_output_names(self) -> Mapping[Locator, str]:
+        """Name the extra outputs that restore mutations to distinct input paths."""
+        return _binding_names((mutation.locator for mutation in self.extra_tensor_mutations()), "state")
+
+    def tensor_name(self, locator: Locator, spec: TensorSpec, kind: Literal["input", "output"]) -> str:
+        """Use an existing ONNX model's original names or the names generated for Torch export."""
+        if spec.name is not None:
+            return spec.name
+        if kind == "input":
+            return self.export_input_names[locator]
+        return format_tensor_name(locator.path, kind)
 
     def update_shapes_seen(
         self,
@@ -79,10 +92,7 @@ class GraphSpec:
     def output_names(self) -> tuple[str, ...]:
         """Return names for user outputs followed by internal state outputs."""
         user_names = tuple(format_tensor_name(locator.path, "output") for locator, _ in self.output_spec.tensor_data)
-        state_names = tuple(
-            format_tensor_name(mutation.locator.path, "state") for mutation in self.extra_tensor_mutations()
-        )
-        return user_names + state_names
+        return user_names + tuple(self.state_output_names.values())
 
     def prepare_inputs(self, arguments: dict[str, Any]) -> tuple[torch.Tensor, ...]:
         """Prepare flat tensor inputs for the compiled boundary.
@@ -299,3 +309,35 @@ class GraphSpec:
         if self.forward_effects_spec.output_input_aliases:
             return None
         return OutputReconstruction.prepare(self.output_spec, self.forward_effects_spec.output_template)
+
+
+def _binding_names(locators: Iterable[Locator], kind: Literal["input", "state"]) -> dict[Locator, str]:
+    """Keep distinct access paths addressable when they produce the same backend name.
+
+    Traversal visits mapping entries before attributes, so payload["bias"] keeps its original
+    name and payload.bias gets a suffix. Reserve all original names first so a suffix cannot
+    take the name of another entry such as payload["bias_attr"].
+
+    Args:
+        locators: Input or mutation paths in recorded order.
+        kind: Backend binding prefix.
+
+    Returns:
+        Unique names keyed by the full access path, including the access type at each step.
+    """
+    names = {locator: format_tensor_name(locator.path, kind) for locator in locators}
+    reserved = set(names.values())
+    used: set[str] = set()
+    for locator, name in names.items():
+        if name in used:
+            is_attribute = any(access == ObjectType.USER_TYPE for _, access in locator.path_iter())
+            base = f"{name}_attr" if is_attribute else name
+            name = base
+            index = 2
+            while name in reserved:
+                name = f"{base}_{index}"
+                index += 1
+            names[locator] = name
+            reserved.add(name)
+        used.add(name)
+    return names
