@@ -109,13 +109,13 @@ class GraphSpec:
             Tensors in the order expected by the compiled backend.
         """
         flat = self.input_spec.flatten_tensors(arguments)
-        contiguous = {locator for locator, (rule, _) in self.input_spec.input_tensor_rules.items() if rule.contiguous}
-        if not contiguous:
-            return flat
         converted: dict[int, torch.Tensor] = {}
-        for (locator, _), tensor in zip(self.input_spec.tensor_data, flat, strict=True):
-            if locator in contiguous and id(tensor) not in converted:
+        for index in self._contiguous_input_indices:
+            tensor = flat[index]
+            if not tensor.is_contiguous() and id(tensor) not in converted:
                 converted[id(tensor)] = tensor.contiguous()
+        if not converted:
+            return flat
         return tuple(converted.get(id(tensor), tensor) for tensor in flat)
 
     def restore_outputs(
@@ -301,6 +301,21 @@ class GraphSpec:
     def __repr__(self) -> str:
         """Return representation of GraphSpec."""
         return self.__str__()
+
+    @cached_property
+    def _contiguous_input_indices(self) -> tuple[int, ...]:
+        """Resolve layout rules once in the graph's fixed tensor order.
+
+        Returns:
+            Flat input indices requiring contiguous storage. Tensor identities and strides
+            can change on each call, so only the indices belong to the graph.
+        """
+        rules = self.input_spec.input_tensor_rules
+        return tuple(
+            index
+            for index, (locator, _) in enumerate(self.input_spec.tensor_data)
+            if locator in rules and rules[locator][0].contiguous
+        )
 
     @cached_property
     def _output_reconstruction(self) -> OutputReconstruction | None:

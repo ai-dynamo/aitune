@@ -30,7 +30,8 @@ Each case runs with cyclic garbage collection both enabled and disabled.
 | Timings | What to compare |
 | --- | --- |
 | `cache_metadata`, `flat_metadata` | Build strict input metadata from the cache or a tuple containing the same tensors. |
-| `graph_lookup` | Look up a separately built metadata key in the recorded graph table. This excludes metadata construction. |
+| `graph_lookup` | Look up a previously hashed key in the recorded graph table. This excludes metadata construction. |
+| `graph_match` | Build fresh cache metadata and look up the graph, including the first hash and comparison. Use this to compare matching costs across revisions. |
 | `flatten_tensors`, `prepare_inputs` | Compare extracting tensor references with extraction plus layout handling. |
 | `restore_outputs` | Replay fixed tensor results into a separate caller-owned cache and reconstruct the output. |
 

@@ -67,6 +67,9 @@ class ObjectType(IntEnum):
     USER_TYPE = 3
 
 
+_ATTRIBUTE_ACCESS = (ObjectType.DATACLASS, ObjectType.USER_TYPE)
+
+
 class Locator:
     """A path-based locator for navigating and manipulating nested data structures.
 
@@ -185,40 +188,41 @@ class Locator:
 
     def get_value(self, obj: object) -> object:
         """Get the value of the locator."""
+        current = cast(Any, obj)
         for accessor, obj_type in self._access_path:
-            if obj_type == ObjectType.DATACLASS or obj_type == ObjectType.USER_TYPE:
-                obj = getattr(obj, cast(str, accessor))
+            if obj_type in _ATTRIBUTE_ACCESS:
+                current = getattr(current, cast(str, accessor))
             else:
-                obj = cast(Any, obj)[accessor]
+                current = current[accessor]
 
-        return obj
+        return current
 
     def set_value(self, obj: object, value: object) -> object:
         """Set the value of the locator."""
-        num_paths = len(self._access_path)
-        root = obj
-        if num_paths == 0:
+        if not self._access_path:
             return value
-        for i, (accessor, obj_type) in enumerate(self._access_path):
-            if i == num_paths - 1:
-                break
-            if obj_type == ObjectType.DATACLASS or obj_type == ObjectType.USER_TYPE:
-                obj = getattr(obj, cast(str, accessor))
-            else:
-                obj = obj[accessor]  # type: ignore
-        if obj_type == ObjectType.DATACLASS or obj_type == ObjectType.USER_TYPE:
-            setattr(obj, cast(str, accessor), value)
-        elif isinstance(obj, tuple):
-            items = list(obj)
-            items[accessor] = value  # type: ignore
-            obj = type(obj)(*items) if hasattr(obj, "_fields") else type(obj)(items)
-            if i > 0:  # we have to modify parent with changed child reference
-                parent_locator = Locator(self._access_path[:i], self._is_output)
-                return parent_locator.set_value(root, obj)
-            return obj
+        parent = self._parent
+        container = cast(Any, parent.get_value(obj))
+        accessor, obj_type = self._access_path[-1]
+        if obj_type in _ATTRIBUTE_ACCESS:
+            setattr(container, cast(str, accessor), value)
+        elif isinstance(container, tuple):
+            items = list(container)
+            items[cast(int, accessor)] = value
+            updated = type(container)(*items) if hasattr(container, "_fields") else type(container)(items)
+            return parent.set_value(obj, updated)
         else:
-            obj[accessor] = value  # type: ignore
-        return root
+            container[accessor] = value
+        return obj
+
+    @cached_property
+    def _parent(self) -> "Locator":
+        """Resolve the current caller's container on each assignment.
+
+        Returns:
+            The path to the parent, without retaining its value.
+        """
+        return Locator(self._access_path[:-1], self._is_output)
 
     @staticmethod
     def set_values(obj: object, replacements: Iterable[tuple["Locator", object]]) -> object:
@@ -441,6 +445,8 @@ class Locator:
         only_tensors: bool = False,
         is_output: bool = False,
         include_mutation_fields: bool = False,
+        *,
+        containers: list[tuple["Locator", object]] | None = None,
     ) -> Generator[tuple["Locator", object], None, None]:
         """Walks the object and yields locators and their leaf values.
 
@@ -455,6 +461,8 @@ class Locator:
             include_mutation_fields: Include registered field names when encountered as leaves, even
                 under tensor-only filtering. Missing attributes are not synthesized, and registering
                 a container field does not automatically include every non-tensor leaf below it.
+            containers: Optional destination for container paths and objects in traversal order.
+                Metadata collection needs these even when a container has no leaves.
 
         Yields:
             A tuple of (locator, value) where locator is the path to the leaf and value is the leaf value.
@@ -498,49 +506,70 @@ class Locator:
                 yield Locator((), is_output), obj  # type: ignore[arg-type]
             return
 
-        child_only_tensors = Locator._resolve_only_tensors(type(obj), only_tensors)
+        yield from Locator._container_leaves(
+            obj, iter_handler(obj), only_tensors, is_output, include_mutation_fields, containers
+        )
 
+    @staticmethod
+    def _container_leaves(
+        obj: object,
+        children: Iterator[tuple[int | str, object, ObjectType]],
+        only_tensors: bool,
+        is_output: bool,
+        include_mutation_fields: bool,
+        containers: list[tuple["Locator", object]] | None,
+    ) -> Generator[tuple["Locator", object], None, None]:
+        """Walk a container depth first, excluding only cycles on the active path.
+
+        Args:
+            obj: Traversable root.
+            children: Iterator over its immediate children.
+            only_tensors: Initial leaf filter.
+            is_output: Whether to use output access paths.
+            include_mutation_fields: Include registered mutation fields under tensor-only filters.
+            containers: Optional container paths and objects collected during this walk.
+
+        Yields:
+            The locator and value of each visible leaf.
+        """
+        if containers is not None:
+            containers.append((Locator((), is_output), obj))
+        child_only_tensors = Locator._resolve_only_tensors(type(obj), only_tensors)
         mutation_fields = Locator._resolve_mutation_fields(type(obj)) if include_mutation_fields else frozenset()
         # Track only the active path. A sibling may legitimately reference the same container.
         ancestors = {id(obj)}
-        stack = [(iter_handler(obj), child_only_tensors, mutation_fields, id(obj))]
+        stack = [(children, child_only_tensors, mutation_fields, id(obj))]
         path = []
 
         while stack:
             parent_iter, current_only_tensors, current_mutation_fields, parent_id = stack[-1]
-            try:
-                # Get next child
-                accessor, value, obj_type = next(parent_iter)
-
-                if Locator.is_ignored(value) or id(value) in ancestors:
-                    continue
-
-                path.append((accessor, obj_type))
-
-                child_iter_handler = Locator._get_iter_handler(type(value), is_output)
-                if child_iter_handler:
-                    # It is a container, push to stack
-                    next_only_tensors = Locator._resolve_only_tensors(type(value), current_only_tensors)
-                    next_mutation_fields = (
-                        Locator._resolve_mutation_fields(type(value)) if include_mutation_fields else frozenset()
-                    )
-                    ancestors.add(id(value))
-                    stack.append((child_iter_handler(value), next_only_tensors, next_mutation_fields, id(value)))
-                else:
-                    # It is a leaf
-                    if (
-                        not current_only_tensors
-                        or isinstance(value, torch.Tensor)
-                        or accessor in current_mutation_fields
-                    ):
-                        yield Locator(tuple(path), is_output), value
-                    path.pop()
-
-            except StopIteration:
+            child = next(parent_iter, None)
+            if child is None:
                 stack.pop()
                 ancestors.remove(parent_id)
                 if stack:
                     path.pop()
+                continue
+
+            accessor, value, obj_type = child
+            if Locator.is_ignored(value) or id(value) in ancestors:
+                continue
+            path.append((accessor, obj_type))
+            child_iter_handler = Locator._get_iter_handler(type(value), is_output)
+            if child_iter_handler:
+                if containers is not None:
+                    containers.append((Locator(tuple(path), is_output), value))
+                next_only_tensors = Locator._resolve_only_tensors(type(value), current_only_tensors)
+                next_mutation_fields = (
+                    Locator._resolve_mutation_fields(type(value)) if include_mutation_fields else frozenset()
+                )
+                ancestors.add(id(value))
+                stack.append((child_iter_handler(value), next_only_tensors, next_mutation_fields, id(value)))
+                continue
+
+            if not current_only_tensors or isinstance(value, torch.Tensor) or accessor in current_mutation_fields:
+                yield Locator(tuple(path), is_output), value
+            path.pop()
 
     @staticmethod
     def find_nodes(

@@ -417,6 +417,19 @@ def test_input_identity_does_not_depend_on_dictionary_order():
     assert hash(first) == hash(second)
 
 
+def test_unflatten_reuses_only_current_preserved_paths():
+    """Rebuild the same output layout for callers preserving different tensor subtrees."""
+    spec = SampleMetadata.from_outputs((torch.ones(1), torch.ones(1)))
+    template = (None, None)
+    values = (torch.ones(1), torch.zeros(1))
+    for index in (0, 0, 1):
+        current = torch.full((1,), 2.0)
+        locator = spec.tensor_data[index][0]
+        result = spec.unflatten_tensors(values, template, ((locator, current),))
+        assert result[index] is current
+        assert result[1 - index] is values[1 - index]
+
+
 def test_detected_dynamic_axis():
     # Test case 1: No dynamic or batch axes
     tensor1 = torch.randn(2, 3)
