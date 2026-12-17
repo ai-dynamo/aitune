@@ -95,6 +95,10 @@ Profile keys use the semantic path rooted at the real `forward` parameter name. 
 pass `"input"`. For a tensor accessed as `inputs["tokens"]`, pass the tuple `("inputs", "tokens")`.
 Look for the `Semantic Path` column in the tuning logs.
 
+If `payload["bias"]` and `payload.bias` both hold tensors, the engine binds them separately.
+A custom profile for `("payload", "bias")` applies the same shape range to both tensors.
+Use automatic profiles when the two tensors need different ranges.
+
 ```text
 INFO - 🎯 Tuning module: `toy-model` (all graphs)
 INFO - ------------------------------------------------------------
