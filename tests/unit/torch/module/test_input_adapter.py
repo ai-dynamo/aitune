@@ -3,6 +3,7 @@
 """Check that an application-defined input can grow across exported calls."""
 
 import pickle
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ import torch
 from torch import nn
 
 from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
-from aitune.torch.libs.exporting import TorchExporter
+from aitune.torch.libs.exporting import TorchExporter, prepare_tensor_export
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
@@ -241,3 +242,32 @@ def test_shared_dimension_keeps_unconfigured_axes_inferred(tmp_path: Path):
     shapes = build_dynamic_shapes(graph)
     assert shapes is not None
     assert shapes["flat_inputs"][1][1] is shapes["flat_inputs"][2][1]
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+def test_export_sample_expands_both_shared_streams(tmp_path: Path):
+    """Keep both streams the same length when only one declares the shared dimension.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+    """
+    model = AccumulateFeatures()
+    length = DynamicDim("history_length", min=1, max=6)
+    recorder = RecordingModule(
+        model,
+        "singleton-history",
+        dynamic_shapes={("history", "streams", 0): (2, length, 3, 4)},
+        cache_dir_resolver=lambda: tmp_path,
+    )
+    chunk = torch.ones(2, 1, 3, 4)
+    history = FeatureHistory()
+    history.streams = [torch.ones_like(chunk), torch.zeros_like(chunk)]
+    # Forward grows the history. Keep the original one-step sample for export.
+    recorder(chunk, deepcopy(history))
+    (graph,) = recorder.graph_specs
+
+    prepared = prepare_tensor_export(model, ((chunk, history), {}), graph)
+    prepared_chunk, left, right = prepared.flat_inputs
+    assert left.shape == right.shape == (2, 2, 3, 4)
+    assert prepared_chunk.shape == (2, 1, 3, 4)
+    assert all(stream.shape == (2, 1, 3, 4) for stream in history.streams)
