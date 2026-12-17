@@ -19,7 +19,7 @@ from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.tuned_module import TunedModule
 from tests.functional_ci.backends import BackendCase, with_backends
-from tests.functional_ci.lifecycle import Tolerance, pinned_strategy
+from tests.functional_ci.lifecycle import Tolerance, pinned_strategy, selected_backend
 from tests.functional_ci.models import seeded
 
 CAPACITY = 5
@@ -118,14 +118,16 @@ def test_ring_buffer_aot(case: BackendCase, device: torch.device, tmp_path: Path
                 device=device,
                 ignore_failing_modules=False,
             )
-        _assert_backend(tuned.module, backend)
+        assert isinstance(tuned.module, TunedModule)
+        assert selected_backend(tuned, type(backend)).key() == backend.key()
         _check_streams(tuned, device, case.tolerance)
         checkpoint = tmp_path / "ring-buffer.ait"
         ait.save(tuned, checkpoint)
         tuned.deactivate()
         restored = ait.load(StreamingConv(device, seed=1).eval(), checkpoint)
         assert isinstance(restored, ait.Module)
-        _assert_backend(restored.module, backend)
+        assert isinstance(restored.module, TunedModule)
+        assert selected_backend(restored, type(backend)).key() == backend.key()
         _check_streams(restored, device, case.tolerance)
     finally:
         if isinstance(restored, ait.Module):
