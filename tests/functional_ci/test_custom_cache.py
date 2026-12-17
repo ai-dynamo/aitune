@@ -11,6 +11,7 @@ import torch
 from torch import nn
 
 import aitune.torch as ait
+from aitune.torch.backend import ONNXRuntimeBackend
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
@@ -18,7 +19,7 @@ from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.tuned_module import TunedModule
 from tests.functional_ci.backends import BackendCase, with_backends
-from tests.functional_ci.lifecycle import Tolerance, assert_matches_eager, pinned_strategy
+from tests.functional_ci.lifecycle import Tolerance, assert_matches_eager, assert_onnx_provider_active, pinned_strategy
 from tests.functional_ci.models import make_input, make_mlp
 
 
@@ -201,6 +202,8 @@ def _check_backends(tuned, backend):
     for selected in tuned.backends.values():
         assert type(selected) is type(backend)
         assert selected.key() == backend.key()
+        if isinstance(selected, ONNXRuntimeBackend):
+            assert_onnx_provider_active(selected)
 
 
 def _check_cache_calls(model, cache_type, device: torch.device, tolerance: Tolerance):
