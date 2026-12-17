@@ -5,7 +5,12 @@
 from functools import lru_cache
 from typing import Any
 
+import torch
+
 from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
+
+_CACHE_FIELDS = {"layers", "layer_class_to_replicate", "offloading"}
+_LAYER_FIELDS = {"keys", "values", "device", "dtype", "is_initialized"}
 
 
 def register_dynamic_cache(cache_type: type, layer_type: type) -> None:
@@ -42,9 +47,45 @@ def register_dynamic_cache(cache_type: type, layer_type: type) -> None:
             snapshot=lambda cache: len(cache.layers),
             effect=_capture_appends,
             replay=_append_layers,
+            tensor_values=_decode_tensors,
         ),
     )
     Locator.register_user_type(layer_type, only_tensors=True, mutation_fields=("device", "dtype", "is_initialized"))
+
+
+def _decode_tensors(cache: Any) -> tuple[torch.Tensor, ...] | None:
+    """Read plain initialized layers in the order of the adapter's key/value rules.
+
+    The registration predicate has already checked layer types and offloading.
+    Defer to ordinary traversal for lazy layers, extra fields or custom containers
+    so graph selection sees every additional tensor and nested adapter.
+
+    Args:
+        cache: A plain Transformers dynamic cache.
+
+    Returns:
+        Keys and values in layer order, or None to request the full traversal.
+    """
+    if type(cache.layers) is not list or vars(cache).keys() != _CACHE_FIELDS or cache.offloading is not False:
+        return None
+    if Locator.is_ignored(cache.layers) or Locator.get_input_adapter(cache.layers) is not None:
+        return None
+
+    tensors = []
+    for layer in cache.layers:
+        if Locator.is_ignored(layer) or Locator.get_input_adapter(layer) is not None:
+            return None
+        if layer.is_initialized is not True or not _LAYER_FIELDS.issuperset(vars(layer)):
+            return None
+        if type(layer.keys) is not torch.Tensor or type(layer.values) is not torch.Tensor:
+            return None
+        if not isinstance(getattr(layer, "device", None), torch.device):
+            return None
+        dtype = getattr(layer, "dtype", None)
+        if dtype is not None and not isinstance(dtype, torch.dtype):
+            return None
+        tensors.extend((layer.keys, layer.values))
+    return tuple(tensors)
 
 
 def _describe(locator: Locator, cache: Any) -> tuple[StructureData, tuple[TensorInputRule, ...]]:

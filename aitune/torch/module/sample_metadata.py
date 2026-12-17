@@ -19,7 +19,8 @@ from aitune.torch.module.locator import Locator, ObjectType, StructureData, Tens
 from aitune.torch.module.tensor_spec import InfoLevel, TensorSpec
 from aitune.utils.serialization import json_serialize
 
-InputStructures = tuple[tuple[Locator, str, StructureData, tuple[TensorInputRule, ...]], ...]
+InputStructure = tuple[Locator, str, StructureData, tuple[TensorInputRule, ...]]
+InputStructures = tuple[InputStructure, ...]
 InputPhase = Literal["prefill", "decode"]
 
 
@@ -50,6 +51,88 @@ def _hash_value(value: Any) -> int:
         # Equal metadata must always have equal hashes. A constant fallback preserves that
         # contract for arbitrary unhashable leaf objects; __eq__ resolves collisions.
         return 0
+
+
+@dataclass(frozen=True, slots=True)
+class GraphKey:
+    """Graph identity shared by recording and dispatch, independent of concrete sizes.
+
+    Only recording needs shape bounds, batch axes and reconstruction metadata.
+    Legacy phase matching ignores tensor paths until an adapter supplies a layout.
+    """
+
+    phase: InputPhase | None
+    container_types: frozenset[tuple[Locator, type]]
+    structures: frozenset[InputStructure]
+    tensor_ranks: frozenset[tuple[Locator, int]]
+    other_data: dict[Locator, Any]
+
+    def __hash__(self) -> int:
+        """Hash strict values separately because they may be unhashable.
+
+        Returns:
+            An order-independent hash of the fields used for dispatch.
+        """
+        structure = (self.phase, self.container_types, self.structures, self.tensor_ranks)
+        return hash(structure) ^ _hash_value(self.other_data) if self.other_data else hash(structure)
+
+    @classmethod
+    def from_inputs(cls, inputs: dict[str, Any], strict: bool = False) -> "GraphKey":
+        """Read only the fields needed to select a backend.
+
+        Args:
+            inputs: Live arguments bound to the forward signature.
+            strict: Include visible non-tensor leaves in the key.
+
+        Returns:
+            The same key as full recording, without creating shape specifications.
+        """
+        adapter_tensors: dict[Locator, tuple[torch.Tensor, ...]] = {}
+        containers: list[tuple[Locator, object]] = []
+        leaves = Locator.find_leaves(inputs, containers=containers, adapter_tensors=adapter_tensors)
+        ranks = []
+        other = {}
+        for locator, value in leaves:
+            if isinstance(value, torch.Tensor):
+                ranks.append((locator, value.ndim))
+            elif strict:
+                other[locator] = value
+        structures, container_types = _input_structure(containers)
+        for locator, _, _, rules in structures:
+            tensors = adapter_tensors.get(locator)
+            if tensors is not None:
+                ranks.extend((rule.locator, tensor.ndim) for rule, tensor in zip(rules, tensors, strict=True))
+        phase = SampleMetadata.detect_phase(inputs)
+        return cls(
+            phase,
+            frozenset(container_types),
+            frozenset(structures),
+            frozenset(ranks) if phase is None or structures else frozenset(),
+            other,
+        )
+
+
+def _input_structure(
+    containers: list[tuple[Locator, object]],
+) -> tuple[InputStructures, tuple[tuple[Locator, type], ...]]:
+    """Identify adapter layouts and container subclasses in traversal order.
+
+    Args:
+        containers: Container paths and live values visited by the leaf walk.
+
+    Returns:
+        Adapter descriptions and concrete container types for graph selection.
+    """
+    structures = []
+    container_types = []
+    for locator, value in containers:
+        if isinstance(value, (list, dict, UserDict)) and type(value) not in (list, dict, UserDict):
+            container_types.append((locator, type(value)))
+        adapter = Locator.get_input_adapter(value)
+        if adapter is not None:
+            structure, rules = adapter.describe(locator, value)
+            structures.append((locator, adapter.name, structure, rules))
+    return tuple(structures), tuple(container_types)
 
 
 class SampleMetadata:
@@ -167,6 +250,7 @@ class SampleMetadata:
 
     _phase_detector: ClassVar[Callable[[dict[str, Any]], InputPhase | None] | None] = None
     # Defaults also apply to metadata loaded from older pickles. Paths contain no live tensors.
+    _cached_graph_key: GraphKey | None = None
     _cached_output_paths: tuple[tuple[Locator, ...], tuple[tuple[int, Locator], ...]] | None = None
 
     def __init__(
@@ -230,21 +314,7 @@ class SampleMetadata:
         if not isinstance(__value, type(self)):
             return False
 
-        # Prefill, decode, and ordinary metadata (None) use distinct graph identities.
-        # Check both phases before choosing a comparison mode so equality is symmetric.
-        if (
-            self._llm_phase != __value._llm_phase
-            or self.container_types != __value.container_types
-            or frozenset(self.input_structures) != frozenset(__value.input_structures)
-        ):
-            return False
-
-        if self._llm_phase is None or self.input_structures:
-            return dict(self._tensor_data) == dict(__value._tensor_data) and dict(self._other_data) == dict(
-                __value._other_data
-            )
-        # Tensor structure may change as caches initialize. Strict Python values still select distinct graphs.
-        return dict(self._other_data) == dict(__value._other_data)
+        return self.graph_key == __value.graph_key
 
     def __hash__(self) -> int:
         """Compute hash of sample metadata.
@@ -252,23 +322,43 @@ class SampleMetadata:
         Returns:
             Hash based on graph selection metadata.
         """
-        if self.input_structures:
-            return (
-                hash((
-                    frozenset(self._tensor_data),
-                    self._llm_phase,
-                    frozenset(self.input_structures),
-                    self.container_types,
-                ))
-                ^ self._hash_other_data()
-            )
-        if self._llm_phase is None:
-            return hash(frozenset(self._tensor_data)) ^ self._hash_other_data() ^ hash(self.container_types)
-        return hash(self._llm_phase) ^ self._hash_other_data() ^ hash(self.container_types)
+        return hash(self.graph_key)
 
-    def _hash_other_data(self) -> int:
-        """Compute an order-independent hash for non-tensor data."""
-        return hash(frozenset((locator, _hash_value(value)) for locator, value in self._other_data))
+    @property
+    def graph_key(self) -> GraphKey:
+        """Reuse the recorded paths and ranks while shape bounds grow across calls.
+
+        Returns:
+            The lookup key for this graph, including any strict values.
+        """
+        if self._cached_graph_key is not None:
+            return self._cached_graph_key
+        structures = frozenset(self.input_structures)
+        ranks = ((locator, len(spec.shape)) for locator, spec in self._tensor_data)
+        key = GraphKey(
+            self._llm_phase,
+            self.container_types,
+            structures,
+            frozenset(ranks) if self._llm_phase is None or structures else frozenset(),
+            dict(self._other_data),
+        )
+        # Dynamo cannot replay an attribute write containing frozensets across a graph break.
+        if not torch.compiler.is_compiling():
+            self._cached_graph_key = key
+        return key
+
+    @staticmethod
+    def detect_phase(inputs: dict[str, Any]) -> InputPhase | None:
+        """Apply the registered generation phase detector during recording and dispatch.
+
+        Args:
+            inputs: Normalized forward arguments.
+
+        Returns:
+            The detected phase or None when phase matching is inactive.
+        """
+        detector = SampleMetadata._phase_detector
+        return detector(inputs) if detector is not None else None
 
     def detected_dynamic_axis(self) -> bool:
         """Check if dynamic axes are detected in the metadata."""
@@ -465,17 +555,8 @@ class SampleMetadata:
         # batch axes, including rules on empty containers and on aliased sibling paths.
         containers: list[tuple[Locator, object]] = []
         leaves = list(Locator.find_leaves(inputs, containers=containers))
-        structures = []
-        container_types = []
-        axes = {}
-        for locator, value in containers:
-            if isinstance(value, (list, dict, UserDict)) and type(value) not in (list, dict, UserDict):
-                container_types.append((locator, type(value)))
-            adapter = Locator.get_input_adapter(value)
-            if adapter is not None:
-                structure, rules = adapter.describe(locator, value)
-                structures.append((locator, adapter.name, structure, rules))
-                axes.update({rule.locator: rule.axis for rule in rules})
+        structures, container_types = _input_structure(containers)
+        axes = {rule.locator: rule.axis for _, _, _, rules in structures for rule in rules}
         tensor_data, other_data = [], []
         for locator, value in leaves:
             if torch.is_tensor(value):
@@ -486,16 +567,13 @@ class SampleMetadata:
             elif strict:
                 other_data.append((locator, value))
 
-        detector = SampleMetadata._phase_detector
-        llm_phase = detector(inputs) if detector is not None else None
-
         return SampleMetadata(
             tuple(tensor_data),
             tuple(other_data),
             strict,
-            llm_phase,
-            input_structures=tuple(structures),
-            container_types=tuple(container_types),
+            SampleMetadata.detect_phase(inputs),
+            input_structures=structures,
+            container_types=container_types,
             ordered_mappings=_capture_ordered_mappings(containers),
         )
 
@@ -680,6 +758,10 @@ class SampleMetadata:
     def has_batch_axis(self) -> bool:
         """Check if metadata has batch axis."""
         return all(tensor_spec.has_batch_axis() for tensor_spec in self.tensor_specs)
+
+    def _hash_other_data(self) -> int:
+        """Compute an order-independent hash for non-tensor data."""
+        return hash(frozenset((locator, _hash_value(value)) for locator, value in self._other_data))
 
     def _output_paths(self, preserved: tuple[Locator, ...]) -> tuple[tuple[int, Locator], ...]:
         """Skip tensor slots already restored through caller-owned aliases.

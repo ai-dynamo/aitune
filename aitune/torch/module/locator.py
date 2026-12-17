@@ -39,6 +39,10 @@ class InputAdapter:
     Use a stable name for checkpoint replay. Return immutable, tensor-free data
     from the metadata and effect callbacks. Supply all three effect callbacks,
     or none if forward never creates new paths.
+
+    For dispatch only, tensor_values may return every visible tensor in rule order
+    when the adapter describes the entire subtree. Return None for extra state,
+    nested adapters or container subclasses that require ordinary traversal.
     """
 
     name: str
@@ -46,6 +50,7 @@ class InputAdapter:
     snapshot: Callable[[Any], StructureData] | None = None
     effect: Callable[[Any, StructureData], StructureData] | None = None
     replay: Callable[[Any, StructureData], None] | None = None
+    tensor_values: Callable[[Any], tuple[torch.Tensor, ...] | None] | None = None
 
     def __post_init__(self) -> None:
         """Require a complete effect contract.
@@ -447,6 +452,7 @@ class Locator:
         include_mutation_fields: bool = False,
         *,
         containers: list[tuple["Locator", object]] | None = None,
+        adapter_tensors: dict["Locator", tuple[torch.Tensor, ...]] | None = None,
     ) -> Generator[tuple["Locator", object], None, None]:
         """Walks the object and yields locators and their leaf values.
 
@@ -463,6 +469,8 @@ class Locator:
                 a container field does not automatically include every non-tensor leaf below it.
             containers: Optional destination for container paths and objects in traversal order.
                 Metadata collection needs these even when a container has no leaves.
+            adapter_tensors: During dispatch, collect complete adapter tensor lists separately
+                so their recorded rules can supply paths without walking the subtree.
 
         Yields:
             A tuple of (locator, value) where locator is the path to the leaf and value is the leaf value.
@@ -507,7 +515,7 @@ class Locator:
             return
 
         yield from Locator._container_leaves(
-            obj, iter_handler(obj), only_tensors, is_output, include_mutation_fields, containers
+            obj, iter_handler(obj), only_tensors, is_output, include_mutation_fields, containers, adapter_tensors
         )
 
     @staticmethod
@@ -518,6 +526,7 @@ class Locator:
         is_output: bool,
         include_mutation_fields: bool,
         containers: list[tuple["Locator", object]] | None,
+        adapter_tensors: dict["Locator", tuple[torch.Tensor, ...]] | None,
     ) -> Generator[tuple["Locator", object], None, None]:
         """Walk a container depth first, excluding only cycles on the active path.
 
@@ -528,6 +537,7 @@ class Locator:
             is_output: Whether to use output access paths.
             include_mutation_fields: Include registered mutation fields under tensor-only filters.
             containers: Optional container paths and objects collected during this walk.
+            adapter_tensors: Optional dispatch tensors keyed by their adapter's path.
 
         Yields:
             The locator and value of each visible leaf.
@@ -558,7 +568,13 @@ class Locator:
             child_iter_handler = Locator._get_iter_handler(type(value), is_output)
             if child_iter_handler:
                 if containers is not None:
-                    containers.append((Locator(tuple(path), is_output), value))
+                    locator = Locator(tuple(path), is_output)
+                    containers.append((locator, value))
+                    if adapter_tensors is not None and Locator._collect_adapter_tensors(
+                        locator, value, adapter_tensors
+                    ):
+                        path.pop()
+                        continue
                 next_only_tensors = Locator._resolve_only_tensors(type(value), current_only_tensors)
                 next_mutation_fields = (
                     Locator._resolve_mutation_fields(type(value)) if include_mutation_fields else frozenset()
@@ -570,6 +586,29 @@ class Locator:
             if not current_only_tensors or isinstance(value, torch.Tensor) or accessor in current_mutation_fields:
                 yield Locator(tuple(path), is_output), value
             path.pop()
+
+    @staticmethod
+    def _collect_adapter_tensors(
+        locator: "Locator", value: object, adapter_tensors: dict["Locator", tuple[torch.Tensor, ...]]
+    ) -> bool:
+        """Skip the subtree only when the adapter supplies all its tensor leaves.
+
+        Args:
+            locator: Absolute input path.
+            value: Live container at that path.
+            adapter_tensors: Destination for values in rule order.
+
+        Returns:
+            True when the traversal can skip the children.
+        """
+        adapter = Locator.get_input_adapter(value)
+        if adapter is None or adapter.tensor_values is None:
+            return False
+        tensors = adapter.tensor_values(value)
+        if tensors is None:
+            return False
+        adapter_tensors[locator] = tensors
+        return True
 
     @staticmethod
     def find_nodes(

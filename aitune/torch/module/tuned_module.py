@@ -14,7 +14,7 @@ from aitune.torch.config import AITuneConfig
 from aitune.torch.config import config as global_config
 from aitune.torch.module.forward_effects_spec import identity_mismatch_hint
 from aitune.torch.module.forward_signature import ForwardSignature
-from aitune.torch.module.sample_metadata import SampleMetadata
+from aitune.torch.module.sample_metadata import GraphKey, SampleMetadata
 from aitune.torch.module.sample_store import Sample
 from aitune.torch.utils.module import offload
 
@@ -62,6 +62,7 @@ class TunedModule:
             raise ValueError(self.ERROR_NO_BACKENDS)
 
         if check_graph or len(self._backends) > 1:
+            self._dispatch = {metadata.graph_key: backend for metadata, backend in backends.items()}
             self._backend_func = self.safe_call_backend
         else:
             self._unique_backend = list(self._backends.values())[0]
@@ -102,9 +103,10 @@ class TunedModule:
         """Calls the backend according to the metadata of the sample."""
         args, kwargs = sample
         forward_inputs = self._forward_signature.normalize(args, kwargs)
-        sample_metadata = SampleMetadata.from_inputs(forward_inputs.arguments, strict=self._config.strict_mode)
-        backend = self._backends.get(sample_metadata)
+        backend = self._dispatch.get(GraphKey.from_inputs(forward_inputs.arguments, strict=self._config.strict_mode))
         if backend is None:
+            # Only diagnostics need full shapes and recorded Python values.
+            sample_metadata = SampleMetadata.from_inputs(forward_inputs.arguments, strict=self._config.strict_mode)
             message = self.ERROR_NO_BACKEND_FOUND.format(sample_metadata)
             for recorded in self._backends:
                 hint = identity_mismatch_hint(recorded, sample_metadata, allow_unrecorded=True)

@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """CPU costs of matching, preparing, and restoring caller-owned caches."""
 
-from collections import OrderedDict
 from copy import deepcopy
 
 import pytest
@@ -13,7 +12,7 @@ from aitune.torch.module.forward_effects_spec import ForwardEffectsCapture, Tens
 from aitune.torch.module.forward_signature import ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import Locator
-from aitune.torch.module.sample_metadata import SampleMetadata
+from aitune.torch.module.sample_metadata import GraphKey, SampleMetadata
 from tests.benchmarks.micro.reporting import record_timings
 
 
@@ -49,16 +48,16 @@ def _input_operations(graph, arguments):
     Returns:
         Operations for the shared CPU timing harness.
     """
-    graphs = OrderedDict([(graph.input_spec, graph)])
+    graphs = {graph.input_spec.graph_key: graph}
     # Keep the warm lookup separate from the first hash and comparison on a fresh call.
-    metadata = SampleMetadata.from_inputs(arguments, strict=True)
-    assert graphs[metadata] is graph
+    key = GraphKey.from_inputs(arguments, strict=True)
+    assert graphs[key] is graph
     flat = {"tensors": graph.input_spec.flatten_tensors(arguments)}
     return {
         "flat_metadata": lambda: SampleMetadata.from_inputs(flat, strict=True),
         "cache_metadata": lambda: SampleMetadata.from_inputs(arguments, strict=True),
-        "graph_lookup": lambda: graphs[metadata],
-        "graph_match": lambda: graphs[SampleMetadata.from_inputs(arguments, strict=True)],
+        "graph_lookup": lambda: graphs[key],
+        "graph_match": lambda: graphs[GraphKey.from_inputs(arguments, strict=True)],
         "flatten_tensors": lambda: graph.input_spec.flatten_tensors(arguments),
         "prepare_inputs": lambda: graph.prepare_inputs(arguments),
     }

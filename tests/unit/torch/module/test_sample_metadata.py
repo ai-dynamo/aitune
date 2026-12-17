@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for sample metadata."""
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,7 +11,7 @@ import torch
 
 from aitune.global_context import BATCH_SIZE_KEY, global_context
 from aitune.torch.config import config
-from aitune.torch.module.sample_metadata import SampleMetadata, batch_tensor
+from aitune.torch.module.sample_metadata import GraphKey, SampleMetadata, batch_tensor
 from aitune.torch.module.tensor_spec import InfoLevel, TensorSpec
 
 
@@ -415,6 +416,28 @@ def test_input_identity_does_not_depend_on_dictionary_order():
 
     assert first == second
     assert hash(first) == hash(second)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_dispatch_key_matches_recording_with_nested_inputs(strict):
+    """Keep rank, container subclass and strict value checks after checkpoint reload.
+
+    Args:
+        strict: Whether changes to non-tensor options must select another graph.
+    """
+    inputs = {"payload": OrderedDict(value=torch.ones(2, 4)), "options": {"fast", "stable"}}
+    recorded = SampleMetadata.from_inputs(inputs, strict=strict)
+    restored = SampleMetadata.from_dict(recorded.to_dict())
+    graphs = {restored.graph_key: "recorded"}
+    live: dict[str, Any] = {"options": {"stable", "fast"}, "payload": OrderedDict(value=torch.ones(3, 5))}
+    assert graphs[GraphKey.from_inputs(live, strict=strict)] == "recorded"
+    live["options"] = {"fast"}
+    assert (GraphKey.from_inputs(live, strict=strict) in graphs) == (not strict)
+    live["options"] = inputs["options"]
+    live["payload"] = {"value": torch.ones(3, 5)}
+    assert GraphKey.from_inputs(live, strict=strict) not in graphs
+    live["payload"] = OrderedDict(value=torch.ones(5))
+    assert GraphKey.from_inputs(live, strict=strict) not in graphs
 
 
 def test_unflatten_reuses_only_current_preserved_paths():
