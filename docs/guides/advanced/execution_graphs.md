@@ -249,6 +249,11 @@ mutation restoration, but does not add those fields to ordinary graph matching. 
 constants recorded for that graph; AITune does not recompute Python counters or other input-dependent updates.
 Registration exposes state to AITune; the operations in `forward` still need support from the selected backend.
 
+For caches with fixed fields such as `values` and `initialized`, run
+[`test_custom_cache.py`](../../../tests/functional_ci/test_custom_cache.py) on your target backends.
+It covers initialization and reuse for dataclasses and registered classes, checks that independent callers
+keep separate state, and exercises AOT tuning, checkpoint reload, and JIT tuning.
+
 ### Worked example: a ring buffer for streaming audio
 
 This model processes two frames per call. Five physical slots hold the latest frames, but the convolution only
@@ -442,9 +447,12 @@ All calls matched to one graph must have the same structural effect.
 The [Transformers DynamicCache adapter](../../../aitune/torch/integrations/dynamic_cache.py) uses the same API.
 It records layer readiness, groups populated tensors by shared length, and creates missing layers on replay.
 
-The functional tests in `tests/functional_ci/test_custom_cache.py` cover both dataclass and registered-class
-caches, initialization and reuse, independent callers, AOT checkpoint reload, and JIT tuning. Run those tests
-on the target backends before relying on this pattern in deployment.
+See [`test_input_adapter.py`](../../../tests/unit/torch/module/test_input_adapter.py) for a `FeatureHistory`
+example that verifies replay creates the initial stream entries and later calls extend both streams along
+the same sequence axis. On your target backends, run
+[`test_transformers_dynamic_cache.py`](../../../tests/functional_ci/test_transformers_dynamic_cache.py)
+to compare cache growth against eager execution during prefill and decode after AOT tuning, checkpoint
+reload, and JIT tuning.
 
 ## Graph Detection in the Tuning Workflow
 
