@@ -19,10 +19,11 @@ from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
-from tests.functional_ci.backends import BackendCase, with_backends
-from tests.functional_ci.lifecycle import Tolerance, assert_onnx_provider_active, pinned_strategy
+from tests.functional_ci.backends import BACKENDS, BackendCase, with_backends
+from tests.functional_ci.lifecycle import Tolerance, assert_onnx_provider_active, pinned_strategy, selected_backend
 from tests.functional_ci.models import seeded
 from tests.toy_models.autoregressive import CausalDecoder, generate
+from tests.toy_models.cache_encoder import CacheEncoder
 
 HEAD_DIM = 32
 DECODE_STEPS = 3
@@ -164,6 +165,35 @@ def test_dynamic_cache_jit(case: BackendCase, device: torch.device) -> None:
     finally:
         if isinstance(tuned, TunedModule):
             tuned.deactivate()
+
+
+@pytest.mark.matrix("aot_tuning.models.transformers-dynamic-cache/tensorrt-trace")
+@torch.no_grad()
+def test_legacy_onnx_cache_outputs(device: torch.device) -> None:
+    """Check that the legacy TensorRT exporter preserves an encoder-created cache.
+
+    Args:
+        device: CUDA device for tuning and inference.
+    """
+    case = BACKENDS["tensorrt-trace"]
+    backend = case.factory()
+    tuned = ait.Module(CacheEncoder().eval(), "cache-encoder", strategy=pinned_strategy(backend))
+    sample = torch.ones(3, HEAD_DIM, device=device)
+    try:
+        ait.tune(tuned, [sample], batch_sizes=[1], device=device, ignore_failing_modules=False)
+        assert selected_backend(tuned, type(backend)).key() == backend.key()
+        tokens = torch.arange(sample.numel(), device=device, dtype=sample.dtype).reshape(1, 3, HEAD_DIM)
+        expected = CacheEncoder().eval()(tokens)
+        actual = tuned(tokens)
+        case.tolerance.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+        cache, reference = actual.past_key_values, expected.past_key_values
+        assert isinstance(cache, DynamicCache) and isinstance(reference, DynamicCache)
+        layer, eager_layer = cache.layers[0], reference.layers[0]
+        assert isinstance(layer, DynamicLayer) and isinstance(eager_layer, DynamicLayer)
+        case.tolerance.assert_close(layer.keys, eager_layer.keys)
+        case.tolerance.assert_close(layer.values, eager_layer.values)
+    finally:
+        tuned.deactivate()
 
 
 @pytest.mark.matrix("strategies.autoregressive-decode/aot-tune", "strategies.autoregressive-decode/selection-checked")
