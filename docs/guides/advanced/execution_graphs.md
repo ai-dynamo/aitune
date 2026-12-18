@@ -56,7 +56,10 @@ def forward(x, state):
 For this call, recorded paths identify `x`, `state["bias"]`, and the output `result`.
 The export adapter accepts `(x, bias)`, reconstructs the original call, and returns `(result,)`.
 Input tensors and shape constraints follow the same recorded order. Non-tensor arguments
-come from the sample used to prepare the adapter.
+come from the sample used to prepare the adapter. When rebuilding a structured input, the
+adapter can reuse a scalar such as `numpy.float64` as a constant. A scalar subclass with an
+instance dictionary or nonempty slots can carry mutable state across calls. Keep that state
+in a separate container or dataclass field.
 
 Graph matching and replay have different requirements. Matching uses parameter names so
 equivalent positional and keyword calls share metadata. Replay preserves the supplied call
