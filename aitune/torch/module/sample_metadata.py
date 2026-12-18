@@ -14,6 +14,7 @@ from typing import Any, ClassVar, Literal, cast
 import torch
 from tabulate import tabulate
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.global_context import BATCH_SIZE_KEY, global_context
 from aitune.torch.module.locator import Locator, ObjectType, StructureData, TensorInputRule
 from aitune.torch.module.tensor_spec import InfoLevel, TensorSpec
@@ -324,12 +325,7 @@ class SampleMetadata:
         Returns:
             The rule and graph-wide group identifier for each adapted tensor path.
         """
-        groups: dict[tuple[int, int], int] = {}
-        tensor_rules = {}
-        for index, (_, _, _, rules) in enumerate(self.input_structures):
-            for rule in rules:
-                tensor_rules[rule.locator] = (rule, groups.setdefault((index, rule.group), len(groups)))
-        return tensor_rules
+        return _index_input_tensor_rules(self.input_structures)
 
     @property
     def strict(self) -> bool:
@@ -462,21 +458,24 @@ class SampleMetadata:
 
         Returns:
             Metadata describing the recorded input call.
+
+        Raises:
+            AITuneUserInputError: Input adapters declare conflicting rules for one tensor path.
         """
         effective_batch_size = cast(int | float, batch_size or global_context.get(BATCH_SIZE_KEY, float("nan")))
         structures = tuple(
             (locator, adapter.name, *adapter.describe(locator, value))
             for locator, value, adapter in Locator.find_input_adapters(inputs)
         )
-        axes = {}
-        for _, _, _, rules in structures:
-            axes.update({rule.locator: rule.axis for rule in rules})
+        tensor_rules = _index_input_tensor_rules(structures)
         tensor_data, other_data = [], []
         for locator, value in Locator.find_leaves(inputs):
             if torch.is_tensor(value):
+                entry = tensor_rules.get(locator)
+                non_batch_axis = entry[0].axis if entry is not None else None
                 tensor_data.append((
                     locator,
-                    TensorSpec.from_tensor(value, effective_batch_size, non_batch_axis=axes.get(locator)),
+                    TensorSpec.from_tensor(value, effective_batch_size, non_batch_axis=non_batch_axis),
                 ))
             elif strict:
                 other_data.append((locator, value))
@@ -742,6 +741,33 @@ def batch_tensor(tensor: torch.Tensor, tensor_spec: TensorSpec, batch_size: int)
             repeat_indices[axis] = effective_batch_size
             tensor = tensor.repeat(repeat_indices)
     return tensor
+
+
+def _index_input_tensor_rules(structures: InputStructures) -> dict[Locator, tuple[TensorInputRule, int]]:
+    """Resolve adapter-local groups before comparing rules for the same tensor path.
+
+    Args:
+        structures: Adapter descriptions from recording or a checkpoint.
+
+    Returns:
+        Each tensor path's rule and graph-wide group identifier.
+
+    Raises:
+        AITuneUserInputError: A path has conflicting rules or belongs to multiple groups.
+    """
+    groups: dict[tuple[int, int], int] = {}
+    tensor_rules = {}
+    for index, (_, name, _, rules) in enumerate(structures):
+        for rule in rules:
+            group = groups.setdefault((index, rule.group), len(groups))
+            entry = (rule, group)
+            previous = tensor_rules.setdefault(rule.locator, entry)
+            if previous != entry:
+                raise AITuneUserInputError(
+                    f"Input adapter {name!r} declares a conflicting rule for {rule.locator}. "
+                    "Define the tensor path in one adapter with a single axis and group."
+                )
+    return tensor_rules
 
 
 def _copy_preserving_mapping_order(
