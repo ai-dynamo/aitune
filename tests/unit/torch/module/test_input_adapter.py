@@ -204,6 +204,50 @@ def test_adapter_metadata_ignores_mapping_insertion_order():
     assert len({left, right}) == 1
 
 
+@pytest.mark.usefixtures("feature_history_adapter")
+@pytest.mark.parametrize("axis", [None, 1], ids=["clear-axis", "different-group-scope"])
+def test_nested_adapters_cannot_override_a_stream_rule(axis: int | None):
+    """Reject a nested rule that would replace the history's shared sequence axis.
+
+    Args:
+        axis: The nested adapter omits the axis or assigns it to its own local group.
+    """
+
+    class Streams(list):
+        """Expose a separate adapter on the history's stream list."""
+
+    def describe(port: Locator, streams: Streams):
+        first = Locator((*port.path_iter(), (0, ObjectType.SEQUENCE)))
+        return len(streams), (TensorInputRule(first, axis=axis),)
+
+    history = FeatureHistory()
+    history.streams = Streams([torch.ones(2, 2, 4), torch.zeros(2, 2, 4)])
+    Locator.register_user_type(Streams, input_adapter=InputAdapter("example.streams.v1", describe=describe))
+    try:
+        with pytest.raises(AITuneUserInputError, match=r"history\.streams\[0\]"):
+            SampleMetadata.from_inputs({"history": history}, batch_size=2)
+    finally:
+        Locator.unregister_user_type(Streams)
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+def test_aliased_histories_keep_separate_rule_groups_after_reload():
+    """Allow separate paths to the same tensors and preserve each path's shared axis."""
+    history = FeatureHistory()
+    history.streams = [torch.ones(2, 2, 4), torch.zeros(2, 2, 4)]
+    inputs = {"left": history, "right": history}
+    metadata = SampleMetadata.from_inputs(inputs, batch_size=2)
+    history.streams = [torch.ones(3, 3, 4), torch.zeros(3, 3, 4)]
+    metadata.update_shapes_seen(SampleMetadata.from_inputs(inputs, batch_size=3))
+
+    restored = SampleMetadata.from_dict(metadata.to_dict())
+    assert all(spec.shape == ["batch0", "dim1", 4] for spec in restored.tensor_specs)
+    groups = [restored.input_tensor_rules[path][1] for path, _ in restored.tensor_data]
+    assert groups[0] == groups[1]
+    assert groups[2] == groups[3]
+    assert groups[0] != groups[2]
+
+
 class LazyHistory:
     """Expose the initial None as a leaf during recording."""
 

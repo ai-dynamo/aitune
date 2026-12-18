@@ -40,6 +40,10 @@ class InputAdapter:
     from the metadata and effect callbacks. Supply all three effect callbacks,
     or none if forward never creates new paths.
 
+    Give each tensor path one rule. A nested adapter must leave paths already
+    described by its parent to that parent. Group numbers are local to each
+    adapted input, so matching numbers across adapters identify separate groups.
+
     For dispatch only, tensor_values may return every visible tensor in rule order
     when the adapter describes the entire subtree. Return None for extra state,
     nested adapters or container subclasses that require ordinary traversal.
