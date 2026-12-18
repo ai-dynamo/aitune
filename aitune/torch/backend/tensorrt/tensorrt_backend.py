@@ -122,7 +122,12 @@ class TensorRTBackendConfig(BackendConfig):
     cuda_graph_cache_policy: CudaGraphCachePolicy = "lfu"
 
     def __post_init__(self):
-        """Validate the graph cache capacity and policy."""
+        """Validate the export opset and graph cache settings."""
+        if self.use_modelopt_translation:
+            if self.opset_version is None:
+                self.opset_version = 23
+            elif self.opset_version < 23:
+                raise ValueError("ModelOpt Dynamo export requires ONNX opset 23 or higher.")
         if (
             isinstance(self.max_cuda_graphs, bool)
             or not isinstance(self.max_cuda_graphs, int)
@@ -131,6 +136,15 @@ class TensorRTBackendConfig(BackendConfig):
             raise ValueError("max_cuda_graphs must be a positive integer")
         if self.cuda_graph_cache_policy not in ("lru", "lfu"):
             raise ValueError("cuda_graph_cache_policy must be 'lru' or 'lfu'")
+
+    @property
+    def use_modelopt_translation(self) -> bool:
+        """Whether to translate ModelOpt quantization operators during Dynamo export."""
+        return (
+            self.use_dynamo
+            and isinstance(self.quantization_config, TorchQuantizationConfig)
+            and self.quantization_config.supports_dynamo_translation
+        )
 
     @classmethod
     def from_dict(cls, data: dict) -> "TensorRTBackendConfig":
@@ -452,7 +466,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         try:
             step = TensorRTBuildStep.MODELOPT_TORCH_QUANTIZATION
             with annotate(step.annotation), self._track_build_step(step):
-                torch_quantizer = TorchQuantizer()
+                torch_quantizer = TorchQuantizer(use_dynamo=self._config.use_modelopt_translation)
                 module = torch_quantizer.quantize(
                     module=module,
                     samples=calibration_samples,
@@ -656,12 +670,18 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             if isinstance(module, OnnxModule):
                 path, size = (Path(module.path), module.path.stat().st_size)
             else:
+                translations = (
+                    TorchQuantizer.dynamo_translations(module) if self._config.use_modelopt_translation else None
+                )
                 exporter = ONNXExporter(
                     use_dynamo=self._config.use_dynamo,
                     opset_version=self._config.opset_version,
                     output_path=path,
+                    custom_translation_table=translations,
                 )
                 exporter.export(module=module, sample=sample, graph_spec=graph_spec, device=self._device)
+                if translations and torch.ops.tensorrt.dynamic_block_quantize_op.default in translations:
+                    TorchQuantizer.pack_nvfp4_weights(path)
                 size = path.stat().st_size
 
             result["onnx_size_bytes"] = size
@@ -748,25 +768,28 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 logger.debug("Setting input tensor shapes and addresses")
                 self._set_input_tensors(inputs)
 
-                # Run inference with timing
+                debug_timing = logger.isEnabledFor(logging.DEBUG)
                 logger.debug("Executing TensorRT inference")
                 # The inference stream must not read inputs before the caller's stream has written them.
                 self._cuda_stream.wait_stream(torch.cuda.current_stream())
                 with torch.cuda.stream(self._cuda_stream):
-                    self._start_time.record(stream=self._cuda_stream)
+                    if debug_timing:
+                        self._start_time.record(stream=self._cuda_stream)
                     if self._use_cuda_graphs:
                         self._cuda_graphs.execute(self._cuda_stream)
                     else:
                         self._execute_engine()
-                    self._end_time.record(stream=self._cuda_stream)
+                    if debug_timing:
+                        self._end_time.record(stream=self._cuda_stream)
 
                 # Wait for inference to complete
                 self._cuda_stream.synchronize()
                 if self._cuda_graphs.capture_failed:
                     self._cuda_graphs.clear()
 
-                elapsed_time = self._start_time.elapsed_time(self._end_time)
-                logger.debug("Inference completed in %s ms", elapsed_time)
+                if debug_timing:
+                    elapsed_time = self._start_time.elapsed_time(self._end_time)
+                    logger.debug("Inference completed in %s ms", elapsed_time)
 
                 # Restore the outputs and observable input state.
                 return self._prepare_outputs_for_return(arguments)
