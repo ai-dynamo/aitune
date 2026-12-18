@@ -5,7 +5,7 @@
 import gc
 import pickle
 import weakref
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 from dataclasses import dataclass
 
 import pytest
@@ -17,6 +17,7 @@ from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import Locator, ObjectType
 from aitune.torch.module.output_reconstruction import OutputReconstruction
 from aitune.torch.module.sample_metadata import SampleMetadata
+from tests.functional_ci.test_ordered_outputs import OrderedOutput
 
 
 def _forward(x):
@@ -80,6 +81,50 @@ def test_prepared_reconstruction_uses_recorded_paths_instead_of_template_leaf_or
     assert list(restored) == ["second", "first"]
     assert restored["first"] is first
     assert restored["second"] is second
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_ordered_outputs_restore_without_copying_the_template(nested, monkeypatch):
+    """Restore ordered outputs without copying the recorded template.
+
+    Args:
+        nested: Whether to put the ordered mapping inside another container.
+        monkeypatch: Pytest fixture for temporarily changing configuration.
+    """
+    value = OrderedOutput(hidden=torch.ones(2), pooled=torch.zeros(2), states=(torch.ones(2),), pooled_first=True)
+    value.move_to_end("pooled")
+    expected_order = tuple(value)
+    graph = _graph({"nested": (value,)} if nested else value)
+    graph = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+
+    def reject_general_copy(*args, **kwargs):
+        """Fail if ordered output restoration reaches the general copy path.
+
+        Args:
+            *args: Positional arguments passed to the call.
+            **kwargs: Keyword arguments passed to the call.
+        """
+        pytest.fail("Ordered output unexpectedly used general reconstruction")
+
+    monkeypatch.setattr(SampleMetadata, "unflatten_tensors", reject_general_copy)
+    first_tensors = tuple(torch.full((2,), float(i)) for i in range(3))
+    second_tensors = tuple(tensor + 1 for tensor in first_tensors)
+    first = graph.restore_outputs(first_tensors, {})
+    second = graph.restore_outputs(second_tensors, {})
+    if nested:
+        first, second = first["nested"][0], second["nested"][0]
+
+    assert first is not second
+    for output, (hidden, state, pooled) in ((first, first_tensors), (second, second_tensors)):
+        assert type(output) is OrderedOutput
+        assert tuple(output) == expected_order
+        assert output[0] is output.hidden is hidden
+        assert output["states"] is output.states
+        assert output.states is not None
+        assert output.states[0] is state
+        assert output.pooled is pooled
+        assert output.pooled_first is True
+        assert output.optional is None
 
 
 @pytest.mark.parametrize("scalar_count", [0, 32, 1024])
@@ -285,3 +330,79 @@ def test_graph_recipe_is_rebuilt_after_serialization_and_kept_separate_between_g
     assert first["result"][0] is first_tensor
     assert restored["result"][0] is second_tensor
     assert separate["result"][0] is first_tensor
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_ordered_output_keeps_independent_none_attribute(nested):
+    """Preserve constants independently of same-named tensor entries.
+
+    Args:
+        nested: Whether to restore the mapping below another container.
+    """
+    value = OrderedDict(result=torch.ones(2), mirrored=torch.zeros(2))
+    vars(value)["result"] = None
+    vars(value)["mirrored"] = value["mirrored"]
+    graph = _graph({"nested": value} if nested else value)
+    graph = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+    replacements = (torch.full((2,), 3.0), torch.full((2,), 4.0))
+    output = graph.restore_outputs(replacements, {})
+    restored = output["nested"] if nested else output
+    assert vars(restored)["result"] is None
+    assert restored["result"] is replacements[0]
+    assert vars(restored)["mirrored"] is restored["mirrored"] is replacements[1]
+
+
+def test_ordered_mapping_metadata_round_trip_keeps_order_and_aliases():
+    """Restore one mapping's order and attribute relationships from unified metadata."""
+    value = OrderedDict(result=torch.ones(2), mirrored=torch.zeros(2))
+    vars(value).update(result=None, mirrored=value["mirrored"])
+    graph = _graph(value)
+    (entry,) = graph.output_spec.ordered_mappings
+    _, metadata = entry
+    assert metadata.keys == ("result", "mirrored")
+    assert metadata.tensor_alias_attributes == ("mirrored",)
+    graph = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+    replacement = (torch.full((2,), 3.0), torch.full((2,), 4.0))
+    restored = graph.restore_outputs(replacement, {})
+    assert tuple(restored) == metadata.keys
+    assert vars(restored)["result"] is None
+    assert vars(restored)["mirrored"] is restored["mirrored"] is replacement[1]
+
+
+@pytest.mark.parametrize("has_alias_metadata", [False, True])
+@pytest.mark.parametrize("checkpoint_format", ["dictionary", "pickle"])
+def test_legacy_ordered_mapping_metadata_loads(checkpoint_format, has_alias_metadata):
+    """Load legacy key-order metadata without inventing missing alias information.
+
+    Args:
+        checkpoint_format: Legacy dictionary serialization or a directly pickled metadata object.
+        has_alias_metadata: Whether the legacy checkpoint recorded attribute relationships.
+    """
+    value = OrderedDict(result=torch.ones(2))
+    vars(value)["result"] = None
+    graph = _graph(value)
+    metadata = graph.output_spec
+    keys = tuple((path, entry.keys) for path, entry in metadata.ordered_mappings)
+    aliases = tuple((path, entry.tensor_alias_attributes) for path, entry in metadata.ordered_mappings)
+    if checkpoint_format == "dictionary":
+        data = metadata.to_dict()
+        data.pop("ordered_mappings")
+        data["ordered_mapping_keys"] = pickle.dumps(keys)
+        if has_alias_metadata:
+            data["ordered_mapping_tensor_aliases"] = pickle.dumps(aliases)
+        restored_metadata = SampleMetadata.from_dict(data)
+    else:
+        vars(metadata).pop("_ordered_mappings")
+        vars(metadata)["_ordered_mapping_keys"] = keys
+        if has_alias_metadata:
+            vars(metadata)["_ordered_mapping_tensor_aliases"] = aliases
+        restored_metadata = pickle.loads(pickle.dumps(metadata))
+    ((_, restored_mapping),) = restored_metadata.ordered_mappings
+    assert restored_mapping.keys == ("result",)
+    assert restored_mapping.tensor_alias_attributes == (() if has_alias_metadata else None)
+    graph.output_spec = restored_metadata
+    replacement = torch.full((2,), 5.0)
+    result = graph.restore_outputs((replacement,), {})
+    assert tuple(result) == ("result",)
+    assert result["result"] is replacement
+    assert vars(result)["result"] is None
