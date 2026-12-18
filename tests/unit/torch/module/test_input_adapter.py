@@ -502,17 +502,29 @@ def test_export_sample_expands_both_shared_streams(tmp_path: Path):
 
 
 @pytest.mark.usefixtures("feature_history_adapter")
-@pytest.mark.parametrize("vary_batch", [False, True], ids=["single-sample", "varying-batch"])
-def test_legacy_onnx_export_preserves_shared_stream_length(tmp_path: Path, vary_batch: bool):
+@pytest.mark.parametrize(
+    ("vary_batch", "length_name", "batch_name"),
+    [
+        pytest.param(False, "history_length", "batch", id="single-sample"),
+        pytest.param(True, "history_length", "batch", id="varying-batch"),
+        # Reserve both the inferred batch name for stream 1 and its first suffix.
+        pytest.param(True, "input_history_streams_1_dim_0", "input_history_streams_1_dim_0_2", id="name-collision"),
+    ],
+)
+def test_legacy_onnx_export_preserves_shared_stream_length(
+    tmp_path: Path, vary_batch: bool, length_name: str, batch_name: str
+):
     """Keep the inherited length symbolic and preserve any inferred batch axis.
 
     Args:
         tmp_path: Directory for recorded samples and the exported ONNX model.
         vary_batch: Record a second batch size to exercise independently inferred axes.
+        length_name: Configured sequence dimension shared by both streams.
+        batch_name: Configured batch dimension on the first stream.
     """
     model = AccumulateFeatures()
-    length = DynamicDim("history_length", min=1, max=6)
-    batch = BatchDim("batch", min=1, max=4)
+    length = DynamicDim(length_name, min=1, max=6)
+    batch = BatchDim(batch_name, min=1, max=4)
     recorder = RecordingModule(
         model,
         "legacy-history",
@@ -536,7 +548,8 @@ def test_legacy_onnx_export_preserves_shared_stream_length(tmp_path: Path, vary_
     _, left, right = exported.graph.input
     left_dims = left.type.tensor_type.shape.dim
     right_dims = right.type.tensor_type.shape.dim
+    assert left_dims[0].dim_param == batch.name
     assert left_dims[1].dim_param == right_dims[1].dim_param == length.name
     if vary_batch:
         assert right_dims[0].dim_param
-        assert right_dims[0].dim_param != length.name
+        assert right_dims[0].dim_param not in {length.name, batch.name}
