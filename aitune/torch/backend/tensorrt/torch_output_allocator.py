@@ -10,6 +10,8 @@ import traceback
 import torch
 from wrapt import lazy_import
 
+from aitune.torch.backend.tensorrt.tensorrt_engine_info import TensorRTEngineInfo
+
 trt = lazy_import("tensorrt")
 
 # Setup logger
@@ -37,7 +39,7 @@ class TorchOutputAllocator(trt.IOutputAllocator):
     while maintaining PyTorch tensor semantics.
     """
 
-    def __init__(self, engine_info=None):
+    def __init__(self, engine_info: TensorRTEngineInfo | None = None):
         """Initialize the PyTorch output allocator.
 
         Args:
