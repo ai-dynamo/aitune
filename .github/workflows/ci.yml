@@ -387,17 +387,30 @@ jobs:
           name: dist
           path: dist
       - name: Run microbenchmarks
-        # Serial execution without coverage; JUnit properties retain samples and environment details.
+        # Run serially without coverage to keep timings comparable across commits.
+        env:
+          AITUNE_MICROBENCHMARK_RESULTS: microbenchmark-results.json
         run: |
           python -m pip install --force-reinstall --no-deps --break-system-packages dist/*.whl
           python -m pytest -q -s -n 0 tests/benchmarks/micro \
             -o junit_family=legacy \
             --junitxml=microbenchmark-results.xml
+          python - <<'PY'
+          import json
+          import os
+
+          with open(os.environ["AITUNE_MICROBENCHMARK_RESULTS"]) as report:
+              cases = json.load(report)["benchmarks"]
+          if not cases or not all(case["operations"] for case in cases.values()):
+              raise SystemExit("Microbenchmark JSON report is missing operation timings")
+          PY
       - if: always()
         uses: actions/upload-artifact@v7.0.1
         with:
           name: microbenchmark-results
-          path: microbenchmark-results.xml
+          path: |
+            microbenchmark-results.xml
+            microbenchmark-results.json
           if-no-files-found: ignore
 
   functional-ci:
