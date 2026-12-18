@@ -356,9 +356,16 @@ def _prepare_argument_copy(
             "from the graph input specification. "
             "Expose it as a recorded tensor input or use a supported input state representation."
         )
-    # Scalar subclasses may carry mutable attributes, so they cannot be shared as constants across calls.
     if type(value) in (type(None), bool, int, float, complex, str, bytes, torch.dtype, torch.device) or isinstance(
         value, (Enum, type)
+    ):
+        return _ArgumentCopy("constant", value)
+    # A scalar subclass such as numpy.float64 can be reused only if forward cannot
+    # attach mutable instance state that would leak into the next call.
+    if (
+        isinstance(value, (int, float, complex, str, bytes))
+        and not hasattr(value, "__dict__")
+        and not _has_slot_fields(type(value))
     ):
         return _ArgumentCopy("constant", value)
     if id(value) in prepared:
@@ -388,6 +395,18 @@ def _prepare_argument_copy(
     return result
 
 
+def _has_slot_fields(cls: type) -> bool:
+    """Check all bases because an empty slot declaration can hide inherited storage.
+
+    Args:
+        cls: Input type to inspect.
+
+    Returns:
+        Whether any class in the hierarchy declares nonempty slots.
+    """
+    return any(base.__dict__.get("__slots__", ()) for base in cls.__mro__)
+
+
 def _argument_copy_items(value: Any, path: tuple[tuple[int | str, ObjectType], ...]) -> tuple[_ArgumentCopy, Any]:
     """Return the state needed to rebuild ordinary containers and Python input objects.
 
@@ -412,10 +431,7 @@ def _argument_copy_items(value: Any, path: tuple[tuple[int | str, ObjectType], .
     if type(value) is tuple or isinstance(value, tuple) and hasattr(value, "_fields"):
         return _ArgumentCopy("tuple", type(value)), enumerate(value)
     # ABC declares empty slots, which its dictionary-backed subclasses inherit.
-    # Only nonempty declarations need slot restoration; inspect every base so an
-    # empty declaration on a subclass cannot hide actual inherited slot state.
-    has_slot_fields = any(base.__dict__.get("__slots__", ()) for base in type(value).__mro__)
-    if dataclasses.is_dataclass(value) or hasattr(value, "__dict__") and not has_slot_fields:
+    if dataclasses.is_dataclass(value) or hasattr(value, "__dict__") and not _has_slot_fields(type(value)):
         try:
             object.__new__(type(value))
         except TypeError as error:
