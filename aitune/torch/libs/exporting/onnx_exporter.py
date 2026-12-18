@@ -171,6 +171,10 @@ class ONNXExporter:
         """Create dynamic-axis rules for the legacy ONNX tracer."""
         # Use index lists for fully inferred inputs and dictionaries for named dimensions.
         dynamic_axes: defaultdict[str, list[int] | dict[int, str]] = defaultdict(list)
+        # ONNX treats equal names as equal dimensions, even across different inputs.
+        reserved_names: set[str] = set()
+        for definition in graph_spec.dynamic_shapes.values():
+            reserved_names.update(dim.name for dim in definition if isinstance(dim, DynamicDim))
 
         for locator, tensor_spec in graph_spec.input_spec.tensor_data:
             input_name = graph_spec.export_input_names[locator]
@@ -191,7 +195,11 @@ class ONNXExporter:
             if shared is not None:
                 # The tracer needs names for every dynamic axis on an input with a named shared axis.
                 shared_axis, dimension = shared
-                axes = {axis: f"{input_name}_dim_{axis}" for axis in inferred_axes}
+                axes = {
+                    axis: _reserve_dimension_name(f"{input_name}_dim_{axis}", reserved_names)
+                    for axis in inferred_axes
+                    if axis != shared_axis
+                }
                 axes[shared_axis] = dimension.name
                 dynamic_axes[input_name] = axes
             elif inferred_axes:
@@ -230,6 +238,25 @@ class ONNXExporter:
             ):
                 if min_size != max_size:
                     dynamic_axes[state_name].append(axis)
+
+
+def _reserve_dimension_name(base: str, reserved: set[str]) -> str:
+    """Reserve a distinct ONNX symbol for an independently inferred axis.
+
+    Args:
+        base: Preferred name derived from the input name and axis.
+        reserved: Configured and previously generated names, updated in place.
+
+    Returns:
+        The base name with a numeric suffix only when needed.
+    """
+    name = base
+    suffix = 2
+    while name in reserved:
+        name = f"{base}_{suffix}"
+        suffix += 1
+    reserved.add(name)
+    return name
 
 
 def _name_optimized_graph_interface(graph: ir.Graph, input_names: list[str], output_names: list[str]) -> None:
