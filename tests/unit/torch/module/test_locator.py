@@ -3,6 +3,7 @@
 
 import dataclasses
 from collections import UserDict, namedtuple
+from itertools import islice
 
 import pytest
 import torch
@@ -481,6 +482,28 @@ def test_locator_leaf_name():
 
     locator = Locator((("field", ObjectType.DATACLASS), (0, ObjectType.SEQUENCE), ("key", ObjectType.DICT)))
     assert locator.leaf_name == "key"
+
+
+def test_traversal_skips_container_self_reference():
+    """A public owner reference must not repeat the root or its tensor."""
+    payload = UserDict(value=torch.ones(2))
+    vars(payload)["owner"] = payload
+
+    # Read one extra result so a regression fails without exhausting an infinite traversal.
+    assert [loc.display_path for loc, _ in islice(Locator.find_leaves(payload), 2)] == ["value"]
+    assert [loc.display_path for loc, _ in islice(Locator.find_nodes(payload), 3)] == ["", "value"]
+
+
+def test_traversal_skips_indirect_cycles_but_visits_sibling_aliases():
+    """Visit both paths to shared state even when a nested list points back to its owner."""
+    payload = UserDict(value=torch.ones(2))
+    vars(payload)["children"] = [payload]
+    inputs = {"left": payload, "right": payload}
+
+    leaves = [loc.display_path for loc, _ in islice(Locator.find_leaves(inputs), 3)]
+    nodes = [loc.display_path for loc, _ in islice(Locator.find_nodes(inputs), 8)]
+    assert leaves == ['left["value"]', 'right["value"]']
+    assert nodes == ["", "left", 'left["value"]', "left.children", "right", 'right["value"]', "right.children"]
 
 
 def test_find_leaves_user_dict_non_strict():

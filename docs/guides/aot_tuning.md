@@ -146,6 +146,9 @@ Use a string such as `"x"` for a top-level path and a tuple such as `("options",
 `("request", "image")` for a nested path. Inputs omitted from the mapping keep using shapes inferred from recorded
 samples.
 
+For application-defined objects and mutable caches, see
+[Application-defined objects and caches](advanced/execution_graphs.md#application-defined-objects-and-caches).
+
 Each dynamic shape definition must match the corresponding input tensor's rank and fixed dimensions, and its ranges
 must include all dimension sizes present in the tuning samples.
 The explicit definitions then determine the ranges used by supported AOT backends.

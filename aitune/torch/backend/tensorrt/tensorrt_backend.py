@@ -1060,7 +1060,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         outputs.update(self._aliased_outputs)
         # Cached graphs reuse output storage, including outputs that replace input state.
         user_output_names = tuple(
-            GraphSpec.tensor_name(locator, spec, "output") for locator, spec in graph_spec.output_spec.tensor_data
+            graph_spec.tensor_name(locator, spec, "output") for locator, spec in graph_spec.output_spec.tensor_data
         )
         state_output_names = graph_spec.output_names()[len(user_output_names) :]
         flat_outputs = tuple(
@@ -1096,12 +1096,15 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         Raises:
             ValueError: If inputs are missing or incorrect
+            RuntimeError: The graph or engine is unavailable.
         """
+        if self._graph_spec is None or self._engine_info is None:
+            raise RuntimeError("TensorRT inputs require a loaded graph and an active engine.")
         # Use input_names property directly from engine_info
         engine_input_names = set(self._engine_info.input_names)
         inputs = {}
         for locator, tensor_spec in self._graph_spec.input_spec.tensor_data:
-            name = GraphSpec.tensor_name(locator, tensor_spec, "input")
+            name = self._graph_spec.tensor_name(locator, tensor_spec, "input")
             if name in engine_input_names:
                 inputs[name] = locator.get_value(arguments)
             else:
@@ -1292,7 +1295,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             forward_inputs = graph_spec.forward_signature.normalize(args, kwargs)
             for locator, tensor_spec in graph_spec.input_spec.tensor_data:
                 shape = locator.get_value(forward_inputs.arguments).shape
-                profile.profile.add(GraphSpec.tensor_name(locator, tensor_spec, "input"), shape, shape, shape)
+                profile.profile.add(graph_spec.tensor_name(locator, tensor_spec, "input"), shape, shape, shape)
 
             logger.debug("Created profile %d: %s", idx, profile)
             profiles[profile] = True
@@ -1305,10 +1308,11 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
     def _get_user_profiles(self, graph_spec: GraphSpec, user_profiles: list[TensorRTProfile]) -> list[Profile]:
         """Resolve public profile paths to graph tensor names and validate the bindings."""
-        bindings = {
-            format_tensor_name(locator.path, "input"): GraphSpec.tensor_name(locator, spec, "input")
-            for locator, spec in graph_spec.input_spec.tensor_data
-        }
+        # A profile path such as ("payload", "bias") applies to both the key and the attribute.
+        bindings: dict[str, list[str]] = {}
+        for locator, spec in graph_spec.input_spec.tensor_data:
+            path_name = format_tensor_name(locator.path, "input")
+            bindings.setdefault(path_name, []).append(graph_spec.tensor_name(locator, spec, "input"))
         input_names = set(bindings)
         for profile in user_profiles:
             profile_names = cast(set[str], set(profile.profile))
@@ -1323,7 +1327,8 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         for user_config in user_profiles:
             resolved = Profile()
             for name, (minimum, optimal, maximum) in user_config.profile.items():
-                resolved.add(bindings[name], minimum, optimal, maximum)
+                for binding in bindings[name]:
+                    resolved.add(binding, minimum, optimal, maximum)
             profiles.append(resolved)
         return profiles
 
@@ -1365,7 +1370,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         opt_shapes = {}
         max_shapes = {}
         for locator, tensor_spec in graph_spec.input_spec.tensor_data:
-            input_name = GraphSpec.tensor_name(locator, tensor_spec, "input")
+            input_name = graph_spec.tensor_name(locator, tensor_spec, "input")
             min_shape, opt_shape, max_shape = graph_spec.get_effective_input_shapes(locator, tensor_spec)
             min_shapes[input_name] = tuple(min_shape)
             opt_shapes[input_name] = tuple(opt_shape)

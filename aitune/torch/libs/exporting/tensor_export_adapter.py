@@ -7,8 +7,7 @@ from __future__ import annotations
 import dataclasses
 from collections import OrderedDict, UserDict
 from enum import Enum
-from types import MemberDescriptorType
-from typing import Any
+from typing import Any, cast
 
 import torch
 import torch.nn as nn
@@ -16,7 +15,7 @@ from torch.utils import _pytree
 
 from aitune.exceptions import AITuneUserInputError
 from aitune.torch.module.graph_spec import GraphSpec
-from aitune.torch.module.locator import ObjectType
+from aitune.torch.module.locator import ObjectType, get_slot_names
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample
 
@@ -83,6 +82,7 @@ class TensorExportAdapter(nn.Module):
         self.training = module.training
         forward_inputs = graph_spec.forward_signature.normalize(*sample)
         arguments = forward_inputs.arguments
+        _validate_container_reads(arguments, graph_spec.input_spec)
         arguments_template = graph_spec.input_spec.without_tensors(arguments)
         reconstruction = _prepare_argument_reconstruction(arguments, arguments_template, graph_spec.input_spec)
 
@@ -139,6 +139,51 @@ class TensorExportAdapter(nn.Module):
         return _pytree.tree_unflatten(argument_leaves, self._argument_tree_spec)
 
 
+def _validate_container_reads(arguments: dict[str, Any], input_spec: SampleMetadata) -> None:
+    """Check container reads on recorded tensor paths before replacing tensors with placeholders.
+
+    Flattening uses Python indexing and attribute access. Reconstruction writes directly to
+    storage, so a getter that transforms a value would apply that transformation again in forward.
+
+    Args:
+        arguments: Normalized inputs from the export sample.
+        input_spec: Recorded tensor paths used for flattening.
+
+    Raises:
+        AITuneUserInputError: A container read returns a different object from the stored value.
+    """
+    for locator, _ in input_spec.tensor_data:
+        parent: Any = arguments
+        for key, kind in locator.path_iter():
+            if kind in (ObjectType.DATACLASS, ObjectType.USER_TYPE):
+                name = cast(str, key)
+                child = getattr(parent, name)
+                if isinstance(parent, (dict, list, tuple, UserDict)):
+                    attributes = getattr(parent, "__dict__", {})
+                    stored = attributes[name] if name in attributes else object.__getattribute__(parent, name)
+                    if child is not stored:
+                        raise AITuneUserInputError(
+                            f"Cannot export {type(parent).__name__} on tensor path {locator}: "
+                            "attribute reads must return the stored object unchanged. Move the transformation into forward."
+                        )
+                parent = child
+                continue
+            child = parent[key]
+            if kind == ObjectType.DICT:
+                storage = parent.data if isinstance(parent, UserDict) else parent
+                stored = dict.__getitem__(storage, key)
+            elif isinstance(parent, list):
+                stored = list.__getitem__(parent, cast(int, key))
+            else:
+                stored = tuple.__getitem__(parent, cast(int, key))
+            if child is not stored:
+                raise AITuneUserInputError(
+                    f"Cannot export {type(parent).__name__} on tensor path {locator}: "
+                    "__getitem__ must return the stored object unchanged. Move the transformation into forward."
+                )
+            parent = child
+
+
 @dataclasses.dataclass(eq=False)
 class _ArgumentCopy:
     """Prepared reconstruction of containers, attributes, constants, or a tensor input slot.
@@ -193,11 +238,11 @@ class _ArgumentCopy:
             An empty instance that can be populated without its constructor.
         """
         if self.kind == "dict":
-            return {}
+            return {} if self.value is dict else dict.__new__(self.value)
         if self.kind == "ordered_dict":
             return OrderedDict.__new__(self.value)
         if self.kind == "list":
-            return []
+            return [] if self.value is list else list.__new__(self.value)
         return object.__new__(self.value)
 
     def _populate(self, result: Any, tensors: tuple[torch.Tensor, ...], memo: dict[int, Any]) -> None:
@@ -216,9 +261,14 @@ class _ArgumentCopy:
         for key, child in self.children:
             value = child.rebuild(tensors, memo)
             if self.kind == "list":
-                result.append(value)
+                if self.value is list:
+                    result.append(value)
+                else:
+                    list.append(result, value)
             elif self.kind == "ordered_dict":
                 OrderedDict.__setitem__(result, key, value)
+            elif self.value is not dict:
+                dict.__setitem__(result, key, value)
             else:
                 result[key] = value
 
@@ -354,12 +404,12 @@ def _argument_copy_items(value: Any, path: tuple[tuple[int | str, ObjectType], .
     """
     if isinstance(value, OrderedDict):
         return _ArgumentCopy("ordered_dict", type(value)), OrderedDict.items(value)
-    if type(value) is dict:
+    if isinstance(value, dict):
         return _ArgumentCopy("dict", type(value)), dict.items(value)
-    if type(value) is UserDict:
+    if isinstance(value, UserDict):
         return _ArgumentCopy("user_dict", type(value)), ()
-    if type(value) is list:
-        return _ArgumentCopy("list", None), enumerate(value)
+    if isinstance(value, list):
+        return _ArgumentCopy("list", type(value)), enumerate(list.__iter__(value))
     if type(value) is tuple or isinstance(value, tuple) and hasattr(value, "_fields"):
         return _ArgumentCopy("tuple", type(value)), enumerate(value)
     # ABC declares empty slots, which its dictionary-backed subclasses inherit.
@@ -394,15 +444,14 @@ def _argument_copy_attributes(
         Instance attributes and any recorded inherited values.
     """
     attributes = dict(getattr(value, "__dict__", {}))
-    if type(value) is UserDict:
+    if isinstance(value, UserDict):
         # The backing recipe owns data; other attributes can refer to that same recipe through the memo.
         attributes.pop("data", None)
     if dataclasses.is_dataclass(value):
         attributes.update((field.name, getattr(value, field.name)) for field in dataclasses.fields(value))
-    for base in type(value).__mro__:
-        for name, descriptor in vars(base).items():
-            if isinstance(descriptor, MemberDescriptorType) and hasattr(value, name):
-                attributes[name] = getattr(value, name)
+    for name in get_slot_names(type(value)):
+        if hasattr(value, name):
+            attributes[name] = getattr(value, name)
     if not isinstance(value, (dict, list, tuple, UserDict)):
         for tensor_path in tensor_indices:
             if tensor_path[: len(path)] == path and len(tensor_path) > len(path):

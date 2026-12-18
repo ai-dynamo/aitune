@@ -4,7 +4,7 @@
 
 import copy
 import pickle
-from collections import OrderedDict
+from collections import OrderedDict, UserDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -174,6 +174,7 @@ class SampleMetadata:
         strict: bool = False,
         llm_phase: Literal["prefill", "decode"] | None = None,
         ordered_mappings: tuple[tuple[Locator, OrderedMappingMetadata], ...] = (),
+        container_types: tuple[tuple[Locator, type], ...] = (),
     ) -> None:
         """Create SampleMetadata from provided tensor data and other data.
 
@@ -184,9 +185,11 @@ class SampleMetadata:
             other_data: Recorded non-tensor leaves used for strict matching.
             strict: Whether non-tensor leaves participate in matching.
             llm_phase: Optional prefill or decode identity for Transformers cache matching.
+            container_types: Concrete input container subclasses used for graph selection.
             ordered_mappings: Key order and tensor attribute aliases captured before template creation.
                 Used for reconstruction without changing existing graph equality or hashing rules.
         """
+        self._container_types = container_types
         self._tensor_data = tensor_data
         self._other_data = other_data
         self._strict = strict
@@ -208,7 +211,7 @@ class SampleMetadata:
 
         # Prefill, decode, and ordinary metadata (None) use distinct graph identities.
         # Check both phases before choosing a comparison mode so equality is symmetric.
-        if self._llm_phase != __value._llm_phase:
+        if self._llm_phase != __value._llm_phase or self.container_types != __value.container_types:
             return False
 
         if self._llm_phase is None:
@@ -221,8 +224,8 @@ class SampleMetadata:
     def __hash__(self) -> int:
         """Compute hash of sample metadata."""
         if self._llm_phase is None:
-            return hash(frozenset(self._tensor_data)) ^ self._hash_other_data()
-        return hash(self._llm_phase) ^ self._hash_other_data()
+            return hash(frozenset(self._tensor_data)) ^ self._hash_other_data() ^ hash(self.container_types)
+        return hash(self._llm_phase) ^ self._hash_other_data() ^ hash(self.container_types)
 
     def _hash_other_data(self) -> int:
         """Compute an order-independent hash for non-tensor data."""
@@ -258,6 +261,15 @@ class SampleMetadata:
             getattr(self, "_ordered_mapping_keys", ()),
             getattr(self, "_ordered_mapping_tensor_aliases", ()),
         )
+
+    @property
+    def container_types(self) -> frozenset[tuple[Locator, type]]:
+        """Return concrete container subclasses independently of traversal order.
+
+        Returns:
+            Input container paths and types, or an empty set for older metadata.
+        """
+        return frozenset(getattr(self, "_container_types", ()))
 
     @property
     def strict(self) -> bool:
@@ -403,6 +415,11 @@ class SampleMetadata:
             tuple(other_data),
             strict,
             llm_phase,
+            container_types=tuple(
+                (locator, type(value))
+                for locator, value in Locator.find_nodes(inputs)
+                if isinstance(value, (list, dict, UserDict)) and type(value) not in (list, dict, UserDict)
+            ),
             ordered_mappings=_capture_ordered_mappings(inputs, is_output=False),
         )
 
@@ -442,6 +459,7 @@ class SampleMetadata:
             pickle.loads(data["other_data"]),
             data["strict"],
             data["llm_phase"],
+            container_types=pickle.loads(data["container_types"]) if "container_types" in data else (),
             ordered_mappings=pickle.loads(data["ordered_mappings"])
             if "ordered_mappings" in data
             else _ordered_mappings_from_legacy(
@@ -463,6 +481,7 @@ class SampleMetadata:
             "other_data": pickle.dumps(self._other_data),
             "strict": self._strict,
             "llm_phase": self._llm_phase,
+            "container_types": pickle.dumps(tuple(self.container_types)),
             "ordered_mappings": pickle.dumps(self.ordered_mappings),
         }
 
