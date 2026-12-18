@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 import torch.nn as nn
+from torchao.quantization import Int8WeightOnlyConfig, quantize_
 
 from aitune.records import BoundedTensorSpec, DeploymentArtifact, DType, RuntimeConfig
 from aitune.torch.backend import ArtifactPath
@@ -309,6 +310,52 @@ def test_call_effects_capture_exception_does_not_fail_backend_build(mocker, tmp_
         backend.artifact()
 
 
+def test_build_can_offload_torchao_weights_after_export(mocker, tmp_path):
+    model = nn.Sequential(nn.Linear(64, 64)).eval()
+    quantize_(model, Int8WeightOnlyConfig())
+    weight = model[0].weight
+    samples = [((torch.randn(2, 64),), {})]
+    mocker.patch.object(torch._inductor, "aoti_compile_and_package", side_effect=_fake_aoti_compile)
+    mocker.patch.object(torch._inductor, "aoti_load_package", return_value=Mock())
+
+    TorchInductorAotBackend().build(
+        model,
+        _graph_spec_for(model, samples),
+        make_sample_store(samples, tmp_path),
+        device=torch.device("cpu"),
+        cache_dir=tmp_path,
+    )
+
+    assert model[0].weight is weight
+    model.to("meta")
+    assert model[0].weight.is_meta
+
+
+def test_build_restores_shared_torchao_weight_when_export_fails(mocker, tmp_path):
+    model = nn.Sequential(nn.Linear(64, 64), nn.Linear(64, 64)).eval()
+    quantize_(model, Int8WeightOnlyConfig())
+    weight = model[0].weight
+    model[1].weight = weight
+    samples = [((torch.randn(2, 64),), {})]
+
+    def fail_export(*args, **kwargs):
+        assert model[0].weight is model[1].weight
+        assert model[0].weight is not weight
+        raise RuntimeError("export failed")
+
+    mocker.patch("torch.export.export", side_effect=fail_export)
+    with pytest.raises(RuntimeError, match="export failed"):
+        TorchInductorAotBackend().build(
+            model,
+            _graph_spec_for(model, samples),
+            make_sample_store(samples, tmp_path),
+            device=torch.device("cpu"),
+            cache_dir=tmp_path,
+        )
+
+    assert model[0].weight is model[1].weight is weight
+
+
 def test_build_delegates_placement_preserving_module_operations(mocker, tmp_path):
     model = ToyTorchModel().eval()
     move_module = mocker.patch("aitune.torch.backend.torch_inductor_aot_backend.move_module_to_device")
@@ -323,6 +370,22 @@ def test_build_delegates_placement_preserving_module_operations(mocker, tmp_path
 
     move_module.assert_called_once_with(model, torch.device("cpu"))
     offload_mock.assert_called_once_with(model, device="cpu")
+
+
+@pytest.mark.parametrize(
+    ("device", "expected_index"),
+    [(torch.device("cpu"), -1), (torch.device("cuda"), 0), (torch.device("cuda", 1), 1)],
+)
+def test_activate_passes_a_device_index_the_runner_accepts(mocker, tmp_path, device, expected_index):
+    # The AOTInductor CPU runner fails with "Incorrect device passed to aoti_runner_cpu" for any index but -1.
+    load_package = mocker.patch.object(torch._inductor, "aoti_load_package", return_value=Mock())
+    backend = TorchInductorAotBackend()
+    backend._set_device(device)
+    backend._compiled_model_artifact = ArtifactPath(tmp_path, Path("model.pt2"))
+
+    backend._activate()
+
+    load_package.assert_called_once_with(str(tmp_path / "model.pt2"), device_index=expected_index)
 
 
 @requires_cuda
