@@ -3,18 +3,24 @@
 """Check that an application-defined input can grow across exported calls."""
 
 import pickle
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
+import onnx
 import pytest
 import torch
 from torch import nn
 
 from aitune.exceptions import AITuneUserInputError
-from aitune.torch.libs.exporting import TorchExporter
+from aitune.torch.dynamic_shapes import BatchDim, DynamicDim, DynamicShapes
+from aitune.torch.libs.exporting import ONNXExporter, TorchExporter, prepare_tensor_export
+from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
 from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.sample_metadata import SampleMetadata
+from tests.utilities.helpers import make_graph_spec
 
 
 class FeatureHistory:
@@ -116,31 +122,45 @@ def feature_history_adapter():
 
 
 @pytest.mark.usefixtures("feature_history_adapter")
-def test_export_replays_new_paths_after_graph_round_trip(tmp_path: Path) -> None:
-    """Verify that exported inference creates missing paths on the caller's input.
+def test_export_replays_structure_and_shares_non_batch_axes(tmp_path: Path) -> None:
+    """Verify exported calls grow a restored history and share the sequence dimension.
 
     Args:
         tmp_path: Temporary directory for recorded samples.
     """
     model = AccumulateFeatures()
     recorder = RecordingModule(model, "feature-history", cache_dir_resolver=lambda: tmp_path)
-    chunk = torch.ones(2, 2, 3, 4)
-    recorder(chunk, FeatureHistory())
-    (graph,) = recorder.graph_specs
+    first = torch.ones(2, 2, 3, 4)
+    following = torch.full((2, 1, 3, 4), 2.0)
+    history = FeatureHistory()
+    recorder(first, history)
+    recorder(following, history)
+    recorder(following, history)
+    prefill, decode = recorder.graph_specs
+
+    restored_inputs = SampleMetadata.from_dict(decode.input_spec.to_dict())
+    assert restored_inputs == decode.input_spec
+    assert restored_inputs.input_tensor_rules == decode.input_spec.input_tensor_rules
+
+    shapes = build_dynamic_shapes(decode)
+    assert shapes is not None
+    _, left, right = shapes["flat_inputs"]
+    assert left[1] is right[1]
+    assert (left[1].min, left[1].max) == (2, 3)
 
     history = FeatureHistory()
-    sample = ((chunk, history), {})
-    exported = TorchExporter().export(model, sample, graph).exported_program.module()
-    restored = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
-    arguments = {"chunk": chunk, "history": history}
-    flat_inputs = restored.input_spec.flatten_tensors(arguments)
-    result, returned = restored.restore_outputs(exported(*flat_inputs), arguments)
-
-    assert returned is history
-    left, right = history.streams
-    torch.testing.assert_close(left, chunk + 1)
-    torch.testing.assert_close(right, chunk * 2)
-    torch.testing.assert_close(result, left + right)
+    for graph, chunk, calls in ((prefill, first, 1), (decode, following, 2)):
+        sample = ((chunk, history), {})
+        exported = TorchExporter().export(model, sample, graph).exported_program.module()
+        restored = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+        arguments = {"chunk": chunk, "history": history}
+        for _ in range(calls):
+            result, returned = restored.restore_outputs(exported(*restored.prepare_inputs(arguments)), arguments)
+            assert returned is history
+            torch.testing.assert_close(result, history.streams[0] + history.streams[1])
+    expected = torch.cat((first, following, following), dim=1)
+    torch.testing.assert_close(history.streams[0], expected + 1)
+    torch.testing.assert_close(history.streams[1], 2 * expected)
 
 
 @pytest.mark.usefixtures("feature_history_adapter")
@@ -300,3 +320,307 @@ def test_structure_replay_uses_surviving_input_alias(tmp_path: Path):
     assert len(history.streams) == 1
     assert history.streams[0] is result
     torch.testing.assert_close(result, chunk + 1)
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+@pytest.mark.parametrize("configured_stream", [0, 1], ids=["explicit-first", "inherited-first"])
+def test_recording_rejects_unequal_shared_stream_lengths(tmp_path: Path, configured_stream: int):
+    """Reject unequal in-range lengths before forward changes either stream.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+        configured_stream: Stream declaring the shared dimension.
+    """
+    length = DynamicDim("history_length", min=2, max=8)
+    recorder = RecordingModule(
+        AccumulateFeatures(),
+        "shared-history",
+        dynamic_shapes={("history", "streams", configured_stream): (2, length, 3, 4)},
+        cache_dir_resolver=lambda: tmp_path,
+    )
+    history = FeatureHistory()
+    history.streams = [torch.ones(2, 2, 3, 4), torch.ones(2, 3, 3, 4)]
+
+    with pytest.raises(AITuneUserInputError, match="history_length.*must have the same size"):
+        recorder(torch.ones(2, 1, 3, 4), history)
+    assert [stream.shape[1] for stream in history.streams] == [2, 3]
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+def test_shared_dimensions_stay_scoped_to_each_history_after_reload():
+    """Resolve declarations on different streams without mixing adapter-local groups."""
+    left, right = FeatureHistory(), FeatureHistory()
+    left.streams = [torch.ones(2, 3, 4), torch.zeros(2, 3, 4)]
+    right.streams = [torch.ones(2, 5, 4), torch.zeros(2, 5, 4)]
+    graph = make_graph_spec(lambda left, right: None, ((left, right), {}))
+    short = DynamicDim("short", min=1, max=6)
+    long = DynamicDim("long", min=4, max=12)
+    graph.dynamic_shapes = {
+        ("left", "streams", 1): (2, short, 4),
+        ("right", "streams", 0): (2, long, 4),
+    }
+
+    left_first, _, _, right_last = graph.input_spec.tensor_data
+    assert graph.get_shared_input_dimension(left_first[0]) == (1, short)
+    assert graph.get_shared_input_dimension(right_last[0]) == (1, long)
+    restored = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+    left_first, _, _, right_last = restored.input_spec.tensor_data
+    assert restored.get_effective_input_shapes(*right_last) == ([2, 4, 4], [2, 12, 4], [2, 12, 4])
+    assert restored.get_effective_input_shapes(*left_first) == ([2, 1, 4], [2, 6, 4], [2, 6, 4])
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+def test_shared_dimension_keeps_unconfigured_axes_inferred(tmp_path: Path):
+    """Propagate only the configured axis while retaining later batch observations.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+    """
+    sequence = DynamicDim("history_length", min=2, max=8)
+    batch = BatchDim("batch", min=1, max=4)
+    recorder = RecordingModule(
+        AccumulateFeatures(),
+        "shared-history",
+        dynamic_shapes={("history", "streams", 0): (batch, sequence, 3, 4)},
+        cache_dir_resolver=lambda: tmp_path,
+    )
+    for batch_size, length in ((2, 2), (3, 3)):
+        history = FeatureHistory()
+        history.streams = [torch.ones(batch_size, length, 3, 4), torch.ones(batch_size, length, 3, 4)]
+        recorder(torch.ones(batch_size, 1, 3, 4), history)
+        # Query between observations so a cached override cannot freeze the inferred batch bounds.
+        (graph,) = recorder.graph_specs
+        right = graph.input_spec.tensor_data[-1]
+        assert graph.get_effective_input_shapes(*right)[2] == [batch_size, 8, 3, 4]
+    (graph,) = recorder.graph_specs
+    left, right = graph.input_spec.tensor_data[1:]
+    assert graph.get_effective_input_shapes(*left) == ([1, 2, 3, 4], [4, 8, 3, 4], [4, 8, 3, 4])
+    assert graph.get_effective_input_shapes(*right) == ([2, 2, 3, 4], [3, 8, 3, 4], [3, 8, 3, 4])
+    shapes = build_dynamic_shapes(graph)
+    assert shapes is not None
+    assert shapes["flat_inputs"][1][1] is shapes["flat_inputs"][2][1]
+
+
+@pytest.mark.parametrize("include_missing", [False, True], ids=["infer-only", "also-missing"])
+def test_explicit_shape_requires_an_initialized_stream(tmp_path: Path, include_missing: bool):
+    """Distinguish empty streams from missing paths until a populated stream is recorded.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+        include_missing: Also configure a path that never appears in the input.
+    """
+
+    def describe(port: Locator, history: FeatureHistory):
+        count, rules = _describe(port, history)
+        if history.streams[0].numel() == 0:
+            rules = tuple(replace(rule, infer_shape_only=True) for rule in rules)
+        return count, rules
+
+    path = ("history", "streams", 0)
+    definition = (2, DynamicDim("length", min=1, max=6), 3, 4)
+    shapes: DynamicShapes = {path: definition}
+    if include_missing:
+        shapes[("history", "streams", 2)] = definition
+    recorder = RecordingModule(
+        AccumulateFeatures(), "lazy-history", dynamic_shapes=shapes, cache_dir_resolver=lambda: tmp_path
+    )
+    adapter = InputAdapter("example.lazy-streams.v1", describe=describe)
+    Locator.register_user_type(FeatureHistory, only_tensors=True, input_adapter=adapter)
+    try:
+        history = FeatureHistory()
+        history.streams = [torch.empty(0), torch.empty(0)]
+        chunk = torch.ones(2, 1, 3, 4)
+        recorder(chunk, history)
+        with pytest.raises(AITuneUserInputError, match="infer_shape_only") as error:
+            recorder.validate_dynamic_shape_paths_recorded()
+        assert repr(path) in str(error.value)
+        assert ("did not match any recorded tensor" in str(error.value)) == include_missing
+
+        recorder(chunk, history)
+        empty, initialized = recorder.graph_specs
+        assert empty.dynamic_shapes == {}
+        assert initialized.dynamic_shapes == {path: definition}
+        if include_missing:
+            with pytest.raises(AITuneUserInputError, match="did not match any recorded tensor") as error:
+                recorder.validate_dynamic_shape_paths_recorded()
+            assert repr(("history", "streams", 2)) in str(error.value)
+            assert repr(path) not in str(error.value)
+        else:
+            recorder.validate_dynamic_shape_paths_recorded()
+    finally:
+        Locator.unregister_user_type(FeatureHistory)
+
+
+@pytest.mark.parametrize("use_dynamic", [True, False], ids=["dynamic-hints", "bounded"])
+def test_export_keeps_infer_only_stream_independent(tmp_path: Path, use_dynamic: bool) -> None:
+    """Keep an infer-only stream independent even when its rule specifies the same axis and group.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+        use_dynamic: Export inferred axes with dynamic hints or recorded bounds.
+    """
+
+    class JoinStreams(nn.Module):
+        """Concatenate streams whose lengths can differ."""
+
+        def forward(self, history: FeatureHistory) -> torch.Tensor:
+            """Join streams along the sequence axis.
+
+            Args:
+                history: Streams to concatenate.
+
+            Returns:
+                Features from both streams in order.
+            """
+            return torch.cat(history.streams, dim=1)
+
+    def describe(port: Locator, history: FeatureHistory) -> tuple[int, tuple[TensorInputRule, ...]]:
+        count, (first, second) = _describe(port, history)
+        return count, (first, replace(second, infer_shape_only=True))
+
+    adapter = InputAdapter("example.independent-streams.v1", describe=describe)
+    Locator.register_user_type(FeatureHistory, only_tensors=True, input_adapter=adapter)
+    try:
+        recorder = RecordingModule(JoinStreams(), "independent-streams", cache_dir_resolver=lambda: tmp_path)
+        for length in (2, 3):
+            history = FeatureHistory()
+            history.streams = [torch.ones(2, length, 4), torch.ones(2, length + 2, 4)]
+            recorder(history)
+        (graph,) = recorder.graph_specs
+        shapes = build_dynamic_shapes(graph, use_dynamic=use_dynamic)
+    finally:
+        Locator.unregister_user_type(FeatureHistory)
+
+    assert shapes is not None
+    left, right = shapes["flat_inputs"]
+    assert (left[1].min, left[1].max) == (2, 3)
+    assert right[1] is not left[1]
+    if use_dynamic:
+        assert right[1] is torch.export.Dim.DYNAMIC
+    else:
+        assert (right[1].min, right[1].max) == (4, 5)
+
+
+@pytest.mark.parametrize("alias_chunk", [False, True], ids=["separate-chunk", "aliased-chunk"])
+def test_contiguous_conversion_preserves_tensor_aliases(alias_chunk: bool) -> None:
+    """Keep writes visible through every reference to the same converted tensor.
+
+    Args:
+        alias_chunk: Whether the unmarked chunk also references the shared stream tensor.
+    """
+
+    def describe(port: Locator, history: FeatureHistory) -> tuple[int, tuple[TensorInputRule, ...]]:
+        count, rules = _describe(port, history)
+        return count, tuple(replace(rule, contiguous=True) for rule in rules)
+
+    adapter = InputAdapter("example.contiguous-streams.v1", describe=describe)
+    Locator.register_user_type(FeatureHistory, only_tensors=True, input_adapter=adapter)
+    try:
+        model = AccumulateFeatures()
+        shared = torch.zeros(2, 4, 3).transpose(1, 2)
+        chunk = shared if alias_chunk else shared.clone()
+        history = FeatureHistory()
+        history.streams = [shared, shared]
+        sample = ((chunk, history), {})
+        graph = make_graph_spec(model.forward, sample)
+        exported = prepare_tensor_export(model, sample, graph)
+        arguments = {"chunk": chunk, "history": history}
+        prepared_chunk, left, right = graph.prepare_inputs(arguments)
+
+        assert exported.flat_inputs[1] is exported.flat_inputs[2]
+        assert left.is_contiguous()
+        assert left is right
+        if alias_chunk:
+            assert prepared_chunk is left
+        else:
+            assert prepared_chunk is chunk
+        left.add_(1)
+        torch.testing.assert_close(right, torch.ones_like(shared))
+        _, next_left, next_right = graph.prepare_inputs(arguments)
+        assert next_left is next_right
+        torch.testing.assert_close(next_left, torch.zeros_like(shared))
+    finally:
+        Locator.unregister_user_type(FeatureHistory)
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+def test_export_sample_expands_both_shared_streams(tmp_path: Path):
+    """Keep both streams the same length when only one declares the shared dimension.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+    """
+    model = AccumulateFeatures()
+    length = DynamicDim("history_length", min=1, max=6)
+    recorder = RecordingModule(
+        model,
+        "singleton-history",
+        dynamic_shapes={("history", "streams", 0): (2, length, 3, 4)},
+        cache_dir_resolver=lambda: tmp_path,
+    )
+    chunk = torch.ones(2, 1, 3, 4)
+    history = FeatureHistory()
+    history.streams = [torch.ones_like(chunk), torch.zeros_like(chunk)]
+    # Forward grows the history. Keep the original one-step sample for export.
+    recorder(chunk, deepcopy(history))
+    (graph,) = recorder.graph_specs
+
+    prepared = prepare_tensor_export(model, ((chunk, history), {}), graph)
+    prepared_chunk, left, right = prepared.flat_inputs
+    assert left.shape == right.shape == (2, 2, 3, 4)
+    assert prepared_chunk.shape == (2, 1, 3, 4)
+    assert all(stream.shape == (2, 1, 3, 4) for stream in history.streams)
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+@pytest.mark.parametrize(
+    ("vary_batch", "length_name", "batch_name"),
+    [
+        pytest.param(False, "history_length", "batch", id="single-sample"),
+        pytest.param(True, "history_length", "batch", id="varying-batch"),
+        # Reserve both the inferred batch name for stream 1 and its first suffix.
+        pytest.param(True, "input_history_streams_1_dim_0", "input_history_streams_1_dim_0_2", id="name-collision"),
+    ],
+)
+def test_legacy_onnx_export_preserves_shared_stream_length(
+    tmp_path: Path, vary_batch: bool, length_name: str, batch_name: str
+):
+    """Keep the inherited length symbolic and preserve any inferred batch axis.
+
+    Args:
+        tmp_path: Directory for recorded samples and the exported ONNX model.
+        vary_batch: Record a second batch size to exercise independently inferred axes.
+        length_name: Configured sequence dimension shared by both streams.
+        batch_name: Configured batch dimension on the first stream.
+    """
+    model = AccumulateFeatures()
+    length = DynamicDim(length_name, min=1, max=6)
+    batch = BatchDim(batch_name, min=1, max=4)
+    recorder = RecordingModule(
+        model,
+        "legacy-history",
+        dynamic_shapes={("history", "streams", 0): (batch, length, 3, 4)},
+        cache_dir_resolver=lambda: tmp_path,
+    )
+
+    def sample(batch_size: int) -> tuple[torch.Tensor, FeatureHistory]:
+        history = FeatureHistory()
+        history.streams = [torch.ones(batch_size, 2, 3, 4), torch.zeros(batch_size, 2, 3, 4)]
+        return torch.ones(batch_size, 1, 3, 4), history
+
+    # Both streams have the same fixed observation. Only the first declares a dynamic length.
+    recorder(*sample(2))
+    if vary_batch:
+        recorder(*sample(3))
+    (graph,) = recorder.graph_specs
+    exporter = ONNXExporter(tmp_path / "history.onnx", use_dynamo=False)
+    exported = onnx.load(exporter.export(model, (sample(2), {}), graph))
+
+    _, left, right = exported.graph.input
+    left_dims = left.type.tensor_type.shape.dim
+    right_dims = right.type.tensor_type.shape.dim
+    assert left_dims[0].dim_param == batch.name
+    assert left_dims[1].dim_param == right_dims[1].dim_param == length.name
+    if vary_batch:
+        assert right_dims[0].dim_param
+        assert right_dims[0].dim_param not in {length.name, batch.name}

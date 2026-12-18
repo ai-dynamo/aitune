@@ -8,8 +8,10 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any, Literal, cast
 
+import torch
+
 from aitune.exceptions import AITuneUserInputError
-from aitune.torch.dynamic_shapes import DynamicShapes, ShapeDefinition
+from aitune.torch.dynamic_shapes import DynamicDim, DynamicShapes, ShapeDefinition
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec, InputMutation, TensorMutationPolicy
 from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSignature
 from aitune.torch.module.locator import Locator, ObjectType
@@ -92,6 +94,30 @@ class GraphSpec:
         user_names = tuple(format_tensor_name(locator.path, "output") for locator, _ in self.output_spec.tensor_data)
         return user_names + tuple(self.state_output_names.values())
 
+    def prepare_inputs(self, arguments: dict[str, Any]) -> tuple[torch.Tensor, ...]:
+        """Prepare flat tensor inputs for the compiled boundary.
+
+        Flatten normalized arguments in the recorded tensor order, then apply input layout rules,
+        such as making selected tensors contiguous. When any path requires a contiguous
+        copy, reuse it for every reference to that tensor so writes remain visible through
+        aliases, including paths without a layout rule.
+
+        Args:
+            arguments: Normalized forward arguments.
+
+        Returns:
+            Tensors in the order expected by the compiled backend.
+        """
+        flat = self.input_spec.flatten_tensors(arguments)
+        contiguous = {locator for locator, (rule, _) in self.input_spec.input_tensor_rules.items() if rule.contiguous}
+        if not contiguous:
+            return flat
+        converted: dict[int, torch.Tensor] = {}
+        for (locator, _), tensor in zip(self.input_spec.tensor_data, flat, strict=True):
+            if locator in contiguous and id(tensor) not in converted:
+                converted[id(tensor)] = tensor.contiguous()
+        return tuple(converted.get(id(tensor), tensor) for tensor in flat)
+
     def restore_outputs(
         self,
         flat_outputs: Any,
@@ -135,6 +161,24 @@ class GraphSpec:
         """Return the explicit shape definition for an input tensor, if configured."""
         return self.dynamic_shapes.get(cast(ForwardInputPath, locator.path))
 
+    def get_shared_input_dimension(self, locator: Locator) -> tuple[int, DynamicDim] | None:
+        """Resolve an adapter's explicit override for one non-batch axis.
+
+        Keep the override separate from a complete ShapeDefinition so unrelated axes retain
+        their recorded bounds instead of becoming static on the first observation.
+        Set explicit definitions before the first lookup. To change them afterwards,
+        create a new graph with ``dataclasses.replace(graph, dynamic_shapes=...)``.
+
+        Args:
+            locator: Tensor input whose adapter group may have an explicit dimension.
+
+        Returns:
+            The normalized axis and shared dimension, or None without an override.
+        """
+        if not self.dynamic_shapes:
+            return None
+        return self._shared_input_dimensions.get(locator)
+
     def get_effective_input_shapes(
         self, locator: Locator, tensor_spec: TensorSpec
     ) -> tuple[list[int], list[int], list[int]]:
@@ -145,7 +189,14 @@ class GraphSpec:
         """
         definition = self.get_shape_definition(locator)
         if definition is None:
-            return tensor_spec.min_shape[:], tensor_spec.max_shape[:], tensor_spec.max_shape[:]
+            minimum, optimum, maximum = tensor_spec.min_shape[:], tensor_spec.max_shape[:], tensor_spec.max_shape[:]
+            shared = self.get_shared_input_dimension(locator)
+            if shared is not None:
+                axis, dimension = shared
+                minimum[axis] = dimension.min
+                optimum[axis] = dimension.max if dimension.opt is None else dimension.opt
+                maximum[axis] = dimension.max
+            return minimum, optimum, maximum
 
         min_shape: list[int] = []
         opt_shape: list[int] = []
@@ -238,6 +289,44 @@ class GraphSpec:
     def __repr__(self) -> str:
         """Return representation of GraphSpec."""
         return self.__str__()
+
+    @cached_property
+    def _shared_input_dimensions(self) -> dict[Locator, tuple[int, DynamicDim]]:
+        """Index shared axes once for the graph's fixed adapter rules, ranks and explicit shapes.
+
+        A group can declare its dimension on a later input. Collect declarations before
+        assigning them to members. Observed bounds can still change during recording.
+
+        Returns:
+            Normalized axes and explicit dimensions for the participating tensor paths.
+        """
+        rules = self.input_spec.input_tensor_rules
+        dimensions: dict[int, DynamicDim] = {}
+        for locator, (rule, group) in rules.items():
+            if group in dimensions or rule.infer_shape_only or rule.axis is None:
+                continue
+            definition = self.get_shape_definition(locator)
+            if definition is None or not -len(definition) <= rule.axis < len(definition):
+                continue
+            dimension = definition[rule.axis]
+            if isinstance(dimension, DynamicDim):
+                dimensions[group] = dimension
+
+        if not dimensions:
+            return {}
+
+        shared = {}
+        for locator, spec in self.input_spec.tensor_data:
+            entry = rules.get(locator)
+            if entry is None:
+                continue
+            rule, group = entry
+            rank = len(spec.shape)
+            if rule.infer_shape_only or rule.axis is None or not -rank <= rule.axis < rank:
+                continue
+            if group in dimensions:
+                shared[locator] = (rule.axis % rank, dimensions[group])
+        return shared
 
     @cached_property
     def _output_reconstruction(self) -> OutputReconstruction | None:
