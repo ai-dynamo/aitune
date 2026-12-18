@@ -20,6 +20,10 @@ from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample
 
 
+class MissingOutputKey(KeyError):
+    """A recorded output key was absent after the module returned successfully."""
+
+
 class TensorExportAdapter(nn.Module):
     """Adapt a structured module call to flat tensor inputs and outputs in recorded order.
 
@@ -104,7 +108,21 @@ class TensorExportAdapter(nn.Module):
         arguments = self._reconstruct_arguments(flat_inputs)
         args, kwargs = self._call_layout.restore(arguments)
         output = self.module(*args, **kwargs)
-        user_outputs = self._output_spec.flatten_tensors(output)
+        try:
+            user_outputs = self._output_spec.flatten_tensors(output)
+        except KeyError as error:
+            # Only a missing top-level result can be recovered by a legacy export integration.
+            # Leave errors from the module itself and nested lookups untouched.
+            if (
+                torch.jit.is_tracing()
+                and torch.onnx.is_in_onnx_export()
+                and isinstance(output, dict)
+                and len(error.args) == 1
+                and isinstance(error.args[0], str)
+                and error.args[0] not in output
+            ):
+                raise MissingOutputKey(*error.args) from error
+            raise
         # These locators are recorded exclusively for tensor mutations.
         state_outputs: tuple[Any, ...] = tuple(locator.get_value(arguments) for locator in self._state_output_locators)
         return user_outputs + state_outputs

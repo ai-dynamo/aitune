@@ -447,6 +447,13 @@ All calls matched to one graph must have the same structural effect.
 The [Transformers DynamicCache adapter](../../../aitune/torch/integrations/transformers/dynamic_cache.py) uses the same API.
 It records layer readiness, groups populated tensors by shared length, and creates missing layers on replay.
 
+Some Transformers 5 text encoders create a plain `DynamicCache` during eager execution and skip
+creation during legacy ONNX tracing. Recording keeps the layer layout in the output template.
+If tracing omits that `past_key_values` or `cache` output, AITune retries once with a fresh empty
+cache in the corresponding optional argument. The exported graph keeps the original tensor inputs
+and returns the cache tensors. The retry requires a call without recorded input mutations and an
+encoder that treats an empty cache like an omitted cache. It never replaces a caller-supplied cache.
+
 For plain initialized layers, the adapter's optional `tensor_values` callback reads keys and values
 directly during graph matching. It must return every visible tensor in the same order as the rules
 from `describe`. Return `None` if additional state or nested containers require ordinary traversal.

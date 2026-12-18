@@ -7,10 +7,15 @@ from typing import Any
 
 import torch
 
+from aitune.torch.config import config
+from aitune.torch.libs.exporting.onnx_exporter import register_legacy_onnx_input_factory
+from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
+from aitune.torch.module.sample_store import Sample
 
 _CACHE_FIELDS = {"layers", "layer_class_to_replicate", "offloading"}
 _LAYER_FIELDS = {"keys", "values", "device", "dtype", "is_initialized"}
+_CACHE_NAMES = ("past_key_values", "cache")
 
 
 def register_dynamic_cache(cache_type: type, layer_type: type) -> None:
@@ -51,6 +56,57 @@ def register_dynamic_cache(cache_type: type, layer_type: type) -> None:
         ),
     )
     Locator.register_user_type(layer_type, only_tensors=True, mutation_fields=("device", "dtype", "is_initialized"))
+    register_legacy_onnx_input_factory(cache_type, _explicit_cache_sample)
+
+
+def _explicit_cache_sample(graph: GraphSpec, sample: Sample, key: str) -> Sample | None:
+    """Recreate a plain cache that the encoder only constructs outside TorchScript tracing.
+
+    Recording replaces caller-owned outputs with alias placeholders. A cache retained in
+    the tensor-free output template therefore describes the encoder-created layer layout.
+    Input and output names can differ across Transformers versions.
+
+    Args:
+        graph: Recorded encoder call and output template.
+        sample: Original input arguments, which must remain unchanged.
+        key: Recorded cache field omitted by the legacy tracer.
+
+    Returns:
+        A trace sample with an empty cache, or None for an unsupported call.
+    """
+    if not config.enable_transformers_integration or key not in _CACHE_NAMES:
+        return None
+    recorded = graph.forward_effects_spec.output_template[key]
+    if Locator.is_ignored(recorded) or vars(recorded).keys() != _CACHE_FIELDS or type(recorded.layers) is not list:
+        return None
+    if any(not _LAYER_FIELDS.issuperset(vars(layer)) for layer in recorded.layers):
+        return None
+
+    signature = graph.forward_signature
+    arguments = signature.normalize(*sample).arguments
+    args, kwargs = sample
+    # A wrapper may collect use_cache or a compatibility alias in **kwargs.
+    if arguments.get("use_cache") is False or kwargs.get("use_cache") is False:
+        return None
+    if any(arguments.get(name) is not None or kwargs.get(name) is not None for name in _CACHE_NAMES):
+        return None
+    parameters = [parameter for parameter in signature.parameters if parameter.name in _CACHE_NAMES]
+    if len(parameters) != 1:
+        return None
+    (parameter,) = parameters
+    if parameter.kind not in ("POSITIONAL_OR_KEYWORD", "KEYWORD_ONLY"):
+        return None
+
+    # Configured caches start with lazy layers. Unconfigured caches append layers on update.
+    cache = type(recorded)()
+    if recorded.layer_class_to_replicate is None:
+        cache.layer_class_to_replicate = None
+        cache.layers = [type(layer)() for layer in recorded.layers]
+
+    if parameter.name in arguments:
+        arguments[parameter.name] = cache
+        return signature.capture_call_layout(*sample).restore(arguments)
+    return args, {**kwargs, parameter.name: cache}
 
 
 def _decode_tensors(cache: Any) -> tuple[torch.Tensor, ...] | None:
