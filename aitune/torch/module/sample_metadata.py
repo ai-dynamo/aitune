@@ -5,7 +5,7 @@
 import copy
 import pickle
 from collections import OrderedDict, UserDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from operator import itemgetter
@@ -167,6 +167,8 @@ class SampleMetadata:
     """
 
     _phase_detector: ClassVar[Callable[[dict[str, Any]], InputPhase | None] | None] = None
+    # Defaults also apply to metadata loaded from older pickles. Paths contain no live tensors.
+    _cached_output_paths: tuple[tuple[Locator, ...], tuple[tuple[int, Locator], ...]] | None = None
 
     def __init__(
         self,
@@ -411,20 +413,15 @@ class SampleMetadata:
         ):
             return tensors
 
+        output_paths = self._output_paths(tuple(locator for locator, _ in preserved_values))
         tensor_memo = {}
-        for locator, _ in self._tensor_data:
-            if any(alias_locator.is_prefix_of(locator) for alias_locator, _ in preserved_values):
-                continue
+        for _, locator in output_paths:
             current_value = locator.get_value(template)
             if isinstance(current_value, torch.Tensor):
                 tensor_memo[id(current_value)] = current_value
         result = _copy_preserving_mapping_order(template, tensor_memo, self.ordered_mappings)
 
-        tensor_replacements = (
-            (locator, tensor)
-            for (locator, _), tensor in zip(self._tensor_data, tensors, strict=True)
-            if not any(alias_locator.is_prefix_of(locator) for alias_locator, _ in preserved_values)
-        )
+        tensor_replacements = ((locator, tensors[index]) for index, locator in output_paths)
         return Locator.set_values(result, (*preserved_values, *tensor_replacements))
 
     def without_tensors(self, value: Any, preserved_values: tuple[Any, ...] = ()) -> Any:
@@ -463,13 +460,23 @@ class SampleMetadata:
             AITuneUserInputError: Input adapters declare conflicting rules for one tensor path.
         """
         effective_batch_size = cast(int | float, batch_size or global_context.get(BATCH_SIZE_KEY, float("nan")))
-        structures = tuple(
-            (locator, adapter.name, *adapter.describe(locator, value))
-            for locator, value, adapter in Locator.find_input_adapters(inputs)
-        )
-        tensor_rules = _index_input_tensor_rules(structures)
+        # Capture containers during the leaf walk. Resolve all adapter rules before inferring
+        # batch axes, including rules on empty containers and on aliased sibling paths.
+        containers: list[tuple[Locator, object]] = []
+        leaves = list(Locator.find_leaves(inputs, containers=containers))
+        structures = []
+        container_types = []
+        for locator, value in containers:
+            if isinstance(value, (list, dict, UserDict)) and type(value) not in (list, dict, UserDict):
+                container_types.append((locator, type(value)))
+            adapter = Locator.get_input_adapter(value)
+            if adapter is not None:
+                structure, rules = adapter.describe(locator, value)
+                structures.append((locator, adapter.name, structure, rules))
+        input_structures = tuple(structures)
+        tensor_rules = _index_input_tensor_rules(input_structures)
         tensor_data, other_data = [], []
-        for locator, value in Locator.find_leaves(inputs):
+        for locator, value in leaves:
             if torch.is_tensor(value):
                 entry = tensor_rules.get(locator)
                 non_batch_axis = entry[0].axis if entry is not None else None
@@ -488,13 +495,9 @@ class SampleMetadata:
             tuple(other_data),
             strict,
             llm_phase,
-            input_structures=structures,
-            container_types=tuple(
-                (locator, type(value))
-                for locator, value in Locator.find_nodes(inputs)
-                if isinstance(value, (list, dict, UserDict)) and type(value) not in (list, dict, UserDict)
-            ),
-            ordered_mappings=_capture_ordered_mappings(inputs, is_output=False),
+            input_structures=input_structures,
+            container_types=tuple(container_types),
+            ordered_mappings=_capture_ordered_mappings(containers),
         )
 
     @staticmethod
@@ -515,7 +518,7 @@ class SampleMetadata:
             tuple(other_data),
             strict,
             llm_phase=None,
-            ordered_mappings=_capture_ordered_mappings(output, is_output=True),
+            ordered_mappings=_capture_ordered_mappings(Locator.find_nodes(output, is_output=True)),
         )
 
     @staticmethod
@@ -679,6 +682,29 @@ class SampleMetadata:
         """Check if metadata has batch axis."""
         return all(tensor_spec.has_batch_axis() for tensor_spec in self.tensor_specs)
 
+    def _output_paths(self, preserved: tuple[Locator, ...]) -> tuple[tuple[int, Locator], ...]:
+        """Skip tensor slots already restored through caller-owned aliases.
+
+        A graph usually returns the same cache paths every time. Keep one layout
+        per output spec, replacing it if another caller preserves different paths.
+
+        Args:
+            preserved: Paths restored directly from caller-owned objects.
+
+        Returns:
+            Flat tensor indices and paths that still need to be populated.
+        """
+        cached = self._cached_output_paths
+        if cached is not None and cached[0] == preserved:
+            return cached[1]
+        paths = tuple(
+            (index, locator)
+            for index, (locator, _) in enumerate(self._tensor_data)
+            if not any(alias.is_prefix_of(locator) for alias in preserved)
+        )
+        self._cached_output_paths = preserved, paths
+        return paths
+
     @cached_property
     def _top_level_tensor_itemgetter(self) -> itemgetter | None:
         """Cache an itemgetter when all recorded tensors are at top-level indices or keys.
@@ -815,18 +841,19 @@ def _copy_preserving_mapping_order(
     return result
 
 
-def _capture_ordered_mappings(value: Any, *, is_output: bool) -> tuple[tuple[Locator, OrderedMappingMetadata], ...]:
+def _capture_ordered_mappings(
+    nodes: Iterable[tuple[Locator, object]],
+) -> tuple[tuple[Locator, OrderedMappingMetadata], ...]:
     """Capture order and tensor attribute relationships together before template creation.
 
     Args:
-        value: Original inputs or outputs whose ordered mappings are recorded.
-        is_output: Whether locators address the module output.
+        nodes: Paths and values from traversal of the original inputs or outputs.
 
     Returns:
         Each mapping path with its original key order and known tensor attribute aliases.
     """
     mappings = []
-    for locator, node in Locator.find_nodes(value, is_output=is_output):
+    for locator, node in nodes:
         if isinstance(node, OrderedDict):
             aliases = tuple(
                 name

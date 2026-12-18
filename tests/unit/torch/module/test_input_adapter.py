@@ -3,6 +3,7 @@
 """Check that an application-defined input can grow across exported calls."""
 
 import pickle
+from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -119,6 +120,29 @@ def feature_history_adapter():
         yield
     finally:
         Locator.unregister_user_type(FeatureHistory)
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+def test_nested_adapter_keeps_mapping_order_aliases_and_axis_rules():
+    """Collect both sibling paths to a nested adapter and skip an ancestor cycle."""
+    history = FeatureHistory()
+    history.streams = [torch.ones(2, 2, 4)]
+    inputs: OrderedDict[str, object] = OrderedDict(left=history, right=history)
+    inputs["owner"] = inputs
+    metadata = SampleMetadata.from_inputs(inputs, strict=True, batch_size=2)
+    assert [locator.path for locator, *_ in metadata.input_structures] == ["left", "right"]
+    assert [locator.path for locator, _ in metadata.tensor_data] == [
+        ("left", "streams", 0),
+        ("right", "streams", 0),
+    ]
+    history.streams = [torch.ones(3, 3, 4)]
+    metadata.update_shapes_seen(SampleMetadata.from_inputs(inputs, strict=True, batch_size=3))
+    for _, spec in metadata.tensor_data:
+        assert spec.shape == ["batch0", "dim1", 4]
+    ((root, mapping),) = metadata.ordered_mappings
+    assert root.depth == 0
+    assert mapping.keys == ("left", "right", "owner")
+    assert metadata.container_types == {(root, OrderedDict)}
 
 
 @pytest.mark.usefixtures("feature_history_adapter")
@@ -539,6 +563,16 @@ def test_contiguous_conversion_preserves_tensor_aliases(alias_chunk: bool) -> No
         _, next_left, next_right = graph.prepare_inputs(arguments)
         assert next_left is next_right
         torch.testing.assert_close(next_left, torch.zeros_like(shared))
+
+        # Layout rules survive reload. Which inputs alias depends on the current call.
+        restored = GraphSpec.from_dict(graph.to_dict())
+        separate = shared.clone()
+        history.streams = [separate, shared.contiguous()]
+        new_chunk, new_left, new_right = restored.prepare_inputs({"chunk": separate, "history": history})
+        assert new_chunk is new_left
+        assert new_left.is_contiguous()
+        assert new_right is history.streams[1]
+        assert new_right is not new_left
     finally:
         Locator.unregister_user_type(FeatureHistory)
 

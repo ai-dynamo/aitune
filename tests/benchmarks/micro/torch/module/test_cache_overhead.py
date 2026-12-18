@@ -50,7 +50,7 @@ def _input_operations(graph, arguments):
         Operations for the shared CPU timing harness.
     """
     graphs = OrderedDict([(graph.input_spec, graph)])
-    # Lookup must compare a new key with the recorded key, even for an identical input.
+    # Keep the warm lookup separate from the first hash and comparison on a fresh call.
     metadata = SampleMetadata.from_inputs(arguments, strict=True)
     assert graphs[metadata] is graph
     flat = {"tensors": graph.input_spec.flatten_tensors(arguments)}
@@ -58,6 +58,7 @@ def _input_operations(graph, arguments):
         "flat_metadata": lambda: SampleMetadata.from_inputs(flat, strict=True),
         "cache_metadata": lambda: SampleMetadata.from_inputs(arguments, strict=True),
         "graph_lookup": lambda: graphs[metadata],
+        "graph_match": lambda: graphs[SampleMetadata.from_inputs(arguments, strict=True)],
         "flatten_tensors": lambda: graph.input_spec.flatten_tensors(arguments),
         "prepare_inputs": lambda: graph.prepare_inputs(arguments),
     }

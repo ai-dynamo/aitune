@@ -141,6 +141,36 @@ def test_dynamic_cache_layout_handles_same_phase_and_shared_sequence():
 
 
 @pytest.mark.usefixtures("dynamic_cache_5")
+def test_dispatch_tracks_layer_groups_as_the_same_cache_grows():
+    """Reuse a graph across lengths but change graphs when layer lengths diverge."""
+    cache = DynamicCache()
+    value = torch.ones(1, 2, 1, 4)
+    position = torch.tensor([1])
+    arguments = {"cache": cache, "cache_position": position}
+    for index in range(2):
+        cache.update(value, value, index)
+    aligned = SampleMetadata.from_inputs(arguments, strict=True)
+    cache.update(value, value, 0)
+    split = SampleMetadata.from_inputs(arguments, strict=True)
+    backends: OrderedDict[SampleMetadata, Backend] = OrderedDict()
+    for metadata, label in ((aligned, "aligned"), (split, "split")):
+        backend = Mock(spec=Backend)
+        backend.infer.return_value = label
+        backends[SampleMetadata.from_dict(metadata.to_dict())] = backend
+    signature = ForwardSignature.from_callable(lambda cache, cache_position: None)
+    tuned = TunedModule(backends, "decoder", signature)
+
+    assert tuned(cache, position) == "split"
+    cache.update(value, value, 1)
+    assert tuned(cache_position=position, cache=cache) == "aligned"
+    cache.update(value, value, 0)
+    assert tuned(cache, position) == "split"
+    cache.update(value, value, 2)
+    with pytest.raises(RuntimeError, match="No backend found"):
+        tuned(cache, position)
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
 def test_dynamic_cache_recording_applies_explicit_bounds_to_both_kv_inputs(tmp_path: Path):
     """Verify explicit sequence bounds apply to both key and value tensors.
 
