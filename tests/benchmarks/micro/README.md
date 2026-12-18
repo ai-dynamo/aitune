@@ -4,7 +4,7 @@
 ---
 # Microbenchmarks
 
-Measure CPU tensor flattening, output reconstruction, and restoration overhead.
+Measure CPU graph matching, tensor flattening, input preparation, output reconstruction, and restoration overhead.
 These measurements exclude model execution and do not measure end-to-end inference.
 
 The shared-dimension benchmark measures repeated `GraphSpec.batch_size_range()` calls
@@ -24,3 +24,35 @@ coverage. Results include repeated samples, median microseconds per call, and
 environment details; no latency thresholds are enforced.
 
 CI runs the **Microbenchmarks** job and uploads the `microbenchmark-results` artifact.
+
+## Cache overhead
+
+Run just the [cache cases](torch/module/test_cache_overhead.py) with
+`python -m pytest -q -s -n 0 tests/benchmarks/micro/torch/module/test_cache_overhead.py`.
+Each case runs with cyclic garbage collection both enabled and disabled.
+
+| Timings | What to compare |
+| --- | --- |
+| `cache_metadata`, `flat_metadata` | Build strict input metadata from the cache or a tuple containing the same tensors. |
+| `graph_lookup` | Look up a separately built metadata key in the recorded graph table. This excludes metadata construction. |
+| `flatten_tensors`, `prepare_inputs` | Compare extracting tensor references with extraction plus layout handling. |
+| `restore_outputs` | Replay fixed tensor results into a separate caller-owned cache and reconstruct the output. |
+
+### Transformers DynamicCache
+
+These cases require Transformers 5 and the enabled AITune integration. Compare 1 and 32 layers.
+Prefill starts with an empty cache. `new_cache_and_restore` creates a fresh cache on each call so
+replay always adds the same number of layers. `new_cache` measures construction alone.
+
+Decode starts with 32 tokens per layer. Compare contiguous and strided key/value tensors with
+identical shapes. `make_contiguous` measures direct layout conversion on the already flattened inputs.
+Restoration reuses fixed 33-token results, keeping the workload bounded across repetitions.
+
+### Ring buffer
+
+The recorded update writes two frames across the end of a 5-frame or 4,096-frame buffer.
+Compare `copy_frames` (a direct tensor copy), `restore_outputs` (copy back into the existing tensor),
+and `replace_frames` (install the returned tensor). The write itself runs before timing.
+
+The measurements overlap. For example, `prepare_inputs` includes flattening. Compare individual
+operations across runs without adding their medians together.
