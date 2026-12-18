@@ -3,6 +3,7 @@
 """Torch Inductor AOT backend."""
 
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from logging import getLogger
 from pathlib import Path
@@ -11,6 +12,8 @@ from typing import Any, Self, cast
 import nvtx
 import torch
 import torch.nn as nn
+from torch.nn.utils.stateless import _reparametrize_module
+from torchao.utils import TorchAOBaseTensor
 
 from aitune.records import DeploymentArtifact, ModelFiles, RuntimeConfig, TensorSample
 from aitune.torch.artifact import artifact_input_sample, bounded_tensor_specs
@@ -120,8 +123,18 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
         move_module_to_device(module, self.device)
 
         with self._track_build_step(TorchInductorAotBuildStep.TORCH_EXPORT):
-            export_result = TorchExporter().export(module, samples[0], graph_spec, device=self.device)
-            exported = export_result.exported_program
+            # Export leaves weakrefs that prevent swap_tensors from offloading TorchAO weights.
+            # Give export temporary parameters that share storage with the originals.
+            weights: dict[str, torch.Tensor] = {}
+            for name, param in module.named_parameters():
+                if isinstance(param, TorchAOBaseTensor):
+                    weights[name] = nn.Parameter(param, requires_grad=param.requires_grad)
+            with (
+                _reparametrize_module(module, weights, tie_weights=True, stack_weights=True)
+                if weights
+                else nullcontext()
+            ):
+                exported = TorchExporter().export(module, samples[0], graph_spec, device=self.device).exported_program
 
         # FIXME: This extra forward pass can mutate model state. Replace it with the shared export contract once the
         # exporter exposes the recorded output structure and tensor ordering.
@@ -140,6 +153,7 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
 
         # The compiled artifact is self-contained; offload the original module
         # before loading the runner to reduce peak GPU memory.
+        del exported, weights
         offload(module, device="cpu")
 
         self._activate()
@@ -164,7 +178,8 @@ class TorchInductorAotBackend(Backend[TorchInductorAotBackendConfig]):
         """Load the compiled model from disk."""
         compiled_model_artifact = cast(ArtifactPath, self._compiled_model_artifact)
         logger.debug("Loading compiled AOT Inductor runner from %s.", compiled_model_artifact)
-        device_index = self.device.index or 0
+        # The CPU runner rejects explicit indices; keep -1 (the loader default) for CPU devices.
+        device_index = -1 if self.device.type == "cpu" else (self.device.index or 0)
         self._runner = torch._inductor.aoti_load_package(str(compiled_model_artifact.path), device_index=device_index)
 
     def _create_artifact(self) -> DeploymentArtifact:
