@@ -529,6 +529,31 @@ def test_strict_input_metadata_includes_container_attributes(subclass):
     assert {locator.leaf_name: value for locator, value in left.other_data} == {"scale": 2}
 
 
+def test_list_input_shapes_follow_storage_indices_with_reversed_iteration():
+    """Keep recorded shapes aligned with the tensors supplied to the backend."""
+
+    class ReverseList(list):
+        """Present the most recent entry first when iterating."""
+
+        def __iter__(self):
+            """Iterate from the last storage index to the first.
+
+            Returns:
+                A reverse iterator over the stored values.
+            """
+            return reversed(self)
+
+    state = ReverseList([torch.ones(2, 3), torch.ones(2, 5, 7)])
+    inputs = {"state": state}
+    metadata = SampleMetadata.from_inputs(inputs)
+    flat = metadata.flatten_tensors(inputs)
+    assert len(flat) == len(metadata.tensor_data) == 2
+    for index, (locator, spec) in enumerate(metadata.tensor_data):
+        assert locator.path == ("state", index)
+        assert flat[index] is state[index]
+        assert tuple(spec.shape) == state[index].shape
+
+
 def test_container_metadata_includes_initialized_public_slots():
     """Record inherited slots alongside ordinary attributes, skipping private and unset slots."""
 
