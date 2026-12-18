@@ -24,7 +24,7 @@ except ImportError:
 try:
     from diffusers import ModelMixin
 
-    from aitune.torch.integrations.device import patch_device_property
+    from aitune.torch.utils.device_patch import patch_device_property
 
     # report the execution device of tuned submodules instead of meta
     patch_device_property(ModelMixin)

@@ -95,7 +95,7 @@ except ImportError:
 try:
     from transformers import DynamicCache, DynamicLayer, __version__
 
-    from aitune.torch.integrations.dynamic_cache import register_dynamic_cache
+    from aitune.torch.integrations.transformers.dynamic_cache import register_dynamic_cache
 
     if __version__.split(".", 1)[0] == "5":
         register_dynamic_cache(DynamicCache, DynamicLayer)
@@ -122,7 +122,7 @@ except ImportError:
 try:
     from transformers.modeling_utils import ModuleUtilsMixin
 
-    from aitune.torch.integrations.device import patch_device_property
+    from aitune.torch.utils.device_patch import patch_device_property
 
     # report the execution device of tuned submodules instead of meta
     patch_device_property(ModuleUtilsMixin)
