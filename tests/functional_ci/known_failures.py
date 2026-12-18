@@ -36,9 +36,10 @@ TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL = pytest.mark.xfail(
     raises=AssertionError,
     strict=True,
 )
-# The build yields no profiling rows on 2.8 and 2.10.
+# The build yields no profiling rows on 2.8–2.10. The 2.9 diagnostic run
+# also caught the Infinity AttributeError above before eager fallback.
 TORCH_TENSORRT_UNBOUNDED_RANGE_PROFILING_XFAIL = pytest.mark.xfail(
-    TORCH_TENSORRT_VERSION is not None and TORCH_TENSORRT_VERSION.release[:2] in ((2, 8), (2, 10)),
+    TORCH_TENSORRT_2_8_TO_2_10,
     reason=_UNBOUNDED_RANGE_REASON,
     raises=pytest.RaisesExc(AssertionError, match=r"^assert \[\]"),
     strict=True,

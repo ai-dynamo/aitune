@@ -142,7 +142,7 @@ def test_save_compiled_model_retraces_after_direct_save_failure(
     module = mocker.Mock(spec=nn.Module)
     sample = ((mocker.sentinel.input,), {"output_hidden_states": True} if with_kwargs else {})
     dynamic_shapes = {"x": {0: mocker.sentinel.batch}}
-    mock_export = mocker.patch("torch.export.export")
+    mock_export = mocker.patch("torch.export.export", return_value=mocker.MagicMock())
 
     _save_compiled_model(module, tmp_path / "model.pt", sample, dynamic_shapes=dynamic_shapes, pickle_protocol=5)
 
@@ -227,6 +227,34 @@ def test_save_compiled_model_retraces_non_tensor_inputs(mocker, tmp_path: Path):
     loaded = torch.export.load(tmp_path / "model.pt2").module()
     output = loaded(torch.ones(3, 4), {"bias": torch.ones(3, 4)}, 2.0, None)
     assert torch.equal(output, torch.full((3, 4), 4.0))
+
+
+@pytest.mark.parametrize("retrace", [False, True], ids=["direct", "retrace"])
+def test_save_compiled_model_round_trips_integer_parameters(mocker, tmp_path: Path, retrace: bool):
+    class IndexModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.indices = nn.Parameter(torch.tensor([0, 2]), requires_grad=False)
+            self.scale = nn.Parameter(torch.tensor(2.0))
+
+        def forward(self, x):
+            return x.index_select(0, self.indices) * self.scale
+
+    sample = ((torch.arange(4.0),), {})
+    module = torch.export.export(IndexModel(), sample[0]).module()
+    mock_torch_tensorrt = mocker.patch("aitune.torch.backend.torch_tensorrt_aot_backend.torch_tensorrt")
+    mock_torch_tensorrt.dynamo.export.return_value = torch.export.export(module, sample[0])
+    if retrace:
+        mock_torch_tensorrt.dynamo.export.side_effect = SpecViolationError("direct export failed")
+    mock_torch_tensorrt.save.side_effect = torch.export.save
+    path = tmp_path / "model.pt2"
+
+    _save_compiled_model(module, path, sample, dynamic_shapes=None, pickle_protocol=2)
+
+    loaded = torch.export.load(path).module()
+    torch.testing.assert_close(loaded(*sample[0]), module(*sample[0]))
+    assert isinstance(loaded.scale, nn.Parameter)
+    assert isinstance(module.indices, nn.Parameter)
 
 
 @pytest.fixture
@@ -382,6 +410,55 @@ def test_mock_build(
 
 
 @pytest.mark.parametrize(
+    ("dtype", "use_complex_view", "truncate_double", "expected_dtypes"),
+    [
+        (torch.float64, False, True, "torch.float64"),
+        (torch.complex128, False, True, "torch.complex128"),
+        (torch.float64, True, True, "torch.complex128, torch.float64"),
+        (torch.float32, True, True, None),
+        (torch.float64, True, False, None),
+    ],
+    ids=["float64", "complex128", "both", "single-precision", "truncation-disabled"],
+)
+def test_build_warns_on_double_precision_intermediates(
+    dtype, use_complex_view, truncate_double, expected_dtypes, mocker, mock_torch_tensorrt, tmp_path, caplog
+):
+    class Square(nn.Module):
+        def forward(self, x):
+            value = x.to(dtype)
+            if use_complex_view:
+                value = torch.view_as_complex(value)
+            return value.square().to(torch.complex64 if value.is_complex() else torch.float32)
+
+    model = Square()
+    samples = [((torch.ones(2, 2),), {})]
+    mocker.patch.object(torch_tensorrt_aot_backend, "assert_cuda_is_available")
+    mocker.patch.object(torch_tensorrt_aot_backend, "get_cuda_device", return_value=0)
+    mocker.patch.object(TorchTensorRTAotBackend, "_devices", ["cpu"])
+    backend = TorchTensorRTAotBackend(
+        TorchTensorRTAotBackendConfig(compile_config=TorchTensorRTConfig(truncate_double=truncate_double))
+    )
+
+    backend.build(
+        model,
+        _graph_spec_from_samples(model, samples),
+        make_sample_store(samples, tmp_path),
+        torch.device("cpu"),
+        tmp_path,
+    )
+
+    messages = [
+        r.getMessage() for r in caplog.records if r.levelname == "WARNING" and "truncate_double" in r.getMessage()
+    ]
+    if expected_dtypes:
+        (message,) = messages
+        assert f"Detected {expected_dtypes} while building Square" in message
+        assert "TorchTensorRTConfig(truncate_double=False)" in message
+    else:
+        assert not messages
+
+
+@pytest.mark.parametrize(
     ("dynamic_shapes", "expected_opt", "expected_max"),
     [
         pytest.param(None, 4, 4, id="inferred"),
@@ -431,8 +508,9 @@ def test_mock_build_exports_bounded_dynamic_shapes(
     )
 
     dynamic_shapes = export_mock.call_args.kwargs["dynamic_shapes"]
+    positional_shapes = dynamic_shapes["flat_inputs"] if isinstance(dynamic_shapes, dict) else dynamic_shapes
     assert save_compiled.call_args.args[2] is export_mock.spy_return.example_inputs
-    assert save_compiled.call_args.args[3] is dynamic_shapes["flat_inputs"]
+    assert save_compiled.call_args.args[3] is positional_shapes
     reexported = torch.export.export(
         export_mock.spy_return.module(),
         export_mock.spy_return.example_inputs[0],
@@ -444,7 +522,7 @@ def test_mock_build_exports_bounded_dynamic_shapes(
     loaded = torch.export.load(path).module()
     value = torch.randn(3, 10)
     torch.testing.assert_close(loaded(value)[0], model(value))
-    dim = dynamic_shapes["flat_inputs"][0][0]
+    dim = positional_shapes[0][0]
     assert dim is not torch.export.Dim.AUTO
     assert dim.min == 1
     assert dim.max == expected_max

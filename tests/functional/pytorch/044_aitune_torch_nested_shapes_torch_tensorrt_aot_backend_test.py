@@ -15,7 +15,7 @@ import torch
 from diffusers import FluxTransformer2DModel
 
 from aitune.torch import Module, OneBackendStrategy, tune
-from aitune.torch.backend import TorchTensorRTAotBackend, TorchTensorRTAotBackendConfig, TorchTensorRTConfig
+from aitune.torch.backend import TorchTensorRTAotBackend
 from aitune.torch.dataloader import DataLoaderFactory
 from aitune.torch.module_registry import MODULE_REGISTRY
 
@@ -80,9 +80,7 @@ def _tune_and_validate(batch_sizes: list[int]) -> None:
         expected = model(**validation_inputs)
 
     # Flux rotary embeddings create float64 constants, which TensorRT must truncate to a supported precision.
-    backend = TorchTensorRTAotBackend(
-        TorchTensorRTAotBackendConfig(compile_config=TorchTensorRTConfig(truncate_double=True))
-    )
+    backend = TorchTensorRTAotBackend()
     strategy = OneBackendStrategy(backend)
     strategy.enable_find_max_batch_size(False)
     strategy.enable_performance_validation(False)
