@@ -65,18 +65,17 @@ the shared executor. Check required validation arguments explicitly.
 
 Before proposing, prototyping, or changing a public API, including examples in design documents:
 
-1. Read [API design](docs/internal/api_design.md) and find the relevant namespaces in the
-   [API inventory](docs/internal/api_inventory.md). Follow its links to verify current declarations.
-   Distinguish current exports from proposed names.
-2. Identify which workflows the change affects. Trace [explicit AOT](docs/internal/api_design.md#aot-workflow)
-   and [automatic JIT](docs/internal/api_design.md#jit-workflow) separately for shared behavior.
+1. Read [torch exports](aitune/torch/__init__.py) and relevant subpackage exports. Follow re-exports
+   to definitions for signatures, defaults and supporting types. Distinguish current exports from proposed names.
+2. Identify which workflows the change affects. Trace [explicit AOT](docs/guides/aot_tuning.md)
+   and [automatic JIT](docs/guides/jit_tuning.md) separately for shared behavior.
    Distinguish the tuning workflow from the backend's compilation mode.
-3. For backend selection or configuration, use the [backend source index](docs/internal/backend_inventory.md)
-   to find the exported class and its guide. Check configuration fields, runtime requirements, delegate behavior
-   and validation in the source before choosing options.
-4. Follow the links to the implementation, including default resolution and inherited behavior.
-   Find an existing example and relevant tests for the high-level and granular paths. If no example
-   exists, say so. Use the checked-out source if the inventory is stale.
+3. For backend selection or configuration, use the [Backend Overview](docs/guides/backends/overview.md)
+   and [backend exports](aitune/torch/backend/__init__.py) to find the exported class and its guide.
+   Check configuration fields, runtime requirements, inherited capabilities, delegate behavior and validation
+   in the source before choosing options.
+4. Follow the implementation, including default resolution and inherited behavior. Find an existing example
+   and relevant tests for the high-level and granular paths. If no example exists, say so.
 5. Describe what callers can already compose, the specific gap, and the smallest extension that
    closes it. Show how existing calls, defaults and return values behave after the change.
 
@@ -91,15 +90,14 @@ user's requirements. Explain the requirement behind each additional setting.
   recording first. Explain that `tune.deferred()` enables tuning on the next normal forward. For an
   unfamiliar workload, start with [JIT inspection](docs/guides/jit_inspect.md).
 
-### Maintaining the API and backend references
+### Maintaining API and backend documentation
 
 - Keep signatures, defaults, capability declarations and option descriptions with their source definitions.
-  Update [API design](docs/internal/api_design.md) when ownership or composition changes. For JIT,
+  Update the existing architecture and workflow guides when ownership or composition changes. For JIT,
   include changes to activation, inspection, readiness, fallback, strategy resolution or rank coordination.
   Keep proposals in their design documents until implemented.
-- Use the [docs update skill](.claude/skills/aitune-docs-update/SKILL.md) to refresh the API inventory and
-  backend source index during documentation updates. Read the declarations directly for signatures, defaults and
-  capabilities. Update the backend source index when a backend is added, removed, renamed or moved.
+- Use the [docs update skill](.claude/skills/aitune-docs-update/SKILL.md) to compare guides and examples
+  with source declarations. Update the Backend Overview when a backend is added, removed, renamed or moved.
 
 ## Architecture References
 

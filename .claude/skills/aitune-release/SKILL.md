@@ -35,20 +35,15 @@ Before tagging, verify:
    git tag --sort=-version:refname | head -5
    ```
 
-2. Use the [docs update skill](../aitune-docs-update/SKILL.md#review-api-and-backend-references) to
-   review the API design guide, API inventory and backend source index before tagging. Compare changes since the
-   previous release tag with the source on the release branch. If the review finds documentation
-   corrections, get them reviewed and merged into `main`, then repeat the pre-flight checks.
+2. Ask the user: **major, minor, or patch?**
 
-3. Ask the user: **major, minor, or patch?**
-
-4. Compute the next version:
+3. Compute the next version:
    - Current: `v1.2.3`
    - Major → `v2.0.0`, Minor → `v1.3.0`, Patch → `v1.2.4`
 
-5. Propose the tag (e.g. `v1.3.0`) and wait for confirmation.
+4. Propose the tag (e.g. `v1.3.0`) and wait for confirmation.
 
-6. On confirmation, create an annotated tag and push:
+5. On confirmation, create an annotated tag and push:
    ```bash
    git tag -a v1.3.0 -m "Release v1.3.0"
    git push origin v1.3.0

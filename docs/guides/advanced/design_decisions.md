@@ -46,7 +46,7 @@ Keeping these responsibilities separate lets a custom backend use an existing st
 evaluate existing backends. Teams can develop and combine both locally, which shortens the path from an idea to a
 measured result and keeps upstream contributions focused.
 
-See the [Backend Catalog](../backends/overview.md) for supported implementations and
+See the [Backend Overview](../backends/overview.md) for supported implementations and
 [Tuning Strategies](../tune_strategies/tune_strategies.md) for evaluation and selection options.
 
 ## Use the application's inputs and measure on the target hardware
