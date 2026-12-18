@@ -106,6 +106,7 @@ def test_export_falls_back_to_non_strict_mode(mocker):
     export_result = TorchExporter().export(model, sample, graph_spec)
     output = export_result.exported_program.module()(x)
 
+    assert export_result.static_input_shapes == ((2,),)
     assert [call.kwargs["strict"] for call in export.call_args_list] == [True, False]
     torch.testing.assert_close(output, (x,))
 
@@ -143,6 +144,7 @@ def test_export_retries_rejected_constraints_with_bounded_dynamic_hints(mocker):
     ).export(model, sample, graph_spec)
 
     assert export.call_count == 2
+    assert result.static_input_shapes == ((1, 3, None, None),)
     assert result.dynamic_shapes is not None
     height = result.dynamic_shapes["flat_inputs"][0][2]
     width = result.dynamic_shapes["flat_inputs"][0][3]
@@ -274,9 +276,10 @@ def test_export_does_not_register_dtensor_spec_for_dynamic_shapes(mocker, single
     samples = [((torch.randn(2, 3),), {}), ((torch.randn(4, 3),), {})]
     graph_spec = make_graph_spec(model.forward, samples[0], model(*samples[0][0]), batch_size=2)
     update_input_spec(graph_spec, samples[1], batch_size=4)
-    mocker.patch("torch.export.export")
+    mocker.patch("torch.export.export", side_effect=RuntimeError("stop at export"))
 
-    TorchExporter().export(model, samples[0], graph_spec)
+    with pytest.raises(RuntimeError, match="stop at export"):
+        TorchExporter(strict=True).export(model, samples[0], graph_spec)
 
     assert DTensorSpec not in _pytree.SUPPORTED_NODES
 

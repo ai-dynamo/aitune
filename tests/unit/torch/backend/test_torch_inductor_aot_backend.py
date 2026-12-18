@@ -77,8 +77,8 @@ def _graph_spec_for(model: nn.Module, samples: list[Sample]) -> GraphSpec:
 
 @pytest.fixture
 def mock_aoti(mocker, model):
-    """Mock all three external torch AOT calls; runner forwards to the original model."""
-    mocker.patch("torch.export.export", return_value=Mock())
+    """Use real export metadata; mock native compilation and execution."""
+    mocker.patch("torch.export.export", wraps=torch.export.export)
     mocker.patch.object(torch._inductor, "aoti_compile_and_package", side_effect=_fake_aoti_compile)
 
     def _fake_runner(*args, **kwargs):
@@ -122,7 +122,9 @@ def test_config_describe_with_inductor_configs():
 
 def test_config_roundtrip():
     config = TorchInductorAotBackendConfig(inductor_configs={"max_autotune": True})
-    assert TorchInductorAotBackendConfig.from_dict(config.to_dict()).inductor_configs == config.inductor_configs
+    restored = TorchInductorAotBackendConfig.from_dict(config.to_dict())
+    assert isinstance(restored, TorchInductorAotBackendConfig)
+    assert restored.inductor_configs == config.inductor_configs
 
 
 # ---------------------------------------------------------------------------
@@ -218,7 +220,7 @@ def test_build_exposes_structured_pt2_call_in_pytree_order(mocker, tmp_path):
         tensors = [torch.full((batch_size, 4), value) for value in (1.0, 2.0, 3.0, 4.0)]
         samples.append(((tensors[0], {"mask": tensors[1], "residuals": [tensors[2]]}), {"bias": tensors[3]}))
     graph_spec = _graph_spec_for(model, samples)
-    mocker.patch("torch.export.export", return_value=Mock())
+    mocker.patch("torch.export.export", wraps=torch.export.export)
     mocker.patch.object(torch._inductor, "aoti_compile_and_package", side_effect=_fake_aoti_compile)
     mocker.patch.object(torch._inductor, "aoti_load_package", return_value=Mock())
 
@@ -260,7 +262,7 @@ def test_unsupported_pt2_call_does_not_fail_backend_build(mocker, tmp_path):
     model = ScalarArgumentModel().eval()
     samples = [((torch.ones(1, 4), 2), {})]
     graph_spec = _graph_spec_for(model, samples)
-    mocker.patch("torch.export.export", return_value=Mock())
+    mocker.patch("torch.export.export", wraps=torch.export.export)
     mocker.patch.object(torch._inductor, "aoti_compile_and_package", side_effect=_fake_aoti_compile)
     mocker.patch.object(torch._inductor, "aoti_load_package", return_value=Mock())
 
@@ -292,8 +294,9 @@ def test_call_effects_capture_exception_does_not_fail_backend_build(mocker, tmp_
     model = CaptureFailureModel().eval()
     samples = [((torch.ones(1, 4),), {})]
     graph_spec = _graph_spec_for(model, samples)
+    exported = torch.export.export(model, samples[0][0])
     model.fail = True
-    mocker.patch("torch.export.export", return_value=Mock())
+    mocker.patch("torch.export.export", return_value=exported)
     mocker.patch.object(torch._inductor, "aoti_compile_and_package", side_effect=_fake_aoti_compile)
     mocker.patch.object(torch._inductor, "aoti_load_package", return_value=Mock())
 
@@ -361,7 +364,7 @@ def test_build_delegates_placement_preserving_module_operations(mocker, tmp_path
     move_module = mocker.patch("aitune.torch.backend.torch_inductor_aot_backend.move_module_to_device")
     graph_spec = model.graph_spec(batch_sizes=[1])
     sample_data = model.sample_store(tmp_path, batch_sizes=[1])
-    mocker.patch("torch.export.export", return_value=Mock())
+    mocker.patch("torch.export.export", wraps=torch.export.export)
     mocker.patch.object(torch._inductor, "aoti_compile_and_package", side_effect=_fake_aoti_compile)
     mocker.patch.object(torch._inductor, "aoti_load_package", return_value=Mock())
     offload_mock = mocker.patch("aitune.torch.backend.torch_inductor_aot_backend.offload")
@@ -392,7 +395,7 @@ def test_activate_passes_a_device_index_the_runner_accepts(mocker, tmp_path, dev
 def test_build_calls_export_and_compile(
     mock_aoti, mocker, backend, model, graph_spec, sample_data, torch_device, tmp_path
 ):
-    export_mock = mocker.patch("torch.export.export", return_value=Mock())
+    export_mock = mocker.patch("torch.export.export", wraps=torch.export.export)
     compile_mock = mocker.patch.object(torch._inductor, "aoti_compile_and_package", side_effect=_fake_aoti_compile)
 
     backend.build(model, graph_spec, sample_data, device=torch_device, cache_dir=tmp_path)
@@ -407,7 +410,7 @@ def test_build_calls_export_and_compile(
 def test_build_passes_dynamic_shapes_when_batch_detected(
     mock_aoti, mocker, model, graph_spec, sample_data, torch_device, tmp_path
 ):
-    export_mock = mocker.patch("torch.export.export", return_value=Mock())
+    export_mock = mocker.patch("torch.export.export", wraps=torch.export.export)
     mocker.patch.object(torch._inductor, "aoti_compile_and_package", side_effect=_fake_aoti_compile)
 
     TorchInductorAotBackend().build(model, graph_spec, sample_data, device=torch_device, cache_dir=tmp_path)
@@ -423,7 +426,7 @@ def test_build_static_graph_no_dynamic_shapes(mocker, model, torch_device, tmp_p
     gs = toy.graph_spec(batch_sizes=[2], device=torch_device)  # only one batch size → static
     samples = toy.samples(batch_sizes=[2], device=torch_device)
 
-    export_mock = mocker.patch("torch.export.export", return_value=Mock())
+    export_mock = mocker.patch("torch.export.export", wraps=torch.export.export)
     mocker.patch.object(torch._inductor, "aoti_compile_and_package", side_effect=_fake_aoti_compile)
     mocker.patch.object(torch._inductor, "aoti_load_package", return_value=Mock())
 
@@ -468,6 +471,7 @@ def test_deactivate_releases_deployed_runner(backend, mocker):
 @requires_cuda
 def test_activate_reloads_runner(mock_aoti, backend, model, graph_spec, sample_data, torch_device, tmp_path):
     load_mock = torch._inductor.aoti_load_package  # already patched by mock_aoti
+    assert isinstance(load_mock, Mock)
     backend.build(model, graph_spec, sample_data, device=torch_device, cache_dir=tmp_path)
     backend.deactivate()
 
@@ -499,6 +503,7 @@ def test_infer_restores_mutable_structured_inputs(mocker):
     graph_spec = make_recorded_graph_spec(model, ((x, [None]), {}), strict=True)
     backend = TorchInductorAotBackend()
     backend._graph_spec = graph_spec
+    backend._static_input_shapes = (tuple(x.shape),)
     backend._runner = mocker.Mock(return_value=(x * 2, x + 1))
     cache = [None]
 
@@ -603,6 +608,7 @@ def test_inductor_aot_config_from_dict_defaults():
 
 def test_inductor_aot_config_from_dict_custom_fields():
     config = TorchInductorAotBackendConfig.from_dict({"inductor_configs": {"max_autotune": True}})
+    assert isinstance(config, TorchInductorAotBackendConfig)
     assert config.inductor_configs == {"max_autotune": True}
 
 

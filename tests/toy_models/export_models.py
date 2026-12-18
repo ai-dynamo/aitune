@@ -124,3 +124,23 @@ TOY_EXPORT_MODELS = (
 )
 
 __all__ = ["TOY_EXPORT_MODELS", "ExportModelMixin", "ToyNestedInputModel", "ToyPipelineModel"]
+
+
+class CodesModel(nn.Module):
+    """Add an offset to integer codes with batch, codebook, and frame axes."""
+
+    def __init__(self):
+        """Register the integer offset as a buffer so it follows the model's device."""
+        super().__init__()
+        self.register_buffer("offset", torch.tensor(1, dtype=torch.int64))
+
+    def forward(self, codes):
+        """Apply the offset to each code.
+
+        Args:
+            codes: Integer tensor with batch, codebook, and frame axes.
+
+        Returns:
+            The offset codes with the same shape as the input.
+        """
+        return codes + self.offset

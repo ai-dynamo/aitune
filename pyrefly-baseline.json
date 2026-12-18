@@ -2402,34 +2402,6 @@
       "severity": "error"
     },
     {
-      "column": 12,
-      "path": "tests/unit/torch/backend/test_torch_inductor_aot_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `BackendConfig` has no attribute `inductor_configs`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "tests/unit/torch/backend/test_torch_inductor_aot_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `FunctionType` has no attribute `call_count`",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/backend/test_torch_inductor_aot_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `FunctionType` has no attribute `call_count`",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/unit/torch/backend/test_torch_inductor_aot_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `BackendConfig` has no attribute `inductor_configs`",
-      "severity": "error"
-    },
-    {
       "column": 52,
       "path": "tests/unit/torch/backend/test_torch_inductor_jit_backend.py",
       "name": "bad-argument-type",
