@@ -377,6 +377,29 @@ def test_recording_rejects_unequal_shared_stream_lengths(tmp_path: Path, configu
 
 
 @pytest.mark.usefixtures("feature_history_adapter")
+def test_shared_dimensions_stay_scoped_to_each_history_after_reload():
+    """Resolve declarations on different streams without mixing adapter-local groups."""
+    left, right = FeatureHistory(), FeatureHistory()
+    left.streams = [torch.ones(2, 3, 4), torch.zeros(2, 3, 4)]
+    right.streams = [torch.ones(2, 5, 4), torch.zeros(2, 5, 4)]
+    graph = make_graph_spec(lambda left, right: None, ((left, right), {}))
+    short = DynamicDim("short", min=1, max=6)
+    long = DynamicDim("long", min=4, max=12)
+    graph.dynamic_shapes = {
+        ("left", "streams", 1): (2, short, 4),
+        ("right", "streams", 0): (2, long, 4),
+    }
+
+    left_first, _, _, right_last = graph.input_spec.tensor_data
+    assert graph.get_shared_input_dimension(left_first[0]) == (1, short)
+    assert graph.get_shared_input_dimension(right_last[0]) == (1, long)
+    restored = GraphSpec.from_dict(pickle.loads(pickle.dumps(graph.to_dict())))
+    left_first, _, _, right_last = restored.input_spec.tensor_data
+    assert restored.get_effective_input_shapes(*right_last) == ([2, 4, 4], [2, 12, 4], [2, 12, 4])
+    assert restored.get_effective_input_shapes(*left_first) == ([2, 1, 4], [2, 6, 4], [2, 6, 4])
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
 def test_shared_dimension_keeps_unconfigured_axes_inferred(tmp_path: Path):
     """Propagate only the configured axis while retaining later batch observations.
 
@@ -395,6 +418,10 @@ def test_shared_dimension_keeps_unconfigured_axes_inferred(tmp_path: Path):
         history = FeatureHistory()
         history.streams = [torch.ones(batch_size, length, 3, 4), torch.ones(batch_size, length, 3, 4)]
         recorder(torch.ones(batch_size, 1, 3, 4), history)
+        # Query between observations so a cached override cannot freeze the inferred batch bounds.
+        (graph,) = recorder.graph_specs
+        right = graph.input_spec.tensor_data[-1]
+        assert graph.get_effective_input_shapes(*right)[2] == [batch_size, 8, 3, 4]
     (graph,) = recorder.graph_specs
     left, right = graph.input_spec.tensor_data[1:]
     assert graph.get_effective_input_shapes(*left) == ([1, 2, 3, 4], [4, 8, 3, 4], [4, 8, 3, 4])
