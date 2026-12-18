@@ -243,6 +243,8 @@ def test_torchao_retained_outputs_match_eager(torch_device, tmp_path):
         tmp_path: Temporary backend cache directory.
     """
     model = nn.Linear(64, 64, device=torch_device).eval()
+    # Use TF32-exact weights so the test measures output retention, not matmul precision.
+    nn.init.eye_(model.weight)
     inputs = [torch.full((1, 64), float(value), device=torch_device) for value in range(4)]
     with torch.no_grad():
         expected = [model(x) for x in inputs]
