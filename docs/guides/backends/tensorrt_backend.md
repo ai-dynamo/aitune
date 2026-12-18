@@ -443,8 +443,8 @@ for your workload.
 
 ## ONNX Export Patches
 
-ONNX export patches fix the export of operators that PyTorch cannot export to ONNX. The TensorRT and ONNX
-Runtime backends apply the built-in patches and every patch that you register to each ONNX export:
+The TensorRT and ONNX Runtime backends automatically prepare these patches when exporting PyTorch
+modules to ONNX in AOT and JIT tuning.
 
 - `rms_norm`: exports RMSNorm (`aten::rms_norm` and `aten._fused_rms_norm`) below opset 23.
 - `bf16_einsum`: exports BF16 `Einsum` axis permutations as `Transpose` in Dynamo export.
@@ -467,10 +467,9 @@ A patch can define any of these fixes:
 - `symbolics`: legacy tracer translations (`use_dynamo=False`) by operator name, each with its lowest opset.
   AITune registers them only while it exports.
 - `translations`: a function that returns Dynamo translations (`use_dynamo=True`) by Torch operator.
-  A value can be a plain callable for real inputs or an `ait.ONNXTranslation` record with a callable
-  (or sequence of typed overloads) and an `is_complex` flag. Complex inputs use ONNX Script's real
-  representation with a final real/imaginary axis. AITune handles both registration paths internally
-  and restores the complex registry after export, including on failure.
+  Supply a single callable for real inputs. For complex inputs, wrap a callable or the installed
+  ONNX Script version's typed overloads in `ait.ONNXTranslation(..., is_complex=True)`.
+  ONNX Script represents complex inputs as real tensors with a final real/imaginary axis.
 - `onnx_rewrite`: a function that rewrites the ONNX model from Dynamo export before AITune saves it.
 
 A patch that you register replaces a built-in patch's translation of the same operator and input kind
@@ -478,27 +477,39 @@ A patch that you register replaces a built-in patch's translation of the same op
 for the same operator can coexist. AITune rejects two user patches that translate the same operator
 and input kind.
 
-For example, provide a complex indexing translation through the same `translations` hook:
+By default, a user patch that fails to prepare or register stops the export. Set
+`skip_on_registration_error=True` for an optional patch. AITune logs its name and the error,
+discards that patch's translations and rewrite for this export, and continues with the other patches.
+Built-in patches enable this flag. AITune tries the patch again on the next export.
+
+The flag applies only to setup. Duplicate registrations, errors while translating a graph, and errors
+while rewriting a model still stop the export. If the model needs a skipped translation and Torch
+has no alternative, conversion fails for that model.
+
+For example, an optional patch can provide a complex indexing translation using the same `translations` hook.
 
 ```python
-from onnxscript.function_libs.torch_lib.ops import core
 import torch
+import aitune.torch as ait
 
 def complex_index_translations():
+    from onnxscript.function_libs.torch_lib.ops import core
+
     return {
-        torch.ops.aten.index.Tensor: ait.ONNXTranslation(
-            (core.aten_index, core.aten_index_bool), is_complex=True
-        )
+        torch.ops.aten.index.Tensor: ait.ONNXTranslation(core.aten_index, is_complex=True)
     }
 
 ait.register_onnx_export_patch(
-    ait.ONNXExportPatch(name="my-complex-index", translations=complex_index_translations)
+    ait.ONNXExportPatch(
+        name="my-complex-index",
+        translations=complex_index_translations,
+        skip_on_registration_error=True,
+    )
 )
 ```
 
-Built-in patches apply automatically in both AOT and JIT tuning. User patch registration is the shared
-extension point for TensorRT and ONNX Runtime; their backend configurations do not expose translation
-tables. The exporter's internal translation table remains available to backend integrations such as ModelOpt.
+Keep optional imports inside the translation provider so AITune can handle a missing dependency
+during setup. Both backends use the same patch registration API.
 
 ## Troubleshooting
 

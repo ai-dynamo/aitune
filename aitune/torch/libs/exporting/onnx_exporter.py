@@ -21,7 +21,6 @@ from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes, log
 from aitune.torch.libs.exporting.patches.onnx import (
     register_dynamo_translations,
     register_legacy_symbolics,
-    rewrite_onnx_model,
 )
 from aitune.torch.libs.exporting.preparation import (
     TensorExportPreparation,
@@ -45,7 +44,7 @@ class ONNXExporter:
 
     Both export modes use the same prepared adapter. Dynamo receives Torch dynamic-shape constraints;
     the legacy tracer receives ONNX dynamic-axis annotations. The selected mode is used without fallback.
-    Both modes apply every registered ONNX export patch.
+    Both modes apply registered patches that support the selected export mode and complete setup.
     Export returns the artifact path after ONNX structural validation, which does not establish numerical
     equivalence with the original module. An incomplete artifact is removed on failure when possible.
 
@@ -137,7 +136,7 @@ class ONNXExporter:
         input_names = self._input_names(graph_spec)
         output_names = list(graph_spec.output_names())
         # Torch 2.8 rejects mutated inputs while grad mode is enabled; the exported graph is inference-only.
-        with torch.no_grad(), register_dynamo_translations() as translations:
+        with torch.no_grad(), register_dynamo_translations() as (translations, rewrites):
             onnx_program = torch.onnx.export(
                 preparation.adapter,
                 args=preparation.flat_inputs,
@@ -147,13 +146,14 @@ class ONNXExporter:
                 input_names=input_names,
                 output_names=output_names,
                 dynamic_shapes=dynamic_shapes["flat_inputs"] if use_named_inputs and dynamic_shapes else dynamic_shapes,
-                custom_translation_table=self.custom_translation_table | translations,
+                custom_translation_table={**self.custom_translation_table, **translations},
                 verbose=verbose,
             )
         if onnx_program is None:
             raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
         _name_optimized_graph_interface(onnx_program.model, input_names, output_names)
-        rewrite_onnx_model(onnx_program.model)
+        for rewrite in rewrites:
+            rewrite(onnx_program.model)
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.
         TopologicalSortPass()(onnx_program.model)
         onnx_program.save(self.output_path, external_data=True)

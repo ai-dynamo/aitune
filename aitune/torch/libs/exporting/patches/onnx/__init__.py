@@ -13,7 +13,6 @@ from aitune.torch.libs.exporting.patches.onnx.registry import (
     register_dynamo_translations,
     register_legacy_symbolics,
     register_onnx_export_patch,
-    rewrite_onnx_model,
 )
 
 __all__ = [
@@ -22,5 +21,4 @@ __all__ = [
     "register_dynamo_translations",
     "register_legacy_symbolics",
     "register_onnx_export_patch",
-    "rewrite_onnx_model",
 ]

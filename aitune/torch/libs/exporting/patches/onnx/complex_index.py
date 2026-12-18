@@ -13,7 +13,6 @@ Torch versions provide complex index translations (https://github.com/ai-dynamo/
 from collections.abc import Callable
 
 import torch
-from onnxscript.function_libs.torch_lib.ops import core
 
 from aitune.torch.libs.exporting.patches.onnx.registry import (
     ONNXExportPatch,
@@ -27,8 +26,18 @@ def get_complex_index_translations() -> dict[Callable, ONNXTranslation]:
 
     Returns:
         Translations that retain the final real/imaginary axis during indexing.
+
+    Raises:
+        RuntimeError: ONNX Script has no real indexing overloads to reuse.
     """
-    translation = ONNXTranslation((core.aten_index, core.aten_index_bool), is_complex=True)
+    # Import the operators during setup so an unavailable translation affects only this patch.
+    # ONNX Script 0.7.2 handles boolean indices in aten_index. Older releases register two overloads.
+    from onnxscript.function_libs.torch_lib import ops, registration  # noqa: F401
+
+    overloads = registration.default_registry["aten::index.Tensor"].overloads
+    if not overloads:
+        raise RuntimeError("ONNX Script has no real indexing translation for aten::index.Tensor.")
+    translation = ONNXTranslation(tuple(overloads), is_complex=True)
     return {torch.ops.aten.index.Tensor: translation, torch.ops.aten._unsafe_index.Tensor: translation}
 
 
@@ -36,5 +45,6 @@ register_onnx_export_patch(
     ONNXExportPatch(
         name="complex_index",
         translations=get_complex_index_translations,
+        skip_on_registration_error=True,
     )
 )

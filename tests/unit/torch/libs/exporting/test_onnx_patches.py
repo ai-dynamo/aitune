@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import onnx
+import onnx_ir as ir
 import onnxruntime as ort
 import pytest
 import torch
@@ -129,7 +130,109 @@ def test_export_removes_legacy_symbolics_afterwards(tmp_path):
 
 def test_registering_a_patch_name_twice_is_rejected():
     with pytest.raises(AITuneUserInputError, match="'rms_norm' is already registered"):
-        register_onnx_export_patch(ONNXExportPatch("rms_norm"))
+        register_onnx_export_patch(ONNXExportPatch("rms_norm", skip_on_registration_error=True))
+
+
+def _unavailable_translations() -> dict[Callable, Callable]:
+    """Represent a patch that requires a missing dependency function.
+
+    Raises:
+        AttributeError: The installed dependency lacks a translation.
+    """
+    raise AttributeError("missing indexing overload")
+
+
+def test_registration_errors_propagate_by_default(tmp_path: Path) -> None:
+    """Keep the original error for a required patch.
+
+    Args:
+        tmp_path: Directory for the ONNX artifact.
+    """
+    register_onnx_export_patch(ONNXExportPatch("required", translations=_unavailable_translations))
+    with pytest.raises(AttributeError, match="missing indexing overload"):
+        _export(tmp_path, Negation(), use_dynamo=True)
+
+
+@pytest.mark.parametrize("fail_during_setup", [False, True], ids=["provider", "complex-registration"])
+def test_optional_dynamo_patch_is_skipped_as_a_unit(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, fail_during_setup: bool
+) -> None:
+    """Discard a failed patch's translations and rewrite while retaining later patches.
+
+    Args:
+        tmp_path: Directory for the ONNX artifact.
+        caplog: Captured registration warnings.
+        fail_during_setup: Fail after preparing a real translation or in the provider itself.
+    """
+
+    def translations() -> dict[Callable, Callable | ONNXTranslation]:
+        """Supply a valid translation and an invalid complex operator key.
+
+        Returns:
+            Translations that cannot be registered together.
+        """
+        return {torch.ops.aten.neg.default: _double, torch.neg: ONNXTranslation(_double, is_complex=True)}
+
+    register_onnx_export_patch(
+        ONNXExportPatch(
+            "optional",
+            translations=translations if fail_during_setup else _unavailable_translations,
+            onnx_rewrite=_fail_rewrite,
+            skip_on_registration_error=True,
+        )
+    )
+    register_onnx_export_patch(ONNXExportPatch("mark", onnx_rewrite=_mark_model))
+    model = _export(tmp_path, Negation(), use_dynamo=True)
+    assert [node.op_type for node in model.graph.node] == ["Neg"]
+    assert model.doc_string == "patched"
+    reason = "Torch operator overload" if fail_during_setup else "missing indexing overload"
+    assert any("optional" in message and reason in message for message in caplog.messages)
+
+
+def test_optional_legacy_patch_rolls_back_partial_registration(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Keep the built-in RMSNorm translation when its optional override fails to register.
+
+    Args:
+        tmp_path: Directory for the ONNX artifact.
+        caplog: Captured registration warnings.
+    """
+    register_onnx_export_patch(
+        ONNXExportPatch(
+            "partial",
+            symbolics={"aten::rms_norm": (_neg_symbolic, 15), "onnx::Invalid": (_neg_symbolic, 15)},
+            skip_on_registration_error=True,
+        )
+    )
+    model = _export(tmp_path, torch.nn.RMSNorm([16]).eval(), use_dynamo=False)
+    assert "ReduceMean" in {node.op_type for node in model.graph.node}
+    assert any("partial" in message and "onnx::Invalid" in message for message in caplog.messages)
+
+
+def _fail_rewrite(model: ir.Model) -> None:
+    """Fail after modifying the model so that saving it would be unsafe.
+
+    Args:
+        model: Model being rewritten.
+
+    Raises:
+        RuntimeError: Rewriting failed after modifying the model.
+    """
+    model.doc_string = "incomplete"
+    raise RuntimeError("rewrite failed")
+
+
+def test_optional_patch_does_not_hide_rewrite_errors(tmp_path: Path) -> None:
+    """Propagate execution failures even when registration is optional.
+
+    Args:
+        tmp_path: Directory for the ONNX artifact.
+    """
+    register_onnx_export_patch(ONNXExportPatch("broken", onnx_rewrite=_fail_rewrite, skip_on_registration_error=True))
+    with pytest.raises(RuntimeError, match="rewrite failed"):
+        _export(tmp_path, Negation(), use_dynamo=True)
+    assert not (tmp_path / "model.onnx").exists()
 
 
 @pytest.mark.parametrize("is_complex", [False, True], ids=["real", "complex"])
@@ -150,7 +253,12 @@ def test_patches_that_translate_the_same_operator_are_rejected(is_complex: bool)
 
     for name in ("first", "second"):
         register_onnx_export_patch(
-            ONNXExportPatch(name, symbolics={"aten::rms_norm": (_neg_symbolic, 18)}, translations=translations)
+            ONNXExportPatch(
+                name,
+                symbolics={"aten::rms_norm": (_neg_symbolic, 18)},
+                translations=translations,
+                skip_on_registration_error=True,
+            )
         )
 
     with pytest.raises(AITuneUserInputError, match="'first' and 'second' both"), register_legacy_symbolics():
