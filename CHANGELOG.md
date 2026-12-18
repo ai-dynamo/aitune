@@ -5,7 +5,7 @@ title: "Changelog"
 ---
 # Changelog
 
-## 0.8.0 (unreleased)
+## 0.8.0
 
 - feat: restore recorded input mutations and output-to-input object identity across TorchInductor AOT, Torch-TensorRT AOT, ONNX Runtime, and TensorRT, including checkpoint save/load, so compiled modules can update caller-owned caches and state used by later calls
 - feat: support Transformers 4.x and 5.x `StaticCache` tensors and initialization metadata across compiled calls and checkpoint save/load, allowing supported generation workflows to retain cache updates and lazy initialization state
