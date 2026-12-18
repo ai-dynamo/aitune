@@ -11,16 +11,20 @@ agents:
 products:
   - display-name: AITune
     slug: /
-    path: ./versions/v0.7.0.yml
+    path: ./versions/v0.8.0.yml
     versions:
-      - display-name: Latest (v0.7.0)
-        path: ./versions/v0.7.0.yml
+      - display-name: Latest (v0.8.0)
+        path: ./versions/v0.8.0.yml
         slug: latest
         availability: stable
       - display-name: dev
         path: ./versions/dev.yml
         slug: dev
         availability: beta
+      - display-name: v0.8.0
+        path: ./versions/v0.8.0.yml
+        slug: v0.8.0
+        availability: stable
       - display-name: v0.7.0
         path: ./versions/v0.7.0.yml
         slug: v0.7.0
@@ -54,6 +58,22 @@ redirects:
   - source: "/aitune/dev/learn/core-functionalities"
     destination: "/aitune/dev/learn/core-concepts"
   # END AITUNE DEV REDIRECTS
+  # BEGIN AITUNE LATEST REDIRECTS
+  - source: "/aitune/guides/ahead-of-time-tuning"
+    destination: "/aitune/guides/ahead-of-time/tune-pytorch"
+  - source: "/aitune/guides/ahead-of-time-inspect"
+    destination: "/aitune/guides/ahead-of-time/inspect-pytorch"
+  - source: "/aitune/guides/onnx-model-tuning"
+    destination: "/aitune/guides/ahead-of-time/tune-onnx"
+  - source: "/aitune/guides/just-in-time-tuning"
+    destination: "/aitune/guides/just-in-time/tune"
+  - source: "/aitune/guides/just-in-time-inspect"
+    destination: "/aitune/guides/just-in-time/inspect"
+  - source: "/aitune/learn/backends"
+    destination: "/aitune/guides/backends/overview"
+  - source: "/aitune/learn/core-functionalities"
+    destination: "/aitune/learn/core-concepts"
+  # END AITUNE LATEST REDIRECTS
   - source: /aitune/index.html
     destination: /aitune
   - source: /aitune/dev/index.html
@@ -126,6 +146,7 @@ css:
 experimental:
   mdx-components:
     - ./pages-dev/_components
+    - ./pages-v0.8.0/_components
     - ./pages-v0.7.0/_components
     - ./pages-v0.4.1/_components
     - ./pages-v0.5.0/_components

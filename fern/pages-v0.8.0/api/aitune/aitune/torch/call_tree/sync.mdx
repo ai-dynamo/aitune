@@ -1,0 +1,127 @@
+---
+layout: overview
+slug: aitune/aitune/torch/call_tree/sync
+title: aitune.torch.call_tree.sync
+---
+
+Synchronize a recorded call tree across distributed ranks.
+
+## Module Contents
+
+### Classes
+
+| Name | Description |
+|------|-------------|
+| [`_NodeRecord`](#aitune-torch-call_tree-sync-_NodeRecord) | What rank zero broadcasts for one node: the structure every rank must share, and the values it applies. |
+
+### Functions
+
+| Name | Description |
+|------|-------------|
+| [`synchronize_call_tree`](#aitune-torch-call_tree-sync-synchronize_call_tree) | Apply rank zero's call counts, call times, byte totals and recorded signatures to the local call tree. |
+
+### API
+
+<Anchor id="aitune-torch-call_tree-sync-_NodeRecord">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.call_tree.sync._NodeRecord()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** `NamedTuple`
+
+What rank zero broadcasts for one node: the structure every rank must share, and the values it applies.
+
+
+<ParamField path="calls_per_sample" type="list[int]">
+</ParamField>
+
+<ParamField path="owner_class" type="str">
+</ParamField>
+
+<ParamField path="path" type="CallPath">
+</ParamField>
+
+<ParamField path="signatures" type="list[CallSignature]">
+</ParamField>
+
+<ParamField path="time_ms_per_sample" type="list[float] | None">
+</ParamField>
+
+<ParamField path="total_bytes_in" type="int">
+</ParamField>
+
+<ParamField path="total_bytes_out" type="int">
+</ParamField>
+
+<ParamField path="total_calls" type="int">
+</ParamField>
+<Anchor id="aitune-torch-call_tree-sync-_NodeRecord-structure">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.sync._NodeRecord.structure() -> tuple[str, int, list[int]]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+The part every rank must have recorded identically.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-sync-synchronize_call_tree">
+
+<CodeBlock links={{"aitune.torch.call_tree.call_tree.CallTree":"./call_tree.mdx#aitune-torch-call_tree-call_tree-CallTree"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.sync.synchronize_call_tree(
+    tree: aitune.torch.call_tree.call_tree.CallTree
+) -> aitune.torch.call_tree.call_tree.CallTree
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Apply rank zero's call counts, call times, byte totals and recorded signatures to the local call tree.
+
+Updates ``tree`` in place and returns it.
+
+Every rank must have recorded the same tree: the same call paths (adapter names), with the same owner class,
+call count and ``CallNode.calls_per_sample`` per node, so each node's calls fall into the same samples on every
+rank. Rank zero's measured times, tensor bytes and per-node signatures replace the local ones, so every rank
+reports the same values; the times are written into the local ``samples``. The bytes and signatures are not
+compared, because tensor-parallel ranks can hold differently sized shards. ``.to()`` callers and recorded weight
+accesses stay local: they follow from the verified structure, so rank zero's signature call indices map to the
+same samples on every rank. Each sample's ``inputs`` stay local too, as the arguments the rank received.
+
+**Parameters:**
+
+<ParamField path="tree" type="CallTree">
+[`CallTree`](./call_tree.mdx#aitune-torch-call_tree-call_tree-CallTree) — The local call tree.
+</ParamField>
+
+**Returns:** [`CallTree`](./call_tree.mdx#aitune-torch-call_tree-call_tree-CallTree)
+
+The same tree with rank zero's call times, byte totals and signatures.
+
+**Raises:**
+
+- `RuntimeError`: If the local tree differs from rank zero's.
+
+
+</Indent>

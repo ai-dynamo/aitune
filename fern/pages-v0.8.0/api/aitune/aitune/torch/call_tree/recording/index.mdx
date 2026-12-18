@@ -1,0 +1,1215 @@
+---
+layout: overview
+slug: aitune/aitune/torch/call_tree/recording
+title: aitune.torch.call_tree.recording
+---
+
+Recording a call tree: the recorder base class and the recorders of the structure and the timing pass.
+
+## Submodules
+
+- **[`aitune.torch.call_tree.recording.call_recorder`](./call_recorder.mdx)**
+- **[`aitune.torch.call_tree.recording.structure_recorder`](./structure_recorder.mdx)**
+- **[`aitune.torch.call_tree.recording.timing_recorder`](./timing_recorder.mdx)**
+
+## Package Contents
+
+### Classes
+
+| Name | Description |
+|------|-------------|
+| [`CallRecorder`](#aitune-torch-call_tree-recording-call_recorder-CallRecorder) | A call recorder: the active one receives every wrapped call between ``__enter__`` and ``__exit__``. |
+| [`StructureRecorder`](#aitune-torch-call_tree-recording-structure_recorder-StructureRecorder) | Record a context-keyed call tree from begin_call/end_call callbacks: the structure pass. |
+| [`TimingRecorder`](#aitune-torch-call_tree-recording-timing_recorder-TimingRecorder) | Time the calls of the nodes a ``StructureRecorder`` recorded: the timing pass of the call tree. |
+
+### Functions
+
+| Name | Description |
+|------|-------------|
+| [`describe_sample_inputs`](#aitune-torch-call_tree-recording-structure_recorder-describe_sample_inputs) | Describe a sample's arguments as ``Sample.inputs`` does, without registering them as sources. |
+
+### Data
+
+[`NO_RESULT`](#aitune-torch-call_tree-recording-call_recorder-NO_RESULT)
+
+### API
+
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.call_tree.recording.CallRecorder()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Abstract</Badge>
+
+A call recorder: the active one receives every wrapped call between ``__enter__`` and ``__exit__``.
+
+At most one recorder is active process-wide; the wrappers find it via ``CallRecorder.active()`` and report
+through ``call``. Subclasses implement ``begin_call``/``end_call`` and set up and tear down their
+pass in ``_start``/``_stop`` — ``StructureRecorder`` for the structure pass, ``TimingRecorder`` for the
+timing pass.
+
+The active recorder is kept in ``CallRecorder._active``, one slot shared by all subclasses. Whichever recorder
+is in it is the only recorder: ``__enter__`` raises when a second recorder enters while one is active.
+Recorders assume one thread drives the inference (AITune is single-threaded), so entering is not synchronized.
+The slot is always assigned through ``CallRecorder``, never through ``self`` or ``type(self)``, which would
+give an instance or a subclass a slot of its own.
+
+Calls from any thread reach the active recorder, but each recorder keeps one stack of open calls for all
+threads. Calls on other threads are therefore recorded correctly only when they do not overlap with calls on
+another thread, for example a worker thread that runs the model while the caller waits. Calls running on
+several threads at once get each other's calls as parents, and a call that ends while another thread's call is
+innermost stays on the stack.
+
+Wrappers report to whichever recorder is active, not to the recorder of the inspection that installed them.
+Only one call-tree inspection may therefore run at a time per process: with two at once, for example on the
+same model in two threads, calls can be recorded twice or end up in the other inspection's tree.
+
+
+<ParamField path="_active" type="CallRecorder | None = None">
+</ParamField>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-__enter__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.__enter__() -> typing.Self
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Become the active recorder and start the pass.
+
+**Raises:**
+
+- `RuntimeError`: If another call recorder is already recording.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-__exit__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.__exit__(
+    exc_type: type[BaseException] | None,
+    exc: BaseException | None,
+    tb: types.TracebackType | None
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+End the pass and deactivate, also when the recorded code raised.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-_skips_calls">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder._skips_calls() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Whether the next call needs no recording at all; checked first in ``call``, so it must be cheap.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-_start">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder._start() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Hook: set up the pass after becoming the active recorder; the default does nothing.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-_stop">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder._stop(
+    completed: bool
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Hook: tear down the pass; ``completed`` is False when the block raised. The default does nothing.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-active">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.call_recorder.CallRecorder":"#aitune-torch-call_tree-recording-call_recorder-CallRecorder"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.active() -> aitune.torch.call_tree.recording.call_recorder.CallRecorder | None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>classmethod</Badge>
+
+The recorder currently recording, or None.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-begin_call">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.begin_call(
+    label: str,
+    obj: typing.Any,
+    method: str,
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any] | None = None
+) -> typing.Any
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>abstract</Badge>
+
+Record the start of a call; return a frame to pass to ``end_call``, or None to not record it.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-call">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.call(
+    original: collections.abc.Callable[..., typing.Any],
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any],
+    label: str,
+    obj: typing.Any,
+    method: str
+) -> typing.Any
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Run ``original(*args, **kwargs)`` and report it to this recorder as one call; return its result.
+
+Exact torch containers and helpers that run a callable argument run unreported, so their callees attach
+to the caller. The rule lives here, final, so that both passes apply the same rule.
+
+**Parameters:**
+
+<ParamField path="original" type="Callable[..., Any]">
+The unwrapped method, ``obj.<method>`` before the adapter wrapped it.
+</ParamField>
+
+<ParamField path="args" type="tuple[Any, ...]">
+Positional arguments of the call.
+</ParamField>
+
+<ParamField path="kwargs" type="dict[str, Any]">
+Keyword arguments of the call.
+</ParamField>
+
+<ParamField path="label" type="str">
+The adapter's label of the call, e.g. ``root.vlm.forward``.
+</ParamField>
+
+<ParamField path="obj" type="Any">
+The object the method belongs to.
+</ParamField>
+
+<ParamField path="method" type="str">
+The method's name.
+</ParamField>
+
+**Returns:** `Any`
+
+What ``original`` returned.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-end_call">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.end_call(
+    frame: typing.Any,
+    result: typing.Any = NO_RESULT
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>abstract</Badge>
+
+Record the end of the call ``frame`` is for, with its return value or ``NO_RESULT`` when it raised.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.call_tree.StructureRecorder()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** [CallRecorder](./call_recorder.mdx#aitune-torch-call_tree-recording-call_recorder-CallRecorder)
+
+Record a context-keyed call tree from begin_call/end_call callbacks: the structure pass.
+
+Inside a ``with`` block it installs the ``nn.Module._apply`` probe and the weight-access mode and records
+every wrapped call inside a ``record_sample()`` block until the block ends; it records no times —
+``TimingRecorder`` times them in a second pass, never inside this one. Everything restores on exit, also
+when the recorded code raised; repeated ``with`` blocks keep accumulating.
+
+Example:
+    &gt;&gt;&gt; recorder = StructureRecorder()
+    &gt;&gt;&gt; with recorder:
+    ...     with recorder.record_sample():
+    ...         outer = recorder.begin_call("root.forward", object(), "forward", ())
+    ...         inner = recorder.begin_call("root.head.forward", object(), "forward", ())
+    ...         recorder.end_call(inner)
+    ...         recorder.end_call(outer)
+    &gt;&gt;&gt; sorted(recorder.result().nodes)
+    [('root.forward',), ('root.forward', 'root.head.forward')]
+
+
+<ParamField path="_apply_depth" type="= 0">
+</ParamField>
+
+<ParamField path="_call_counts" type="dict[CallPath, int] = &#123;&#125;">
+</ParamField>
+
+<ParamField path="_current_sample" type="Sample | None = None">
+</ParamField>
+
+<ParamField path="_declared_signatures" type="dict[int, tuple[Any, ForwardSignature | None]] = &#123;&#125;">
+</ParamField>
+
+<ParamField path="_modules" type="dict[int, tuple[str, Module]] = &#123;&#125;">
+</ParamField>
+
+<ParamField path="_nodes" type="dict[CallPath, CallNode] = &#123;&#125;">
+</ParamField>
+
+<ParamField path="_original_apply" type="Callable[..., Any] | None = None">
+</ParamField>
+
+<ParamField path="_samples" type="list[Sample] = []">
+</ParamField>
+
+<ParamField path="_signatures" type="dict[CallPath, dict[_SignatureKey, CallSignature]] = &#123;&#125;">
+</ParamField>
+
+<ParamField path="_stack" type="list[_Frame] = []">
+</ParamField>
+
+<ParamField path="_top_visible" type="= _SourceIndex()">
+</ParamField>
+
+<ParamField path="_weight_access_log" type="= WeightAccessLog()">
+</ParamField>
+
+<ParamField path="_weight_access_mode" type="WeightAccessMode | None = None">
+</ParamField>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-_input_leaves">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder._input_leaves(
+    obj: typing.Any,
+    method: str,
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any] | None
+) -> list[tuple[str, typing.Any]]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+The call's arguments bound to parameter names, walked into ``(name, leaf)`` pairs.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-_link_inputs">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallPath":"../nodes.mdx#aitune-torch-call_tree-nodes-CallPath","aitune.torch.call_tree.nodes.Leaf":"../nodes.mdx#aitune-torch-call_tree-nodes-Leaf","aitune.torch.call_tree.recording.structure_recorder._SourceIndex":"#aitune-torch-call_tree-recording-structure_recorder-_SourceIndex"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder._link_inputs(
+    path: aitune.torch.call_tree.nodes.CallPath,
+    values: list[tuple[typing.Any, aitune.torch.call_tree.nodes.Leaf]]
+) -> tuple[tuple[aitune.torch.call_tree.nodes.Leaf, ...], aitune.torch.call_tree.recording.structure_recorder._SourceIndex]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Source a call's arguments from what its caller sees; return its input signature key and what it sees.
+
+An argument visible in the caller gets ``source`` set to where it was last seen: one of the caller's
+arguments or what one of the caller's earlier child calls returned. The call's arguments then become visible
+inside it.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-_link_outputs">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallPath":"../nodes.mdx#aitune-torch-call_tree-nodes-CallPath","aitune.torch.call_tree.nodes.Leaf":"../nodes.mdx#aitune-torch-call_tree-nodes-Leaf","aitune.torch.call_tree.recording.structure_recorder._SourceIndex":"#aitune-torch-call_tree-recording-structure_recorder-_SourceIndex"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder._link_outputs(
+    path: aitune.torch.call_tree.nodes.CallPath,
+    values: list[tuple[typing.Any, aitune.torch.call_tree.nodes.Leaf]],
+    own: aitune.torch.call_tree.recording.structure_recorder._SourceIndex
+) -> tuple[aitune.torch.call_tree.nodes.Leaf, ...]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Source a call's results from what it saw (``own``), make them visible in the caller; return the output key.
+
+A result visible inside the call gets ``source`` set to where it was: one of the call's arguments or what one
+of its child calls returned.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-_make_apply_probe">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder._make_apply_probe(
+    original_apply: collections.abc.Callable
+) -> collections.abc.Callable
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Build the replacement for ``nn.Module._apply`` that ``_start`` installs.
+
+``nn.Module._apply`` is the method that ``.to()``, ``.cuda()``, ``.half()`` and similar calls use to convert a
+module's parameters and buffers. The replacement runs ``original_apply`` unchanged. While the recorder is
+recording, it first records a ``"move"`` access on every tracked weight of the module and, unless
+``recurse=False``, of all its submodules: the innermost recorded call's path, or the code found by
+``unrecorded_caller`` if no recorded call is running. Only the outermost ``_apply`` of a conversion records,
+because ``_apply`` calls itself on each child. Recording goes through the storage map before
+``original_apply`` runs, so a tied alias outside the moved subtree is moved as well, and the storage reads
+themselves do not count as accesses.
+
+**Parameters:**
+
+<ParamField path="original_apply" type="Callable">
+The ``nn.Module._apply`` to call; restored when the ``with`` block ends.
+</ParamField>
+
+**Returns:** `Callable`
+
+A function with the signature of ``nn.Module._apply``.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-_start">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder._start() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Install the ``nn.Module._apply`` probe and the weight-access mode.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-_stop">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder._stop(
+    completed: bool
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+End the structure pass and restore ``nn.Module._apply``, also when the recorded code raised.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-_visible_in_caller">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.structure_recorder._SourceIndex":"#aitune-torch-call_tree-recording-structure_recorder-_SourceIndex"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder._visible_in_caller() -> aitune.torch.call_tree.recording.structure_recorder._SourceIndex
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+What the caller of a starting or ending call sees: the innermost open call's ``visible`` or the top level.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-begin_call">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.structure_recorder._Frame":"#aitune-torch-call_tree-recording-structure_recorder-_Frame"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder.begin_call(
+    label: str,
+    obj: typing.Any,
+    method: str,
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any] | None = None
+) -> aitune.torch.call_tree.recording.structure_recorder._Frame | None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Record the start of a call.
+
+**Parameters:**
+
+<ParamField path="label" type="str">
+The adapter's label of the call.
+</ParamField>
+
+<ParamField path="obj" type="Any">
+The object the method belongs to.
+</ParamField>
+
+<ParamField path="method" type="str">
+Method name.
+</ParamField>
+
+<ParamField path="args" type="tuple[Any, ...]">
+Positional arguments of the call.
+</ParamField>
+
+<ParamField path="kwargs" type="dict[str, Any] | None" default="None">
+Keyword arguments of the call.
+</ParamField>
+
+**Returns:** `_Frame | None`
+
+A frame to pass to ``end_call``, or None if this recorder is not the active one or no sample is
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-end_call">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.structure_recorder._Frame":"#aitune-torch-call_tree-recording-structure_recorder-_Frame"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder.end_call(
+    frame: aitune.torch.call_tree.recording.structure_recorder._Frame | None,
+    result: typing.Any = NO_RESULT
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Record the end of a call started with ``begin_call``.
+
+**Parameters:**
+
+<ParamField path="frame" type="_Frame | None">
+The frame ``begin_call`` returned.
+</ParamField>
+
+<ParamField path="result" type="Any" default="NO_RESULT">
+The call's return value, to count its tensor bytes; omit it when the call raised.
+</ParamField>
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-record_sample">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder.record_sample(
+    args: collections.abc.Sequence[typing.Any] = (),
+    kwargs: collections.abc.Mapping[str, typing.Any] | None = None
+) -> collections.abc.Generator[None]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Record one sample, one call of the inference function, inside the ``with`` block.
+
+Calls are recorded only inside such a block, into a new ``Sample`` that ``result()`` returns in
+``CallTree.samples``. The arguments are described when the block starts, so changes the inference makes to
+them in place do not show.
+
+An exception inside the block invalidates the recorder: ``result()`` then raises instead of returning an
+incomplete tree, also after later sessions; record again with a new recorder.
+
+**Parameters:**
+
+<ParamField path="args" type="Sequence[Any]" default="()">
+Positional arguments the inference function receives for this sample.
+</ParamField>
+
+<ParamField path="kwargs" type="Mapping[str, Any] | None" default="None">
+Keyword arguments the inference function receives for this sample.
+</ParamField>
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-register_module">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder.register_module(
+    label_prefix: str,
+    module: torch.nn.Module
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Register an instrumented module for parameter names and sizes.
+
+**Parameters:**
+
+<ParamField path="label_prefix" type="str">
+The adapter's label for the module without the method, e.g. ``root.vlm.lm_head``.
+</ParamField>
+
+<ParamField path="module" type="nn.Module">
+The module.
+</ParamField>
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-StructureRecorder-result">
+
+<CodeBlock links={{"aitune.torch.call_tree.call_tree.CallTree":"../call_tree.mdx#aitune-torch-call_tree-call_tree-CallTree"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.StructureRecorder.result() -> aitune.torch.call_tree.call_tree.CallTree
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return the recorded call tree.
+
+The returned tree is a snapshot — a ``CallTree.copy()`` of the recorder's state — so later recording
+does not change it.
+
+**Raises:**
+
+- `RuntimeError`: If a sample raised while it was recorded, in this or an earlier session: the tree is
+incomplete.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder">
+
+<CodeBlock links={{"aitune.torch.call_tree.call_tree.CallTree":"../call_tree.mdx#aitune-torch-call_tree-call_tree-CallTree"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.call_tree.TimingRecorder(
+    tree: aitune.torch.call_tree.call_tree.CallTree,
+    max_depth: int | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** [CallRecorder](./call_recorder.mdx#aitune-torch-call_tree-recording-call_recorder-CallRecorder)
+
+Time the calls of the nodes a ``StructureRecorder`` recorded: the timing pass of the call tree.
+
+The pass replays each sample of the structure pass once per call-path depth its calls reach
+(``depths_per_sample``). Each replay (``time_replay``) runs the whole sample but
+times only the calls at its depth. Deeper calls run inside a timed call and are ignored (see ``_skips_calls``);
+shallower calls are only tracked to know each call's path. Together, the replays time every call once, except
+calls inside a compiled part and calls deeper than ``max_depth``.
+
+Timer: the pass uses CUDA events when the model may run GPU work, and ``perf_counter`` otherwise. It assumes
+GPU work when an inspected module holds a CUDA parameter or buffer, or when the process has CUDA memory
+reserved; the second check also catches models whose inputs or intermediate tensors are on the GPU. GPU work
+runs asynchronously, so ``perf_counter`` would only measure the kernel launches; events recorded on the GPU
+stream measure the work itself. For CPU work, ``perf_counter`` is exact. Events are reused from a pool per
+device, so they cost little per call.
+
+The timer has two known limits:
+
+- A CPU model can get CUDA events. That happens when the process holds unrelated CUDA tensors or did GPU work
+  earlier, since the caching allocator keeps that memory reserved after the tensors are freed. CUDA events can
+  time short CPU calls too long, but not too short.
+- Both events of a call are recorded on the current stream of the current CUDA device when the call starts,
+  even if the call switches streams or devices. Work the call queues on another device, or on a stream that
+  this stream does not wait for, is not measured, so such a call is timed too short.
+
+Results: when the ``with`` block ends normally and no ``time_replay`` block raised, the pass writes each
+sample's ``time_ms``, which the nodes' ``time_ms_per_sample`` and ``total_time_ms`` read — each timed call is
+labeled with the sample its replay ran, so the per-sample times stay correct when a replay diverges.
+Entering the pass resets the samples' times, so a pass replaces earlier times. ``total_time_ms`` None means
+the node was not timed in this pass, for example a call inside a compiled part, never that it took no time.
+To keep several timed trees, time a ``tree.copy()`` each.
+
+Diagnostics: when the timing pass replays different calls than the structure pass saw, for example a
+non-deterministic inference such as sampling in ``generate``, some nodes end up timed for different calls
+per sample than they made. When the ``with`` block ends, one warning names the count and up to three example
+paths; their times cover the calls the replays made, not the recorded ones. Calls inside a compiled part and
+nodes deeper than ``max_depth`` are never timed and never counted.
+
+Example:
+    An inference function whose calls report to the active recorder, as ``inspect``'s wrappers make them:
+
+    &gt;&gt;&gt; from torch import nn
+    &gt;&gt;&gt; from aitune.torch.call_tree.recording import StructureRecorder
+    &gt;&gt;&gt; def report(module, label, x):
+    ...     return CallRecorder.active().call(module.forward, (x,), &#123;&#125;, label=label, obj=module, method="forward")
+    &gt;&gt;&gt; class Model(nn.Module):
+    ...     def __init__(self):
+    ...         super().__init__()
+    ...         self.lin = nn.Linear(4, 4)
+    ...
+    ...     def forward(self, x):
+    ...         return report(self.lin, "model.lin.forward", x).relu()
+    &gt;&gt;&gt; model = Model()
+    &gt;&gt;&gt; def infer(x):
+    ...     return report(model, "model.forward", x)
+    &gt;&gt;&gt; samples = [torch.randn(2, 4), torch.randn(2, 4)]
+
+    The structure pass records the tree, then the timing pass replays each sample once per depth:
+
+    &gt;&gt;&gt; structure = StructureRecorder()
+    &gt;&gt;&gt; with structure:
+    ...     for x in samples:
+    ...         with structure.record_sample():
+    ...             _ = infer(x)
+    &gt;&gt;&gt; timer = TimingRecorder(structure.result())
+    &gt;&gt;&gt; timer.depths_per_sample()
+    [[1, 2], [1, 2]]
+    &gt;&gt;&gt; with timer:
+    ...     for sample_index, (depths, x) in enumerate(zip(timer.depths_per_sample(), samples, strict=True)):
+    ...         for depth in depths:
+    ...             with timer.time_replay(depth, sample_index):
+    ...                 _ = infer(x)
+    &gt;&gt;&gt; [(node.path_str, node.total_time_ms is not None) for node in timer.tree.nodes.values()]
+    [('model.forward', True), ('model.forward &gt; model.lin.forward', True)]
+
+
+<ParamField path="_depth" type="int | None = None">
+</ParamField>
+
+<ParamField path="_events" type="list[tuple[CallNode, Any, Any, int]] = []">
+</ParamField>
+
+<ParamField path="_free_events" type="dict[int, list[Any]] = &#123;&#125;">
+</ParamField>
+
+<ParamField path="_sample_index" type="= 0">
+</ParamField>
+
+<ParamField path="_stack" type="list[_TimedCall] = []">
+</ParamField>
+
+<ParamField path="_streams" type="dict[tuple[int, int, int], Stream] = &#123;&#125;">
+</ParamField>
+
+<ParamField path="_time_ms" type="list[dict[CallPath, float]] = []">
+</ParamField>
+
+<ParamField path="_timed_calls" type="list[dict[CallPath, int]] = []">
+</ParamField>
+
+<ParamField path="tree" type="CallTree">
+The tree the pass times into.
+</ParamField>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-_add_time">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallPath":"../nodes.mdx#aitune-torch-call_tree-nodes-CallPath"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder._add_time(
+    path: aitune.torch.call_tree.nodes.CallPath,
+    milliseconds: float
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Record one timed call of ``path``, labeled with the sample the current replay runs.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-_current_stream">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder._current_stream(
+    device: int
+) -> torch.cuda.Stream
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+The current stream of ``device``, cached by its raw id: ~0.1us, and stream contexts change the id.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-_is_timeable">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallNode":"../nodes.mdx#aitune-torch-call_tree-nodes-CallNode"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder._is_timeable(
+    node: aitune.torch.call_tree.nodes.CallNode
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Whether the pass times ``node``: not inside a compiled part and not deeper than ``max_depth``.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-_record_event">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder._record_event(
+    device: int,
+    stream: typing.Any
+) -> typing.Any
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Record an event from ``device``'s pool on ``stream`` and return it.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-_resolve_events">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder._resolve_events() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Resolve the current replay's pending CUDA event pairs into call times.
+
+``time_replay`` calls it once per replay; pending events stay bounded by one replay. Each end event is
+synchronized on its own, so pairs recorded on any device resolve without a device-wide synchronization.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-_skips_calls">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder._skips_calls() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Whether the next call needs no recording at all.
+
+It would be deeper than the timed depth, i.e. inside a timed call, so this pass needs nothing from it —
+no stack entry.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-_start">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder._start() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Start the timing pass: choose the timer, reset the per-pass state and clear the tree's earlier times.
+
+CUDA events are used when an inspected module holds a parameter or buffer on a CUDA device or the process
+has CUDA memory reserved — the model's inputs or tensors can live on the GPU even when its modules do not,
+and the caching allocator keeps earlier CUDA work's memory reserved after the tensors are freed. A model
+that runs on the CPU with no CUDA memory reserved is timed with ``perf_counter``, which is exact for CPU
+work; CUDA events around CPU work only roughly follow it and can be several times too long for short
+calls.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-_start_timer">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder._start_timer() -> tuple[typing.Any, int | None, typing.Any]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Start timing a call: record a pooled CUDA event on the current stream, or read ``perf_counter``.
+
+**Returns:** `Any`
+
+The start of the timer and, with CUDA, the device and stream the start event was recorded on (``None``s
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-_stop">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder._stop(
+    completed: bool
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+End the timing pass, writing the measured times into the samples and warning on a normal exit.
+
+Each sample gets the times its replays measured: each timed call is labeled with the sample its replay
+ran, so the per-sample times stay correct when the replay diverges. When the block raised
+(``completed`` False) or a replay raised inside it, nothing is written: the samples keep the empty
+``time_ms`` ``_start`` set.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-_stop_timer">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallNode":"../nodes.mdx#aitune-torch-call_tree-nodes-CallNode","aitune.torch.call_tree.recording.timing_recorder._TimedCall":"#aitune-torch-call_tree-recording-timing_recorder-_TimedCall"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder._stop_timer(
+    node: aitune.torch.call_tree.nodes.CallNode,
+    call: aitune.torch.call_tree.recording.timing_recorder._TimedCall
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Stop timing ``node``'s call: queue the CUDA event pair for the end of the replay, or record the CPU time.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-_warn_about_diverged_replay">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder._warn_about_diverged_replay() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Warn once when the replays timed different calls for a node per sample than the structure pass recorded.
+
+The timing pass replays each sample once per timeable depth, so a complete pass times every call of
+every sample. A node whose timed calls per sample differ from its ``calls_per_sample`` means the
+replays behaved differently than the recorded samples, for example a non-deterministic inference such
+as sampling in ``generate``. Such a node's times then cover the calls the replays made, not the recorded
+ones. Nodes inside a compiled part or deeper than ``max_depth`` are never timed and never counted.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-begin_call">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.timing_recorder._TimedCall":"#aitune-torch-call_tree-recording-timing_recorder-_TimedCall"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder.begin_call(
+    label: str,
+    obj: typing.Any,
+    method: str,
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any] | None = None
+) -> aitune.torch.call_tree.recording.timing_recorder._TimedCall
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Look up a timing-pass call in the recorded nodes; time it when it is at the depth this replay times.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-depths_per_sample">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder.depths_per_sample() -> list[list[int]]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+For each sample, the depths the timing pass times, one replay of the sample per depth.
+
+Each replay runs the whole sample but times only the calls at one depth. A sample whose calls go three
+levels deep is replayed three times: once to time the root call, once its children, and once theirs.
+Depths beyond ``max_depth``, and depths whose calls all run inside compiled parts, are left out.
+
+Only reads the tree, so it can be called before entering the ``with`` block.
+
+**Example**
+
+Two samples, a long and a short one. Both call the root once; only the long one calls the child. The
+long sample is replayed twice, timing depth 1 and then depth 2; the short one only once, at depth 1:
+
+&gt;&gt;&gt; import torch
+&gt;&gt;&gt; from aitune.torch.call_tree.nodes import Sample, TensorLeaf
+&gt;&gt;&gt; def inputs(*shape):
+...     return &#123;"args[0]": TensorLeaf("args[0]", "torch.Tensor", torch.float32, shape)&#125;
+&gt;&gt;&gt; root = CallNode(path=("m.forward",), label="m.forward", owner_class="M", method="forward")
+&gt;&gt;&gt; child = CallNode(
+...     path=("m.forward", "m.child.forward"),
+...     label="m.child.forward",
+...     owner_class="C",
+...     method="forward",
+... )
+&gt;&gt;&gt; long = Sample(inputs=inputs(1, 512), calls=&#123;root.path: 1, child.path: 1&#125;)
+&gt;&gt;&gt; short = Sample(inputs=inputs(1, 64), calls=&#123;root.path: 1&#125;)
+&gt;&gt;&gt; tree = CallTree(nodes=&#123;root.path: root, child.path: child&#125;, samples=[long, short])
+&gt;&gt;&gt; TimingRecorder(tree).depths_per_sample()
+[[1, 2], [1]]
+
+**Returns:** `list[list[int]]`
+
+One sorted list of depths per sample, entry ``i`` for ``CallTree.samples[i]``, for example
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-end_call">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.timing_recorder._TimedCall":"#aitune-torch-call_tree-recording-timing_recorder-_TimedCall"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder.end_call(
+    frame: aitune.torch.call_tree.recording.timing_recorder._TimedCall | None,
+    result: typing.Any = NO_RESULT
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Stop timing a call started with ``begin_call``; pops it if it is the innermost open call.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-timing_recorder-TimingRecorder-time_replay">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.TimingRecorder.time_replay(
+    depth: int,
+    sample_index: int
+) -> collections.abc.Generator[None]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Time one replay of sample ``sample_index`` inside the ``with`` block: the calls at ``depth``.
+
+An exception inside the block invalidates the pass: it writes no times, as when the pass itself raises.
+
+**Parameters:**
+
+<ParamField path="depth" type="int">
+The call-path depth this replay times.
+</ParamField>
+
+<ParamField path="sample_index" type="int">
+The index of the structure-pass sample this replay reruns (0-based); it labels the
+times this replay measures.
+</ParamField>
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-recording-structure_recorder-describe_sample_inputs">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.Leaf":"../nodes.mdx#aitune-torch-call_tree-nodes-Leaf"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.describe_sample_inputs(
+    args: collections.abc.Sequence[typing.Any] = (),
+    kwargs: collections.abc.Mapping[str, typing.Any] | None = None
+) -> dict[str, aitune.torch.call_tree.nodes.Leaf]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Describe a sample's arguments as ``Sample.inputs`` does, without registering them as sources.
+
+The names follow ``Sample``: ``args[0]``, ... for positional arguments, keyword arguments by their name, and
+``kwargs['args']`` for a keyword argument named ``args``.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-NO_RESULT">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.call_recorder.NO_RESULT = object()
+```
+
+</CodeBlock>
+</Anchor>
+

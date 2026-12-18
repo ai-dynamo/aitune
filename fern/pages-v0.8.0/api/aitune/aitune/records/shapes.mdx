@@ -1,0 +1,136 @@
+---
+layout: overview
+slug: aitune/aitune/records/shapes
+title: aitune.records.shapes
+---
+
+Frontend-neutral tensor contracts and tuning metadata.
+
+## Module Contents
+
+### Classes
+
+| Name | Description |
+|------|-------------|
+| [`BoundedTensorSpec`](#aitune-records-shapes-BoundedTensorSpec) | Describe one tensor over the shape range established by tuning. |
+
+### Functions
+
+| Name | Description |
+|------|-------------|
+| [`_validate_bound`](#aitune-records-shapes-_validate_bound) | Validate one concrete shape bound. |
+
+### API
+
+<Anchor id="aitune-records-shapes-BoundedTensorSpec">
+
+<CodeBlock links={{"aitune.records.dtypes.DType":"./dtypes.mdx#aitune-records-dtypes-DType"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.records.BoundedTensorSpec(
+    name: str,
+    dtype: aitune.records.dtypes.DType,
+    min_shape: tuple[int, ...],
+    max_shape: tuple[int, ...],
+    batch_axis: int | None = 0
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Describe one tensor over the shape range established by tuning.
+
+Minimum and maximum shapes record the concrete domain AITune validated for
+the artifact. An axis is fixed when both bounds are equal and dynamic when
+they differ. The first axis is treated as the logical batch axis by default;
+``batch_axis=None`` explicitly describes an unbatched tensor.
+
+**Parameters:**
+
+<ParamField path="name" type="str">
+Tensor name used by the executable.
+</ParamField>
+
+<ParamField path="dtype" type="DType">
+[`DType`](./dtypes.mdx#aitune-records-dtypes-DType) — Tensor element type.
+</ParamField>
+
+<ParamField path="min_shape" type="tuple[int, ...]">
+Smallest accepted tensor shape.
+</ParamField>
+
+<ParamField path="max_shape" type="tuple[int, ...]">
+Largest accepted tensor shape.
+</ParamField>
+
+<ParamField path="batch_axis" type="int | None" default="0">
+Logical batch-axis index, or ``None`` for an unbatched tensor.
+</ParamField>
+
+
+<ParamField path="batch_axis" type="int | None = 0">
+</ParamField>
+
+<ParamField path="dtype" type="DType">
+</ParamField>
+
+<ParamField path="max_batch_size" type="int | None">
+Return the largest batch size AITune selected, if known.
+</ParamField>
+
+<ParamField path="max_shape" type="tuple[int, ...]">
+</ParamField>
+
+<ParamField path="min_batch_size" type="int | None">
+Return the smallest batch size AITune selected, if known.
+</ParamField>
+
+<ParamField path="min_shape" type="tuple[int, ...]">
+</ParamField>
+
+<ParamField path="name" type="str">
+</ParamField>
+<Anchor id="aitune-records-shapes-BoundedTensorSpec-__post_init__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.records.BoundedTensorSpec.__post_init__() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Validate the tensor declaration and its concrete bounds.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-records-shapes-_validate_bound">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.records.shapes._validate_bound(
+    field_name: str,
+    shape: tuple[int, ...]
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Validate one concrete shape bound.
+
+
+</Indent>

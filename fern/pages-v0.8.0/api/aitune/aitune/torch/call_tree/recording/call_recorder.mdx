@@ -1,0 +1,301 @@
+---
+layout: overview
+slug: aitune/aitune/torch/call_tree/recording/call_recorder
+title: aitune.torch.call_tree.recording.call_recorder
+---
+
+The one process-wide active call recorder.
+
+The inspection adapters install their wrappers once, and the same wrappers serve both call-tree passes —
+structure and timing — so a wrapper cannot capture the recorder to report to. Instead it asks
+``CallRecorder.active()`` which recorder, if any, is recording, and reports the call to its ``call``
+(or calls the original unchanged when none is). Recorders activate themselves on ``__enter__`` and deactivate on
+``__exit__``. The slot is a class attribute of ``CallRecorder``, not a ``ContextVar``: calls may come from any
+thread, and all threads must see the active recorder.
+
+## Module Contents
+
+### Classes
+
+| Name | Description |
+|------|-------------|
+| [`CallRecorder`](#aitune-torch-call_tree-recording-call_recorder-CallRecorder) | A call recorder: the active one receives every wrapped call between ``__enter__`` and ``__exit__``. |
+
+### Data
+
+[`NO_RESULT`](#aitune-torch-call_tree-recording-call_recorder-NO_RESULT)
+
+### API
+
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.call_tree.recording.CallRecorder()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Abstract</Badge>
+
+A call recorder: the active one receives every wrapped call between ``__enter__`` and ``__exit__``.
+
+At most one recorder is active process-wide; the wrappers find it via ``CallRecorder.active()`` and report
+through ``call``. Subclasses implement ``begin_call``/``end_call`` and set up and tear down their
+pass in ``_start``/``_stop`` — ``StructureRecorder`` for the structure pass, ``TimingRecorder`` for the
+timing pass.
+
+The active recorder is kept in ``CallRecorder._active``, one slot shared by all subclasses. Whichever recorder
+is in it is the only recorder: ``__enter__`` raises when a second recorder enters while one is active.
+Recorders assume one thread drives the inference (AITune is single-threaded), so entering is not synchronized.
+The slot is always assigned through ``CallRecorder``, never through ``self`` or ``type(self)``, which would
+give an instance or a subclass a slot of its own.
+
+Calls from any thread reach the active recorder, but each recorder keeps one stack of open calls for all
+threads. Calls on other threads are therefore recorded correctly only when they do not overlap with calls on
+another thread, for example a worker thread that runs the model while the caller waits. Calls running on
+several threads at once get each other's calls as parents, and a call that ends while another thread's call is
+innermost stays on the stack.
+
+Wrappers report to whichever recorder is active, not to the recorder of the inspection that installed them.
+Only one call-tree inspection may therefore run at a time per process: with two at once, for example on the
+same model in two threads, calls can be recorded twice or end up in the other inspection's tree.
+
+
+<ParamField path="_active" type="CallRecorder | None = None">
+</ParamField>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-__enter__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.__enter__() -> typing.Self
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Become the active recorder and start the pass.
+
+**Raises:**
+
+- `RuntimeError`: If another call recorder is already recording.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-__exit__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.__exit__(
+    exc_type: type[BaseException] | None,
+    exc: BaseException | None,
+    tb: types.TracebackType | None
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+End the pass and deactivate, also when the recorded code raised.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-_skips_calls">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder._skips_calls() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Whether the next call needs no recording at all; checked first in ``call``, so it must be cheap.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-_start">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder._start() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Hook: set up the pass after becoming the active recorder; the default does nothing.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-_stop">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder._stop(
+    completed: bool
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Hook: tear down the pass; ``completed`` is False when the block raised. The default does nothing.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-active">
+
+<CodeBlock links={{"aitune.torch.call_tree.recording.call_recorder.CallRecorder":"#aitune-torch-call_tree-recording-call_recorder-CallRecorder"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.active() -> aitune.torch.call_tree.recording.call_recorder.CallRecorder | None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>classmethod</Badge>
+
+The recorder currently recording, or None.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-begin_call">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.begin_call(
+    label: str,
+    obj: typing.Any,
+    method: str,
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any] | None = None
+) -> typing.Any
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>abstract</Badge>
+
+Record the start of a call; return a frame to pass to ``end_call``, or None to not record it.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-call">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.call(
+    original: collections.abc.Callable[..., typing.Any],
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any],
+    label: str,
+    obj: typing.Any,
+    method: str
+) -> typing.Any
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Run ``original(*args, **kwargs)`` and report it to this recorder as one call; return its result.
+
+Exact torch containers and helpers that run a callable argument run unreported, so their callees attach
+to the caller. The rule lives here, final, so that both passes apply the same rule.
+
+**Parameters:**
+
+<ParamField path="original" type="Callable[..., Any]">
+The unwrapped method, ``obj.<method>`` before the adapter wrapped it.
+</ParamField>
+
+<ParamField path="args" type="tuple[Any, ...]">
+Positional arguments of the call.
+</ParamField>
+
+<ParamField path="kwargs" type="dict[str, Any]">
+Keyword arguments of the call.
+</ParamField>
+
+<ParamField path="label" type="str">
+The adapter's label of the call, e.g. ``root.vlm.forward``.
+</ParamField>
+
+<ParamField path="obj" type="Any">
+The object the method belongs to.
+</ParamField>
+
+<ParamField path="method" type="str">
+The method's name.
+</ParamField>
+
+**Returns:** `Any`
+
+What ``original`` returned.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-CallRecorder-end_call">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.CallRecorder.end_call(
+    frame: typing.Any,
+    result: typing.Any = NO_RESULT
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>abstract</Badge>
+
+Record the end of the call ``frame`` is for, with its return value or ``NO_RESULT`` when it raised.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-recording-call_recorder-NO_RESULT">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.call_tree.recording.call_recorder.NO_RESULT = object()
+```
+
+</CodeBlock>
+</Anchor>
+

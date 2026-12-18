@@ -1,0 +1,39 @@
+---
+layout: overview
+slug: aitune/aitune/torch/libs/exporting/patches/onnx/einsum
+title: aitune.torch.libs.exporting.patches.onnx.einsum
+---
+
+Export BF16 axis permutations that ONNX Einsum rejects below opset 28.
+
+Remove this patch when AITune exports at opset 28 or later.
+
+## Module Contents
+
+### Functions
+
+| Name | Description |
+|------|-------------|
+| [`lower_bf16_einsum_permutations`](#aitune-torch-libs-exporting-patches-onnx-einsum-lower_bf16_einsum_permutations) | Use a lossless Transpose for unary axis permutations unsupported by Einsum-12. |
+
+### API
+
+<Anchor id="aitune-torch-libs-exporting-patches-onnx-einsum-lower_bf16_einsum_permutations">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.patches.onnx.einsum.lower_bf16_einsum_permutations(
+    model: onnx_ir.Model
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Use a lossless Transpose for unary axis permutations unsupported by Einsum-12.
+
+
+</Indent>

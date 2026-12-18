@@ -1,0 +1,378 @@
+---
+layout: overview
+slug: aitune/aitune/records/artifact
+title: aitune.records.artifact
+---
+
+Portable deployment descriptions shared by tuning frontends and runtime adapters.
+
+## Module Contents
+
+### Classes
+
+| Name | Description |
+|------|-------------|
+| [`DeploymentArtifact`](#aitune-records-artifact-DeploymentArtifact) | Describe one tuned model for built-in or user-defined deployment adapters. |
+| [`ModelFiles`](#aitune-records-artifact-ModelFiles) | Describe the files and format properties of one executable model. |
+| [`RuntimeConfig`](#aitune-records-artifact-RuntimeConfig) | Preserve runtime choices independently of a deployment platform. |
+| [`TensorSample`](#aitune-records-artifact-TensorSample) | Portable values for one representative input tensor. |
+
+### API
+
+<Anchor id="aitune-records-artifact-DeploymentArtifact">
+
+<CodeBlock links={{"aitune.records.artifact.ModelFiles":"#aitune-records-artifact-ModelFiles","aitune.records.shapes.BoundedTensorSpec":"./shapes.mdx#aitune-records-shapes-BoundedTensorSpec","aitune.records.artifact.RuntimeConfig":"#aitune-records-artifact-RuntimeConfig","aitune.records.artifact.TensorSample":"#aitune-records-artifact-TensorSample"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.records.DeploymentArtifact(
+    model: aitune.records.artifact.ModelFiles,
+    inputs: tuple[aitune.records.shapes.BoundedTensorSpec, ...],
+    outputs: tuple[aitune.records.shapes.BoundedTensorSpec, ...],
+    runtime: aitune.records.artifact.RuntimeConfig,
+    sample_inputs: tuple[aitune.records.artifact.TensorSample, ...] = ()
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Describe one tuned model for built-in or user-defined deployment adapters.
+
+This record composes model files, a tensor interface, and runtime settings.
+It neither loads the model nor defines deployment-platform configuration.
+
+**Parameters:**
+
+<ParamField path="model" type="ModelFiles">
+[`ModelFiles`](#aitune-records-artifact-ModelFiles) — Model format, files, and format-specific metadata.
+</ParamField>
+
+<ParamField path="inputs" type="tuple[BoundedTensorSpec, ...]">
+`tuple[` [`BoundedTensorSpec`](./shapes.mdx#aitune-records-shapes-BoundedTensorSpec) `, ...]` — Input tensor specifications in executable order.
+</ParamField>
+
+<ParamField path="outputs" type="tuple[BoundedTensorSpec, ...]">
+`tuple[` [`BoundedTensorSpec`](./shapes.mdx#aitune-records-shapes-BoundedTensorSpec) `, ...]` — Output tensor specifications in executable order.
+</ParamField>
+
+<ParamField path="runtime" type="RuntimeConfig">
+[`RuntimeConfig`](#aitune-records-artifact-RuntimeConfig) — Runtime identifier and options selected during tuning.
+</ParamField>
+
+<ParamField path="sample_inputs" type="tuple[TensorSample, ...]" default="()">
+`tuple[` [`TensorSample`](#aitune-records-artifact-TensorSample) `, ...]` — Representative input values in executable order, when retained.
+</ParamField>
+
+
+<ParamField path="input_names" type="tuple[str, ...]">
+Return input names in executable order.
+</ParamField>
+
+<ParamField path="inputs" type="tuple[BoundedTensorSpec, ...]">
+</ParamField>
+
+<ParamField path="max_batch_size" type="int | None">
+Return the largest batch size supported by every tensor, if known.
+
+Every input and output must have a known batch axis and support batch
+size one. Differing maximums are intersected by using the smallest one.
+</ParamField>
+
+<ParamField path="model" type="ModelFiles">
+</ParamField>
+
+<ParamField path="output_names" type="tuple[str, ...]">
+Return output names in executable order.
+</ParamField>
+
+<ParamField path="outputs" type="tuple[BoundedTensorSpec, ...]">
+</ParamField>
+
+<ParamField path="runtime" type="RuntimeConfig">
+</ParamField>
+
+<ParamField path="sample_inputs" type="tuple[TensorSample, ...] = ()">
+</ParamField>
+<Anchor id="aitune-records-artifact-DeploymentArtifact-__post_init__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.records.DeploymentArtifact.__post_init__() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Require unique names within each side of the tensor interface.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-records-artifact-ModelFiles">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.records.ModelFiles(
+    format: str,
+    path: pathlib.Path,
+    additional_files: tuple[pathlib.Path, ...] = (),
+    metadata: collections.abc.Mapping[str, typing.Any] = dict()
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Describe the files and format properties of one executable model.
+
+**Parameters:**
+
+<ParamField path="format" type="str">
+Format identifier, such as ``onnx``, ``tensorrt_plan``, or ``pt2``.
+Custom formats do not require registration with AITune.
+</ParamField>
+
+<ParamField path="path" type="Path">
+Main model file opened by the runtime.
+</ParamField>
+
+<ParamField path="additional_files" type="tuple[Path, ...]" default="()">
+Required file paths relative to ``path.parent``.
+</ParamField>
+
+<ParamField path="metadata" type="Mapping[str, Any]" default="dict()">
+Format-specific properties, such as a plan's profile count.
+Producers and consumers of the format define these keys.
+</ParamField>
+
+
+<ParamField path="additional_files" type="tuple[Path, ...] = ()">
+</ParamField>
+
+<ParamField path="files" type="tuple[Path, ...]">
+Return all source paths, with the main file first.
+</ParamField>
+
+<ParamField path="format" type="str">
+</ParamField>
+
+<ParamField path="metadata" type="Mapping[str, Any] = field(default_factory=dict)">
+</ParamField>
+
+<ParamField path="path" type="Path">
+</ParamField>
+<Anchor id="aitune-records-artifact-ModelFiles-__post_init__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.records.ModelFiles.__post_init__() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Validate the format identifier and relative file layout.
+
+
+</Indent>
+<Anchor id="aitune-records-artifact-ModelFiles-export_files">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.records.ModelFiles.export_files(
+    path: str | os.PathLike[str]
+) -> pathlib.Path
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Copy the main file and its additional files to the destination.
+
+Copies directly to the destination, overwriting existing files. A copy
+failure may leave an incomplete export. The caller is responsible for
+keeping sources unchanged during copying and for staging and publishing
+the complete artifact.
+
+**Parameters:**
+
+<ParamField path="path" type="str | os.PathLike[str]">
+Destination main file. Additional files retain their relative
+paths beside it. Missing parent directories are created.
+</ParamField>
+
+**Returns:** `Path`
+
+The destination main file path.
+
+**Raises:**
+
+- `ValueError`: If export targets collide with each other or with model source files.
+- `OSError`: If directory creation or copying fails.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-records-artifact-RuntimeConfig">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.records.RuntimeConfig(
+    name: str,
+    options: collections.abc.Mapping[str, typing.Any] = dict()
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Preserve runtime choices independently of a deployment platform.
+
+**Parameters:**
+
+<ParamField path="name" type="str">
+Runtime identifier, such as ``onnxruntime`` or a user-defined name.
+</ParamField>
+
+<ParamField path="options" type="Mapping[str, Any]" default="dict()">
+Runtime settings selected during tuning. For ``onnxruntime``,
+``execution_provider`` is ``cuda`` or ``tensorrt``. Custom runtimes
+define their own option names and values; adapters interpret them.
+</ParamField>
+
+
+<ParamField path="name" type="str">
+</ParamField>
+
+<ParamField path="options" type="Mapping[str, Any] = field(default_factory=dict)">
+</ParamField>
+<Anchor id="aitune-records-artifact-RuntimeConfig-__post_init__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.records.RuntimeConfig.__post_init__() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Require a runtime identifier that adapters can dispatch on.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-records-artifact-TensorSample">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.records.TensorSample(
+    name: str,
+    shape: tuple[int, ...],
+    values: tuple[bool | int | float, ...]
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Portable values for one representative input tensor.
+
+
+<ParamField path="name" type="str">
+</ParamField>
+
+<ParamField path="shape" type="tuple[int, ...]">
+</ParamField>
+
+<ParamField path="values" type="tuple[bool | int | float, ...]">
+</ParamField>
+<Anchor id="aitune-records-artifact-TensorSample-__post_init__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.records.TensorSample.__post_init__() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Require the flattened values to match the recorded shape.
+
+
+</Indent>
+<Anchor id="aitune-records-artifact-TensorSample-from_dict">
+
+<CodeBlock links={{"aitune.records.artifact.TensorSample":"#aitune-records-artifact-TensorSample"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.records.TensorSample.from_dict(
+    data: collections.abc.Mapping[str, typing.Any]
+) -> aitune.records.artifact.TensorSample
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>classmethod</Badge>
+
+Restore representative tensor values from checkpoint state.
+
+
+</Indent>
+<Anchor id="aitune-records-artifact-TensorSample-to_dict">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.records.TensorSample.to_dict() -> dict[str, typing.Any]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return checkpoint-safe primitive values.
+
+
+</Indent>
+</Indent>

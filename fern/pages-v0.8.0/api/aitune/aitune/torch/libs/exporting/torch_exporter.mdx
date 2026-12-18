@@ -1,0 +1,204 @@
+---
+layout: overview
+slug: aitune/aitune/torch/libs/exporting/torch_exporter
+title: aitune.torch.libs.exporting.torch_exporter
+---
+
+Export modules through the flat tensor boundary with Torch Export.
+
+## Module Contents
+
+### Classes
+
+| Name | Description |
+|------|-------------|
+| [`TorchExportResult`](#aitune-torch-libs-exporting-torch_exporter-TorchExportResult) | Program and dynamic-shape rules produced by Torch Export. |
+| [`TorchExporter`](#aitune-torch-libs-exporting-torch_exporter-TorchExporter) | Export a module through AITune's flat tensor interface. |
+
+### Functions
+
+| Name | Description |
+|------|-------------|
+| [`_as_dynamic_hints`](#aitune-torch-libs-exporting-torch_exporter-_as_dynamic_hints) | Replace explicit dimensions with bounded dynamic hints while preserving shared dimensions. |
+| [`_is_constraint_violation`](#aitune-torch-libs-exporting-torch_exporter-_is_constraint_violation) | Return whether Torch Export rejected the supplied shape constraints. |
+| [`_register_dtensor_spec_as_constant`](#aitune-torch-libs-exporting-torch_exporter-_register_dtensor_spec_as_constant) | Let Torch Export trace ``DTensor.from_local`` calls made by tensor-parallel hooks. |
+
+### Data
+
+[`logger`](#aitune-torch-libs-exporting-torch_exporter-logger)
+
+### API
+
+<Anchor id="aitune-torch-libs-exporting-torch_exporter-TorchExportResult">
+
+<CodeBlock links={{"aitune.torch.libs.exporting.dynamic_shapes.TorchDynamicShapes":"./dynamic_shapes.mdx#aitune-torch-libs-exporting-dynamic_shapes-TorchDynamicShapes"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.libs.exporting.TorchExportResult(
+    exported_program: torch.export.ExportedProgram,
+    dynamic_shapes: aitune.torch.libs.exporting.dynamic_shapes.TorchDynamicShapes | None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Program and dynamic-shape rules produced by Torch Export.
+
+
+<ParamField path="dynamic_shapes" type="TorchDynamicShapes | None">
+Input constraints used for export, or None when all input dimensions are static.
+</ParamField>
+
+<ParamField path="exported_program" type="ExportedProgram">
+Program accepting flat tensors and returning user tensor results followed by
+any additional tensors required to restore input mutations.
+</ParamField>
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-torch_exporter-TorchExporter">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.libs.exporting.TorchExporter(
+    use_dynamic: bool = True,
+    strict: bool | None = None,
+    fallback_to_dynamic_hints: bool = False
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Export a module through AITune's flat tensor interface.
+
+The returned program uses the adapter's tensor order, rather than the original Python call layout.
+For ``module(x, state={"bias": bias})`` returning ``{"result": x + bias}``, its module accepts
+``(x, bias)`` and returns ``(result,)``. Backend integration must restore the Python output structure.
+Mutating modules can return additional state tensors described by the graph's forward effects specification;
+backends consume these internally to restore input changes before returning user outputs.
+
+Default tracing tries strict export, then non-strict export for modules that strict tracing cannot
+capture. Each attempt prepares fresh sample containers and an adapter; the original module is shared,
+so this does not roll back changes to module state. An explicit strict setting disables the retry.
+
+**Parameters:**
+
+<ParamField path="use_dynamic" type="bool" default="True">
+Use DYNAMIC hints to infer constraints while requiring varying axes to stay dynamic.
+If False, use named bounded dimensions; inferred dimensions with matching bounds share a dimension.
+</ParamField>
+
+<ParamField path="strict" type="bool | None" default="None">
+Select strict or non-strict export. ``None`` tries strict export first and then falls back.
+</ParamField>
+
+<ParamField path="fallback_to_dynamic_hints" type="bool" default="False">
+Retry rejected explicit constraints with bounded ``Dim.DYNAMIC`` hints.
+</ParamField>
+
+
+<Anchor id="aitune-torch-libs-exporting-torch_exporter-TorchExporter-export">
+
+<CodeBlock links={{"aitune.torch.module.sample_store.Sample":"../../module/sample_store.mdx#aitune-torch-module-sample_store-Sample","aitune.torch.module.graph_spec.GraphSpec":"../../module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.libs.exporting.torch_exporter.TorchExportResult":"#aitune-torch-libs-exporting-torch_exporter-TorchExportResult"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.TorchExporter.export(
+    module: torch.nn.Module,
+    sample: aitune.torch.module.sample_store.Sample,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    device: torch.device | str | None = None
+) -> aitune.torch.libs.exporting.torch_exporter.TorchExportResult
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Prepare a tensor-only example call and export the module.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-torch_exporter-_as_dynamic_hints">
+
+<CodeBlock links={{"aitune.torch.libs.exporting.dynamic_shapes.TorchDynamicShapes":"./dynamic_shapes.mdx#aitune-torch-libs-exporting-dynamic_shapes-TorchDynamicShapes"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.torch_exporter._as_dynamic_hints(
+    dynamic_shapes: aitune.torch.libs.exporting.dynamic_shapes.TorchDynamicShapes | None
+) -> aitune.torch.libs.exporting.dynamic_shapes.TorchDynamicShapes | None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Replace explicit dimensions with bounded dynamic hints while preserving shared dimensions.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-torch_exporter-_is_constraint_violation">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.torch_exporter._is_constraint_violation(
+    error: Exception
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return whether Torch Export rejected the supplied shape constraints.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-torch_exporter-_register_dtensor_spec_as_constant">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.torch_exporter._register_dtensor_spec_as_constant() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Let Torch Export trace ``DTensor.from_local`` calls made by tensor-parallel hooks.
+
+Export rejects the ``DTensorSpec`` these calls pass unless it is a pytree constant
+(https://github.com/pytorch/pytorch/issues/175467). The registration is process-wide and stays in place
+because the exported program needs it to run.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-torch_exporter-logger">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.torch_exporter.logger = logging.getLogger(__name__)
+```
+
+</CodeBlock>
+</Anchor>
+

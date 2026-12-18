@@ -1,0 +1,4464 @@
+---
+layout: overview
+slug: aitune/aitune/torch
+title: aitune.torch
+---
+
+Torch tuning module.
+
+## Subpackages
+
+- **[`aitune.torch.backend`](./backend/index.mdx)**
+- **[`aitune.torch.call_tree`](./call_tree/index.mdx)**
+- **[`aitune.torch.checkpoint`](./checkpoint/index.mdx)**
+- **[`aitune.torch.inspecting`](./inspecting/index.mdx)**
+- **[`aitune.torch.integrations`](./integrations/index.mdx)**
+- **[`aitune.torch.jit`](./jit/index.mdx)**
+- **[`aitune.torch.kernel_forge`](./kernel_forge/index.mdx)**
+- **[`aitune.torch.libs`](./libs/index.mdx)**
+- **[`aitune.torch.module`](./module/index.mdx)**
+- **[`aitune.torch.performance`](./performance/index.mdx)**
+- **[`aitune.torch.task`](./task/index.mdx)**
+- **[`aitune.torch.tune_strategy`](./tune_strategy/index.mdx)**
+
+## Submodules
+
+- **[`aitune.torch.artifact`](./artifact.mdx)**
+- **[`aitune.torch.config`](./config.mdx)**
+- **[`aitune.torch.dataloader`](./dataloader.mdx)**
+- **[`aitune.torch.distributed`](./distributed.mdx)**
+- **[`aitune.torch.dynamic_shapes`](./dynamic_shapes.mdx)**
+- **[`aitune.torch.module_registry`](./module_registry.mdx)**
+- **[`aitune.torch.tuning`](./tuning.mdx)**
+
+## Package Contents
+
+### Classes
+
+| Name | Description |
+|------|-------------|
+| [`BatchDim`](#aitune-torch-dynamic_shapes-BatchDim) | Dynamic dimension representing the module's logical batch size. |
+| [`CallNode`](#aitune-torch-call_tree-nodes-CallNode) | One node of the call tree. |
+| [`CallTree`](#aitune-torch-call_tree-call_tree-CallTree) | Call tree of one recording: the instrumented calls, grouped into nodes by call path, and the samples they ran on. |
+| [`Constraint`](#aitune-torch-tune_strategy-resolver-Constraint) | Describe one requirement that a tuning candidate must satisfy. |
+| [`DataLoaderFactory`](#aitune-torch-dataloader-DataLoaderFactory) | Factory for the torch DataLoader. |
+| [`DynamicDim`](#aitune-torch-dynamic_shapes-DynamicDim) | Named dynamic dimension with inclusive bounds. |
+| [`FirstWinsStrategy`](#aitune-torch-tune_strategy-first_wins_strategy-FirstWinsStrategy) | Try backends in order and stop at the first that passes the configured checks. |
+| [`LatencyBudgetStrategy`](#aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy) | Searches for max throughput while satisfying a latency budget. |
+| [`LocalTorchStorage`](#aitune-torch-checkpoint-local_torch_storage-LocalTorchStorage) | Implementation of storage that saves/loads from host machine. |
+| [`MaxThroughputStrategy`](#aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy) | Searches and selects the backend with max throughput. |
+| [`MinLatencyStrategy`](#aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy) | Searches and selects the backend with minimum latency at the smallest allowed batch size. |
+| [`Module`](#aitune-torch-module-wrapper_module-Module) | AITune module wrapper. |
+| [`ModuleFunctionKernelProfiler`](#aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler) | Attribute CUDA kernels to module-scoped ``torch.nn.functional`` calls. |
+| [`ONNXExportPatch`](#aitune-torch-libs-exporting-patches-onnx-registry-ONNXExportPatch) | Fix the ONNX export of operators that Torch cannot export. |
+| [`OneBackendStrategy`](#aitune-torch-tune_strategy-one_backend_strategy-OneBackendStrategy) | Strategy which uses just one provided backend. |
+| [`PatchedModule`](#aitune-torch-jit-patched_module-PatchedModule) | Patched module. |
+| [`PerformanceProfile`](#aitune-torch-performance-profile-PerformanceProfile) | In-memory performance profile produced by `profile`. |
+| [`PerformanceValidationMode`](#aitune-torch-tune_strategy-performance_validation-PerformanceValidationMode) | Controls eager-baseline profiling and its effect on backend selection. |
+| [`SharedWeight`](#aitune-torch-call_tree-weights-sharing-SharedWeight) | A parameter or buffer a unit holds that code outside the unit still reads, looks up the device of, or moves. |
+| [`TuneStrategy`](#aitune-torch-tune_strategy-tune_strategy-TuneStrategy) | Base class for tune strategy. |
+| [`WeightAccess`](#aitune-torch-call_tree-weights-accesses-WeightAccess) | One access to a weight: which call or code did it, and how. |
+
+### Functions
+
+| Name | Description |
+|------|-------------|
+| [`aitune_cache_dir`](#aitune-torch-config-aitune_cache_dir) | Configure cache dir location based on environment variable. |
+| [`inspect`](#aitune-torch-inspecting-inspecting-inspect) | Inspect provided callable object searching for nn.Module members executed as part of forward pass. |
+| [`load`](#aitune-torch-tuning-load) | Load the tuned module from a file. |
+| [`patch_for_jit_tuning`](#aitune-torch-jit-patcher-patch_for_jit_tuning) | Wrapper that patches torch before function execution and unpatch_torch after. |
+| [`register_onnx_export_patch`](#aitune-torch-libs-exporting-patches-onnx-registry-register_onnx_export_patch) | Register a patch, which every later ONNX export applies. |
+| [`resolve_strategy`](#aitune-torch-tune_strategy-resolver-resolve_strategy) | Declare a strategy whose backends will be resolved for each tuned module. |
+| [`save`](#aitune-torch-tuning-save) | Save the tuned module to a file. |
+| [`tune`](#aitune-torch-tuning-tune) | Tune a callable which runs inference on a pipeline or a model. |
+| [`wrap`](#aitune-torch-inspecting-wrapping-wrap) | Wrap provided modules with inspection logic. |
+
+### Data
+
+[`jit_config`](#aitune-torch-jit-config-config)
+
+### API
+
+<Anchor id="aitune-torch-dynamic_shapes-BatchDim">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.BatchDim(
+    name: str,
+    min: int,
+    max: int,
+    opt: int | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+**Bases:** [DynamicDim](#aitune-torch-dynamic_shapes-DynamicDim)
+
+Dynamic dimension representing the module's logical batch size.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-nodes-CallNode">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallPath":"#aitune-torch-call_tree-nodes-CallPath","aitune.torch.call_tree.nodes.CallSignature":"#aitune-torch-call_tree-nodes-CallSignature","aitune.torch.call_tree.nodes.Sample":"#aitune-torch-call_tree-nodes-Sample"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.CallNode(
+    path: aitune.torch.call_tree.nodes.CallPath,
+    label: str,
+    owner_class: str,
+    method: str,
+    module: torch.nn.Module | None = None,
+    total_bytes_in: int = 0,
+    total_bytes_out: int = 0,
+    signatures: list[aitune.torch.call_tree.nodes.CallSignature] = list(),
+    children: list[aitune.torch.call_tree.nodes.CallPath] = list(),
+    first_seen: int = 0,
+    inside_compiled_part: bool = False,
+    _samples: list[aitune.torch.call_tree.nodes.Sample] | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+One node of the call tree.
+
+``total_bytes_in`` and ``total_bytes_out`` measure the tensor data passed into and returned from the node's calls.
+Only tensors count, each as ``numel() * element_size()``, and a tensor passed twice in one call counts once. Tensors
+inside lists, tuples, dicts and ``ModelOutput`` count too; ``UserDict``s, such as transformers' ``BatchFeature`` and
+``BatchEncoding``, are walked into their values, and dataclass instances into their fields. Everything else counts
+as 0 bytes: numbers, strings, ``None``, and objects such as a ``DynamicCache`` or ``StaticCache``, including the
+tensors they hold. The ``signatures`` are recorded by the same walk and also list the non-tensor objects by type.
+
+**Example**
+
+&gt;&gt;&gt; node = CallNode(
+...     path=("root.forward", "root.dit_forward"),
+...     label="root.dit_forward",
+...     owner_class="Vla",
+...     method="dit_forward",
+... )
+&gt;&gt;&gt; node.path_str, node.parent_path
+('forward &gt; dit_forward', ('root.forward',))
+
+
+<ParamField path="_samples" type="list[Sample] | None = field(default=None, repr=False, compare=False)">
+</ParamField>
+
+<ParamField path="calls_per_sample" type="list[int]">
+Number of the node's calls in each sample: entry ``i`` is for ``CallTree.samples[i]``.
+
+Read from the tree's samples: 0 for a sample that made no call of the node. ``CallSignature.call_indices``
+number the calls across samples in this order.
+</ParamField>
+
+<ParamField path="children" type="list[CallPath] = field(default_factory=list)">
+Call paths of the called nodes in first-call order.
+</ParamField>
+
+<ParamField path="first_seen" type="int = 0">
+Position of the node's first call among all nodes.
+</ParamField>
+
+<ParamField path="inside_compiled_part" type="bool = False">
+Whether the call runs inside a compiled part, so the timing pass cannot time it (it
+runs compiled there). The compiled part's own call is not inside it and is timed as one call. Calls
+below a ``torch.compiler.disable``'d call inside a compiled part count as inside too: they run
+eagerly, but the timing pass does not see the disabled call, so it cannot match them to their nodes.
+</ParamField>
+
+<ParamField path="label" type="str">
+Adapter name of this call, for example ``root.vlm.model.visual.forward``.
+</ParamField>
+
+<ParamField path="method" type="str">
+Name of the called method (``forward`` for module calls).
+</ParamField>
+
+<ParamField path="module" type="Module | None = None">
+Module the method belongs to, or None for methods of plain objects.
+</ParamField>
+
+<ParamField path="owner_class" type="str">
+Class name of the object the method belongs to.
+</ParamField>
+
+<ParamField path="parent_path" type="CallPath">
+Call path of the calling node; empty for outermost calls.
+</ParamField>
+
+<ParamField path="path" type="CallPath">
+Labels of the calling chain, outermost first. Identifies the node and must not change after creation:
+``path_str`` is cached from it.
+</ParamField>
+
+<ParamField path="path_str" type="str">
+The call path in written form (``forward > dit_forward``): its call labels, outermost first.
+</ParamField>
+
+<ParamField path="signatures" type="list[CallSignature] = field(default_factory=list)">
+The distinct ``CallSignature``s of the node's calls, in first-seen order; each records the
+start-order indices of the calls that had it, so ``sum(len(s.call_indices)) == total_calls`` and every index
+appears exactly once. A signature whose calls raised has ``outputs`` None.
+</ParamField>
+
+<ParamField path="time_ms_per_sample" type="list[float] | None">
+Time of the node's timed calls in each sample, in milliseconds: entry ``i`` is for ``CallTree.samples[i]``.
+
+Read from the tree's samples: 0.0 for a sample in which the node was not timed. None when the node was never
+timed: it runs inside a compiled part, lies deeper than ``max_timing_depth``, or no replay ran it.
+
+The times come from the timing pass's replays, the calls from the structure pass. On a node the
+diverged-replay warning names, the two can describe different calls, so ``time_ms_per_sample[i] /
+calls_per_sample[i]`` is not the mean time per call there.
+</ParamField>
+
+<ParamField path="total_bytes_in" type="int = 0">
+Total tensor bytes in the arguments over all calls and recorded samples. Bytes per call:
+``total_bytes_in / total_calls``.
+</ParamField>
+
+<ParamField path="total_bytes_out" type="int = 0">
+Total tensor bytes in the results over all calls and recorded samples.
+</ParamField>
+
+<ParamField path="total_calls" type="int">
+Number of the node's calls over all samples: the sum of ``calls_per_sample``.
+</ParamField>
+
+<ParamField path="total_time_ms" type="float | None">
+Time of the node's calls over all samples, in milliseconds; None when the node was never timed.
+
+The sum of ``time_ms_per_sample``. Per call: ``total_time_ms / total_calls``.
+</ParamField>
+<Anchor id="aitune-torch-call_tree-nodes-CallNode-_tree_samples">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.Sample":"#aitune-torch-call_tree-nodes-Sample"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallNode._tree_samples() -> list[aitune.torch.call_tree.nodes.Sample]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+The tree's samples, which the per-sample values are read from.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-nodes-CallNode-calls_passing">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallNode.calls_passing(
+    name: str,
+    side: typing.Literal['inputs', 'outputs'] = 'inputs'
+) -> list[int]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+The sorted indices of the calls that passed the argument ``name`` on ``side``.
+
+Calls that raised have no outputs, so they never count for ``side="outputs"``.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-nodes-CallNode-shapes">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallNode.shapes(
+    name: str,
+    side: typing.Literal['inputs', 'outputs'] = 'inputs'
+) -> list[tuple[int, ...]]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+The distinct tensor shapes passed as the argument ``name`` on ``side``, in first-seen order.
+
+Signatures where ``name`` is missing or not a tensor are skipped.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-call_tree-CallTree">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallPath":"./call_tree/nodes.mdx#aitune-torch-call_tree-nodes-CallPath","aitune.torch.call_tree.nodes.CallNode":"./call_tree/nodes.mdx#aitune-torch-call_tree-nodes-CallNode","aitune.torch.call_tree.nodes.Sample":"./call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample","aitune.torch.call_tree.weights.accesses.WeightAccess":"./call_tree/weights/accesses.mdx#aitune-torch-call_tree-weights-accesses-WeightAccess"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.CallTree(
+    nodes: dict[aitune.torch.call_tree.nodes.CallPath, aitune.torch.call_tree.nodes.CallNode] = dict(),
+    samples: list[aitune.torch.call_tree.nodes.Sample] = list(),
+    weight_accesses: dict[str, set[aitune.torch.call_tree.weights.accesses.WeightAccess]] = dict(),
+    modules: list[tuple[str, torch.nn.Module]] = list()
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Call tree of one recording: the instrumented calls, grouped into nodes by call path, and the samples they ran on.
+
+A sample is one inference the structure pass records; for ``inspect``, one item of its dataset. Each ``Sample``
+holds its own calls and times, and every node reads its per-sample values from them: entry ``i`` of
+``calls_per_sample`` and ``time_ms_per_sample`` is for ``samples[i]``.
+
+**Example**
+
+Two samples, in each of which ``root.forward`` calls the DiT five times:
+
+&gt;&gt;&gt; outer = CallNode(
+...     path=("root.forward",),
+...     label="root.forward",
+...     owner_class="Vla",
+...     method="forward",
+... )
+&gt;&gt;&gt; dit_module = nn.Linear(2, 2)
+&gt;&gt;&gt; dit = CallNode(
+...     path=("root.forward", "root.dit.forward"),
+...     label="root.dit.forward",
+...     owner_class="Dit",
+...     method="forward",
+...     module=dit_module,
+...     first_seen=1,
+... )
+&gt;&gt;&gt; outer.children.append(dit.path)
+&gt;&gt;&gt; samples = [
+...     Sample(calls=&#123;outer.path: 1, dit.path: 5&#125;, time_ms=&#123;outer.path: 15.0, dit.path: 12.5&#125;)
+...     for _ in range(2)
+... ]
+&gt;&gt;&gt; tree = CallTree(nodes=&#123;n.path: n for n in (outer, dit)&#125;, samples=samples)
+&gt;&gt;&gt; [n.path_str for n in tree.roots], tree.total_time_ms
+(['forward'], 30.0)
+&gt;&gt;&gt; [n.path_str for n in tree.descendants(outer)]
+['forward &gt; dit.forward']
+&gt;&gt;&gt; dit.calls_per_sample
+[5, 5]
+&gt;&gt;&gt; [(n.path_str, n.total_calls) for n in tree.find("dit")]
+[('forward &gt; dit.forward', 10)]
+&gt;&gt;&gt; [n.path_str for n in tree.nodes_of(dit_module)]
+['forward &gt; dit.forward']
+
+
+<ParamField path="modules" type="list[tuple[str, Module]] = field(default_factory=list)">
+Label prefix and module for every instrumented module, used for parameter names and sizes.
+</ParamField>
+
+<ParamField path="nodes" type="dict[CallPath, CallNode] = field(default_factory=dict)">
+All nodes by call path.
+</ParamField>
+
+<ParamField path="roots" type="list[CallNode]">
+Outermost nodes in first-call order.
+</ParamField>
+
+<ParamField path="samples" type="list[Sample] = field(default_factory=list)">
+The recorded samples in order, filled by the structure pass. The constructor gives every node this
+list, so modify it in place rather than reassigning it; a node added to ``nodes`` later does not see it.
+</ParamField>
+
+<ParamField path="total_time_ms" type="float">
+Time of all outermost calls over all recorded samples; nodes with no timed calls do not count.
+</ParamField>
+
+<ParamField path="weight_accesses" type="dict[str, set[WeightAccess]] = field(default_factory=dict)">
+For each parameter or buffer (by weight name: its object path, e.g.
+``vlm.lm_head.weight``; a tied weight appears under each of its names), the ``WeightAccess`` records of
+accesses to it: reads, device checks and moves. Names stay valid when ``.to()`` or casts replace the
+tensors.
+</ParamField>
+<Anchor id="aitune-torch-call_tree-call_tree-CallTree-__post_init__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallTree.__post_init__() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Give every node the tree's ``samples`` list, from which it reads its per-sample values.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-call_tree-CallTree-copy">
+
+<CodeBlock links={{"aitune.torch.call_tree.call_tree.CallTree":"#aitune-torch-call_tree-call_tree-CallTree"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallTree.copy() -> aitune.torch.call_tree.call_tree.CallTree
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+A snapshot of the tree: mutable containers are copied, immutable values shared.
+
+The copy has new nodes reading new ``Sample`` objects, so later writes, such as a timing pass's times or
+``synchronize_call_tree``'s values, don't reach this tree. Copied: each node's ``children`` and
+``signatures`` (with their ``inputs``/``outputs`` dicts and ``call_indices``), each sample's ``inputs``,
+``calls`` and ``time_ms``, the per-weight ``WeightAccess`` sets and the ``modules`` list. Shared: the
+``nn.Module``s, the leaves (``Leaf``/``TensorLeaf`` are frozen) and the ``WeightAccess`` records
+(``NamedTuple``s).
+
+Example:
+    &gt;&gt;&gt; node = CallNode(path=("m.forward",), label="m.forward", owner_class="M", method="forward")
+    &gt;&gt;&gt; tree = CallTree(nodes=&#123;("m.forward",): node&#125;, samples=[Sample()])
+    &gt;&gt;&gt; copied = tree.copy()
+    &gt;&gt;&gt; copied.samples[0].time_ms[("m.forward",)] = 1.0
+    &gt;&gt;&gt; copied.nodes[("m.forward",)].total_time_ms, tree.nodes[("m.forward",)].total_time_ms
+    (1.0, None)
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-call_tree-CallTree-descendants">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallNode":"./call_tree/nodes.mdx#aitune-torch-call_tree-nodes-CallNode"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallTree.descendants(
+    node: aitune.torch.call_tree.nodes.CallNode
+) -> list[aitune.torch.call_tree.nodes.CallNode]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+All nodes below ``node``.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-call_tree-CallTree-find">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallNode":"./call_tree/nodes.mdx#aitune-torch-call_tree-nodes-CallNode"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallTree.find(
+    text: str
+) -> list[aitune.torch.call_tree.nodes.CallNode]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Nodes whose label contains ``text``, in first-call order.
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-call_tree-CallTree-nodes_of">
+
+<CodeBlock links={{"aitune.torch.call_tree.nodes.CallNode":"./call_tree/nodes.mdx#aitune-torch-call_tree-nodes-CallNode"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallTree.nodes_of(
+    module: torch.nn.Module,
+    method: str = 'forward'
+) -> list[aitune.torch.call_tree.nodes.CallNode]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Nodes recorded for calls of ``module.<method>``.
+
+A node is one chain of callers, so a module called from one place has one node, however often it ran there.
+A module called from several places (e.g. an LLM used by both ``prefill`` and ``generate``) has one node per
+place.
+
+Matching is by object identity (``node.module is module``), not by label, so a module that is reachable under
+several names (e.g. a tied embedding) is found under whichever name was recorded.
+
+**Parameters:**
+
+<ParamField path="module" type="nn.Module">
+The module object that was recorded. After ``ait.wrap`` the attribute holds the wrapper instead,
+which matches nothing; pass a reference to the original module.
+</ParamField>
+
+<ParamField path="method" type="str" default="'forward'">
+Name of the recorded method.
+</ParamField>
+
+**Returns:** `list[` [`CallNode`](./call_tree/nodes.mdx#aitune-torch-call_tree-nodes-CallNode) `]`
+
+The matching nodes in first-call order; empty if the module was not recorded. Methods of objects that
+
+
+</Indent>
+<Anchor id="aitune-torch-call_tree-call_tree-CallTree-to_dict">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.CallTree.to_dict() -> dict[str, typing.Any]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+The call tree as plain JSON data, for tools that read it without torch or aitune.
+
+Node values are totals over all calls and samples: divide by ``total_calls`` for per call;
+``calls_per_sample`` gives the per-sample counts.
+
+**Example**
+
+&gt;&gt;&gt; node = CallNode(
+...     path=("root.forward", "root.dit.forward"),
+...     label="root.dit.forward",
+...     owner_class="Dit",
+...     method="forward",
+...     first_seen=1,
+... )
+&gt;&gt;&gt; outer = CallNode(path=("root.forward",), label="root.forward", owner_class="Vla", method="forward")
+&gt;&gt;&gt; tree = CallTree(nodes=&#123;n.path: n for n in (outer, node)&#125;)
+&gt;&gt;&gt; exported = tree.to_dict()["nodes"][1]
+&gt;&gt;&gt; exported["call_path"], exported["owner_class"]
+('forward &gt; dit.forward', 'Dit')
+&gt;&gt;&gt; exported["call_path"].rpartition(" &gt; ")[2].rpartition(".")
+('dit', '.', 'forward')
+
+**Returns:** `dict[str, Any]`
+
+A dict of str, int, float, list and dict values with these keys:
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-tune_strategy-resolver-Constraint">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.Constraint()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** `BaseModel`
+
+Describe one requirement that a tuning candidate must satisfy.
+
+
+<ParamField path="metric" type="Objective">
+</ParamField>
+
+<ParamField path="model_config" type="= ConfigDict(frozen=True, extra='forbid')">
+</ParamField>
+
+<ParamField path="relation" type="Relation">
+</ParamField>
+
+<ParamField path="unit" type="Unit = 'ms'">
+</ParamField>
+
+<ParamField path="value" type="PositiveFloat">
+</ParamField>
+<Anchor id="aitune-torch-tune_strategy-resolver-Constraint-_metric_and_unit_validation">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Constraint._metric_and_unit_validation() -> typing.Self
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Only 'latency' metric with 'ms' unit is supported for now.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-resolver-Constraint-max_latency_ms">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Constraint.max_latency_ms(
+    milliseconds: float
+) -> typing.Self
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>classmethod</Badge>
+
+Require latency to be no greater than ``milliseconds``.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-dataloader-DataLoaderFactory">
+
+<CodeBlock links={{"aitune.torch.dataloader.DatasetLike":"#aitune-torch-dataloader-DatasetLike"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.DataLoaderFactory(
+    dataset: aitune.torch.dataloader.DatasetLike,
+    collate_fn: collections.abc.Callable | None = None,
+    num_workers: int = 0
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Factory for the torch DataLoader.
+
+We need samples with required batch sizes thus we create a DataLoader on
+demand during tuning, validation or benchmarking.
+
+If you need custom collate function you can pass it to the constructor.
+By default we use default_data_collator that is based on transformers default
+collator with additional support for strings and lists.
+
+NOTE: A batch of strings is a list. (Tokenization might be done using huggingface datasets and mapping functionality)
+
+More customization can be done by extending DataLoaderFactory and overriding
+create_dataloader method.
+
+
+<ParamField path="collate_fn" type="Callable | None = collate_fn or default_data_collator">
+</ParamField>
+<Anchor id="aitune-torch-dataloader-DataLoaderFactory-create_dataloader">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.DataLoaderFactory.create_dataloader(
+    batch_size: int
+) -> torch.utils.data.DataLoader
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Create a DataLoader from the configuration.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-dynamic_shapes-DynamicDim">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.DynamicDim(
+    name: str,
+    min: int,
+    max: int,
+    opt: int | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Named dynamic dimension with inclusive bounds.
+
+
+<ParamField path="max" type="int">
+</ParamField>
+
+<ParamField path="min" type="int">
+</ParamField>
+
+<ParamField path="name" type="str">
+</ParamField>
+
+<ParamField path="opt" type="int | None = None">
+</ParamField>
+<Anchor id="aitune-torch-dynamic_shapes-DynamicDim-__post_init__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.DynamicDim.__post_init__() -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Validate the dimension name and bounds.
+
+
+</Indent>
+<Anchor id="aitune-torch-dynamic_shapes-DynamicDim-to_dict">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.DynamicDim.to_dict() -> dict[str, typing.Any]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Convert the dynamic dimension to a serializable dictionary.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-tune_strategy-first_wins_strategy-FirstWinsStrategy">
+
+<CodeBlock links={{"aitune.torch.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.FirstWinsStrategy(
+    backends: list[aitune.torch.backend.Backend],
+    kwargs = {}
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** [PerformanceValidationMixin](./tune_strategy/mixin/performance_validation_mixin.mdx#aitune-torch-tune_strategy-mixin-performance_validation_mixin-PerformanceValidationMixin), [MultiBackendStrategy](./tune_strategy/multi_backend_strategy.mdx#aitune-torch-tune_strategy-multi_backend_strategy-MultiBackendStrategy)
+
+Try backends in order and stop at the first that passes the configured checks.
+
+Backend order is a fallback policy, not a measured performance ranking. The
+caller supplies candidates directly or obtains them from the dynamic resolver.
+
+
+<Anchor id="aitune-torch-tune_strategy-first_wins_strategy-FirstWinsStrategy-_describe_parts">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.FirstWinsStrategy._describe_parts() -> list[str]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Returns the parts of the description.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-first_wins_strategy-FirstWinsStrategy-_tune">
+
+<CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore","aitune.torch.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.FirstWinsStrategy._tune(
+    module: torch.nn.Module,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    device: torch.device,
+    cache_dir: pathlib.Path
+) -> aitune.torch.backend.Backend
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tune a torch module with the provided graph specification and samples.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-first_wins_strategy-FirstWinsStrategy-to_json_dict">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.FirstWinsStrategy.to_json_dict() -> dict[str, typing.Any]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Returns config dict for first wins strategy.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.LatencyBudgetStrategy(
+    latency_budget_ms: float,
+    args = (),
+    kwargs = {}
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** [ProfilingTuneStrategy](./tune_strategy/profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-ProfilingTuneStrategy)
+
+Searches for max throughput while satisfying a latency budget.
+
+Each backend is profiled across the configured batch-size sweep. For each backend,
+the strategy keeps only batch sizes whose mean latency is less than or equal to
+``latency_budget_ms``, then uses the highest-throughput remaining batch size as
+that backend's score. The selected backend is the one with maximum throughput
+among all latency-compliant candidates.
+
+TorchEager is profiled as a performance-validation baseline when validation is enabled.
+If no user-provided backend satisfies the latency budget, the strategy raises.
+
+
+<ParamField path="_description">
+</ParamField>
+
+<ParamField path="_metric_label" type="= 'throughput'">
+</ParamField>
+
+<ParamField path="_metric_unit" type="= 'samples/s'">
+</ParamField>
+
+<ParamField path="_title" type="= 'Latency Budget Strategy'">
+</ParamField>
+
+<ParamField path="_value_fmt" type="= '.2f'">
+</ParamField>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_describe_parts">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LatencyBudgetStrategy._describe_parts() -> list[str]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_get_profiling_config">
+
+<CodeBlock links={{"aitune.torch.task.profiling.ProfilingConfig":"./task/profiling/config.mdx#aitune-torch-task-profiling-config-ProfilingConfig"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LatencyBudgetStrategy._get_profiling_config(
+    batching: bool,
+    min_batch_size: int,
+    max_batch_size: int
+) -> aitune.torch.task.profiling.ProfilingConfig
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_is_better">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult":"./tune_strategy/profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-BackendProfilingResult"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LatencyBudgetStrategy._is_better(
+    result: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult,
+    other: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_measure">
+
+<CodeBlock links={{"aitune.torch.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend","aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore","aitune.torch.task.profiling.ProfilingConfig":"./task/profiling/config.mdx#aitune-torch-task-profiling-config-ProfilingConfig","aitune.torch.tune_strategy.latency_budget_strategy.LatencyBudgetProfilingResult":"#aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetProfilingResult"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LatencyBudgetStrategy._measure(
+    backend: aitune.torch.backend.Backend,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    profiling_cfg: aitune.torch.task.profiling.ProfilingConfig
+) -> aitune.torch.tune_strategy.latency_budget_strategy.LatencyBudgetProfilingResult
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Profiles the backend and returns the max-throughput result within the latency budget.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_resolve_winner">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.profiling_tune_strategy._TuneCandidate":"./tune_strategy/profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-_TuneCandidate"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LatencyBudgetStrategy._resolve_winner(
+    best: aitune.torch.tune_strategy.profiling_tune_strategy._TuneCandidate | None
+) -> aitune.torch.tune_strategy.profiling_tune_strategy._TuneCandidate
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-_speedup">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult":"./tune_strategy/profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-BackendProfilingResult"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LatencyBudgetStrategy._speedup(
+    result: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult,
+    baseline_result: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-latency_budget_strategy-LatencyBudgetStrategy-to_json_dict">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LatencyBudgetStrategy.to_json_dict() -> dict[str, typing.Any]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Returns config dict for the strategy.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-checkpoint-local_torch_storage-LocalTorchStorage">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.LocalTorchStorage(
+    base_folder: str | pathlib.Path = 'checkpoints',
+    compress_checkpoint: bool = True,
+    overwrite_checkpoint_on_tune: bool = True,
+    remove_checkpoint_after_tune: bool = False,
+    sha_type: typing.Literal['256', '512'] = '256'
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** [Storage](./checkpoint/storage.mdx#aitune-torch-checkpoint-storage-Storage)
+
+Implementation of storage that saves/loads from host machine.
+
+
+<ParamField path="base_folder" type="= Path(base_folder)">
+</ParamField>
+<Anchor id="aitune-torch-checkpoint-local_torch_storage-LocalTorchStorage-_get_target_folder_path">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.LocalTorchStorage._get_target_folder_path(
+    path: str | pathlib.Path
+) -> pathlib.Path
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Get the target folder path.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.MaxThroughputStrategy()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** [ProfilingTuneStrategy](./tune_strategy/profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-ProfilingTuneStrategy)
+
+Searches and selects the backend with max throughput.
+
+TorchEager is profiled in _pre_tune as a throughput baseline unless performance validation is disabled
+(not injected into the backends list). In enabled mode, the strategy falls back to TorchEager when no
+user-provided backend beats it. In diagnostic or disabled mode, the best user-provided backend wins,
+and the strategy raises if all user backends fail.
+
+Callers either supply candidates explicitly or use ``resolve_strategy()`` to
+select and configure candidates for each module.
+
+
+<ParamField path="_description">
+</ParamField>
+
+<ParamField path="_metric_label" type="= 'throughput'">
+</ParamField>
+
+<ParamField path="_metric_unit" type="= 'samples/s'">
+</ParamField>
+
+<ParamField path="_title" type="= 'Max Throughput Strategy'">
+</ParamField>
+
+<ParamField path="_value_fmt" type="= '.2f'">
+</ParamField>
+<Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy-_is_better">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult":"./tune_strategy/profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-BackendProfilingResult"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MaxThroughputStrategy._is_better(
+    result: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult,
+    other: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy-_measure">
+
+<CodeBlock links={{"aitune.torch.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend","aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore","aitune.torch.task.profiling.ProfilingConfig":"./task/profiling/config.mdx#aitune-torch-task-profiling-config-ProfilingConfig","aitune.torch.tune_strategy.max_throughput_strategy.MaxThroughputProfilingResult":"#aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputProfilingResult"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MaxThroughputStrategy._measure(
+    backend: aitune.torch.backend.Backend,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    profiling_cfg: aitune.torch.task.profiling.ProfilingConfig
+) -> aitune.torch.tune_strategy.max_throughput_strategy.MaxThroughputProfilingResult
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Profiles the backend and returns throughput with the selected batch size.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-max_throughput_strategy-MaxThroughputStrategy-_speedup">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult":"./tune_strategy/profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-BackendProfilingResult"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MaxThroughputStrategy._speedup(
+    result: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult,
+    baseline_result: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.MinLatencyStrategy(
+    args = (),
+    kwargs = {}
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** [ProfilingTuneStrategy](./tune_strategy/profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-ProfilingTuneStrategy)
+
+Searches and selects the backend with minimum latency at the smallest allowed batch size.
+
+TorchEager is profiled in _pre_tune as a latency baseline unless performance validation is disabled
+(not injected into the backends list). In enabled mode, the strategy falls back to TorchEager when no
+user-provided backend beats it. In diagnostic or disabled mode, the best user-provided backend wins,
+and the strategy raises if all user backends fail.
+
+
+<ParamField path="_description">
+</ParamField>
+
+<ParamField path="_metric_label" type="= 'latency'">
+</ParamField>
+
+<ParamField path="_metric_unit" type="= 'ms'">
+</ParamField>
+
+<ParamField path="_title" type="= 'Min Latency Strategy'">
+</ParamField>
+
+<ParamField path="_value_fmt" type="= '.3f'">
+</ParamField>
+<Anchor id="aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy-_get_profiling_config">
+
+<CodeBlock links={{"aitune.torch.task.profiling.ProfilingConfig":"./task/profiling/config.mdx#aitune-torch-task-profiling-config-ProfilingConfig"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MinLatencyStrategy._get_profiling_config(
+    batching: bool,
+    min_batch_size: int,
+    max_batch_size: int
+) -> aitune.torch.task.profiling.ProfilingConfig
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy-_is_better">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult":"./tune_strategy/profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-BackendProfilingResult"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MinLatencyStrategy._is_better(
+    result: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult,
+    other: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy-_measure">
+
+<CodeBlock links={{"aitune.torch.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend","aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore","aitune.torch.task.profiling.ProfilingConfig":"./task/profiling/config.mdx#aitune-torch-task-profiling-config-ProfilingConfig","aitune.torch.tune_strategy.min_latency_strategy.MinLatencyProfilingResult":"#aitune-torch-tune_strategy-min_latency_strategy-MinLatencyProfilingResult"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MinLatencyStrategy._measure(
+    backend: aitune.torch.backend.Backend,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    profiling_cfg: aitune.torch.task.profiling.ProfilingConfig
+) -> aitune.torch.tune_strategy.min_latency_strategy.MinLatencyProfilingResult
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Profile the backend at the smallest allowed batch size and return latency.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-min_latency_strategy-MinLatencyStrategy-_speedup">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult":"./tune_strategy/profiling_tune_strategy.mdx#aitune-torch-tune_strategy-profiling_tune_strategy-BackendProfilingResult"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.MinLatencyStrategy._speedup(
+    result: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult,
+    baseline_result: aitune.torch.tune_strategy.profiling_tune_strategy.BackendProfilingResult
+) -> float
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-module-wrapper_module-Module">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.resolver.StrategyOption":"./tune_strategy/resolver.mdx#aitune-torch-tune_strategy-resolver-StrategyOption","aitune.torch.module.wrapper_module.StrategyList":"#aitune-torch-module-wrapper_module-StrategyList","aitune.torch.module.wrapper_module.StrategyMap":"#aitune-torch-module-wrapper_module-StrategyMap","aitune.torch.dynamic_shapes.DynamicShapes":"./dynamic_shapes.mdx#aitune-torch-dynamic_shapes-DynamicShapes"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.Module(
+    module: torch.nn.Module,
+    name: str | None = None,
+    strategy: aitune.torch.tune_strategy.resolver.StrategyOption | None = None,
+    strategies: aitune.torch.module.wrapper_module.StrategyList | aitune.torch.module.wrapper_module.StrategyMap | None = None,
+    dynamic_shapes: aitune.torch.dynamic_shapes.DynamicShapes | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** `CallableObjectProxy`
+
+AITune module wrapper.
+
+This class wraps a torch module and provides tuning functionality.
+The module can be in 3 different states:
+- `passthrough`: the module is not tuned, and will behave identically to the original module.
+- `recording`: the module records samples and detects multi-graphs, this is a necessary step before tuning.
+- `tuned`: the module is tuned and uses underlying tuned module.
+
+You can go from passthrough and recording with `enablePassthrough` and `enableRecording` methods.
+
+You can go from tuned to passthrough/recording only if the force flag is True - then the module will be reset.
+
+This wrapper can be used in place of a torch module, and will behave identically to the original module.
+
+Example:
+    &gt;&gt;&gt; model = torch.nn.Linear(10, 10)
+    &gt;&gt;&gt; model = Module(model, "name")
+
+
+<ParamField path="DYNAMIC_SHAPES_KEY" type="= 'dynamic_shapes'">
+</ParamField>
+
+<ParamField path="KEPT_ON_DEVICE_KEY" type="= 'kept_on_device'">
+</ParamField>
+
+<ParamField path="NAME_KEY" type="= 'name'">
+</ParamField>
+
+<ParamField path="TUNED_MODULE_KEY" type="= 'tuned_module'">
+</ParamField>
+
+<ParamField path="TYPE_KEY" type="= 'type'">
+</ParamField>
+
+<ParamField path="_current_forward_hooks" type="= module._forward_hooks">
+</ParamField>
+
+<ParamField path="_current_forward_pre_hooks" type="= module._forward_pre_hooks">
+</ParamField>
+
+<ParamField path="_self_device" type="= get_module_device(module) or torch.device('cpu')">
+</ParamField>
+
+<ParamField path="_self_name">
+</ParamField>
+
+<ParamField path="_self_orig_forward" type="= module.forward">
+</ParamField>
+
+<ParamField path="_self_proxy_forward" type="Callable = wrapt.decorator(self._forward)(module.forward)">
+</ParamField>
+
+<ParamField path="_self_state" type="= ModuleState.INIT">
+</ParamField>
+
+<ParamField path="cache_dir" type="Path">
+Get the module cache directory.
+</ParamField>
+
+<ParamField path="device" type="device | None">
+Get the device of the module.
+</ParamField>
+
+<ParamField path="graph_specs" type="list[GraphSpec]">
+Multi-graphs of the module.
+</ParamField>
+
+<ParamField path="module">
+Get the backends of the module.
+</ParamField>
+
+<ParamField path="name" type="str">
+Get the name of the module.
+</ParamField>
+
+<ParamField path="state" type="ModuleState">
+Get the state of the module.
+</ParamField>
+<Anchor id="aitune-torch-module-wrapper_module-Module-__getitem__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module.__getitem__(
+    key: typing.Any
+) -> typing.Any
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Delegate __getitem__ calls to the wrapped module.
+
+This allows the proxy to handle indexing operations on the wrapped module,
+which is particularly useful for Sequential modules and other indexable modules.
+
+**Parameters:**
+
+<ParamField path="key" type="Any">
+The index or key to use for accessing the wrapped module.
+</ParamField>
+
+**Returns:** `Any`
+
+The result of accessing the wrapped module with the given key.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_activate_wrapper">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._activate_wrapper()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_create_graph_cache_dir">
+
+<CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._create_graph_cache_dir(
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec
+) -> pathlib.Path
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Create a cache directory for the graph.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_deactivate_wrapper">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._deactivate_wrapper()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_deploy_wrapper">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._deploy_wrapper(
+    device: torch.device | None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_forward">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._forward(
+    wrapped,
+    instance,
+    args,
+    kwargs
+) -> typing.Any
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Calls one of the wrappers depending on the module state.
+
+Before calling a particular wrapper, the forward method is restored so that we
+avoid infinite recursion. After the implementation handles the call forward is
+restored back to point to this _forward to intercept subsequent calls.
+
+**Parameters:**
+
+<ParamField path="wrapped">
+The wrapped module.
+</ParamField>
+
+<ParamField path="instance">
+The instance of the module.
+</ParamField>
+
+<ParamField path="args">
+The arguments to pass to the module.
+</ParamField>
+
+<ParamField path="kwargs">
+The keyword arguments to pass to the module.
+</ParamField>
+
+**Returns:** `Any`
+
+The result of the call.
+
+<Note>
+
+Method signature contains wrapped, instance - this is required by wrapt.decorator.
+
+</Note>
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_get_strategies_for_graph_specs">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.resolver.StrategyOption":"./tune_strategy/resolver.mdx#aitune-torch-tune_strategy-resolver-StrategyOption","aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.tune_strategy.tune_strategy.TuneStrategy":"./tune_strategy/tune_strategy.mdx#aitune-torch-tune_strategy-tune_strategy-TuneStrategy"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._get_strategies_for_graph_specs(
+    strategy: aitune.torch.tune_strategy.resolver.StrategyOption | None,
+    graph_specs: list[aitune.torch.module.graph_spec.GraphSpec],
+    dry_run: bool
+) -> list[aitune.torch.tune_strategy.tune_strategy.TuneStrategy]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Returns strategies for given graph specs.
+
+Module level strategies (list/dict) take precedence over provided strategy.
+The function checks if there is sufficient strategies (list/dict).
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_handle_backend_added_hooks">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._handle_backend_added_hooks()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Handle new hooks if added by a backend.
+
+Before tuning hooks are cleared (empty OrderedDict). If there are new hooks added by a backend,
+they should be added to the existing ones but before the original hooks so that application layer hooks
+(like HF post processing hooks) are called after the backend hooks.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_module_cache_dir">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._module_cache_dir() -> pathlib.Path
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return the cache directory identified by the configured module name.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_proxy_forward">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._proxy_forward()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Proxy the forward calls.
+
+We need to re-enable hooks, so that they will be called before and after proxied forward.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_reset">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._reset()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Resets the module to initial state.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_restore_original_forward">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._restore_original_forward()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Restore the original forward and hooks.
+
+We need to disable hooks, otherwise they will be called twice.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-_setup_strategies">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.resolver.StrategyOption":"./tune_strategy/resolver.mdx#aitune-torch-tune_strategy-resolver-StrategyOption","aitune.torch.module.wrapper_module.StrategyList":"#aitune-torch-module-wrapper_module-StrategyList","aitune.torch.module.wrapper_module.StrategyMap":"#aitune-torch-module-wrapper_module-StrategyMap"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module._setup_strategies(
+    strategy: aitune.torch.tune_strategy.resolver.StrategyOption | None,
+    strategies: aitune.torch.module.wrapper_module.StrategyList | aitune.torch.module.wrapper_module.StrategyMap | None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Sets up strategy or strategy_map or strategy_list depending on input args.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-activate">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module.activate()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Activates the module backends.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-artifact">
+
+<CodeBlock links={{"aitune.records.DeploymentArtifact":"../records/artifact.mdx#aitune-records-artifact-DeploymentArtifact"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module.artifact() -> aitune.records.DeploymentArtifact
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return the artifact produced by this tuned module.
+
+**Returns:** [`DeploymentArtifact`](../records/artifact.mdx#aitune-records-artifact-DeploymentArtifact)
+
+The module's deployable artifact.
+
+**Raises:**
+
+- `RuntimeError`: If the module has not been tuned or cannot map to one artifact.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-deactivate">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module.deactivate()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Deactivates the module backends.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-enable_passthrough">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module.enable_passthrough(
+    force: bool = False
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Enables passthrough mode.
+
+**Parameters:**
+
+<ParamField path="force" type="bool" default="False">
+if True, force the module to be in the passthrough mode.
+</ParamField>
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-enable_recording">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module.enable_recording(
+    force: bool = False
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Enables recording mode.
+
+**Parameters:**
+
+<ParamField path="force" type="bool" default="False">
+if True, force the module to be in the recording mode.
+</ParamField>
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-from_dict">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module.from_dict(
+    module: torch.nn.Module,
+    state_dict: dict,
+    device: torch.device | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>staticmethod</Badge>
+
+Create a wrapper module from a state dictionary.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-is_state_dict_valid">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module.is_state_dict_valid(
+    state_dict: dict
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>staticmethod</Badge>
+
+Check if the state dictionary has a wrapper module.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-set_proxy_forward">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module.set_proxy_forward(
+    forward: collections.abc.Callable
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Install ``forward`` as the wrapped module's ``forward``; the wrapper reinstalls it after every call.
+
+**Parameters:**
+
+<ParamField path="forward" type="Callable">
+The forward to proxy calls through between calls to the wrapper.
+</ParamField>
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-to_dict">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module.to_dict(
+    args = (),
+    destination = None,
+    prefix = '',
+    keep_vars = False
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Convert the wrapper module to a state dictionary.
+
+The method follows torch.state_dict format so that it could be called recursively from torch.nn.Module.state_dict.
+The name of the function follows aitune convention of from/to dict. Special alias is created to match torch
+convention i.e. state_dict.
+
+
+</Indent>
+<Anchor id="aitune-torch-module-wrapper_module-Module-tune">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.resolver.StrategyOption":"./tune_strategy/resolver.mdx#aitune-torch-tune_strategy-resolver-StrategyOption"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.Module.tune(
+    device: str | torch.device | None = None,
+    strategy: aitune.torch.tune_strategy.resolver.StrategyOption | None = None,
+    dry_run: bool = False
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tunes the module.
+
+**Parameters:**
+
+<ParamField path="device" type="str | torch.device | None" default="None">
+the device to use for tuning
+</ParamField>
+
+<ParamField path="strategy" type="StrategyOption | None" default="None">
+[`StrategyOption`](./tune_strategy/resolver.mdx#aitune-torch-tune_strategy-resolver-StrategyOption) `| None` — the tuning strategy to use
+</ParamField>
+
+<ParamField path="dry_run" type="bool" default="False">
+if True, only dry run the tuning
+</ParamField>
+
+<Note>
+
+if module has already defined strategy/strategies those will take precedence over the provided one.
+
+</Note>
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.ModuleFunctionKernelProfiler(
+    function_names: set[str] | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Attribute CUDA kernels to module-scoped ``torch.nn.functional`` calls.
+
+The profiler temporarily instruments module ``forward`` methods and PyTorch
+functional calls, then combines those regions with PyTorch Profiler events.
+It returns kernel-level timing rows and, optionally, the distinct inputs
+observed for selected functional calls.
+
+
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler-_collects_function_data">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.ModuleFunctionKernelProfiler._collects_function_data(
+    func_name: str
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return whether sample data should be collected for the function.
+
+
+</Indent>
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler-_initialize">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.ModuleFunctionKernelProfiler._initialize()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Initialize the module function kernel profiler.
+
+
+</Indent>
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler-_match_events_with_data">
+
+<CodeBlock links={{"aitune.torch.kernel_forge.module_function_kernel_profiler._ProfilingItem":"#aitune-torch-kernel_forge-module_function_kernel_profiler-_ProfilingItem","aitune.torch.kernel_forge.module_function_kernel_profiler.FunctionData":"#aitune-torch-kernel_forge-module_function_kernel_profiler-FunctionData"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.ModuleFunctionKernelProfiler._match_events_with_data(
+    function_events: list[torch.autograd.profiler.FunctionEvent],
+    named_modules: list[tuple[str, torch.nn.Module]]
+) -> tuple[list[aitune.torch.kernel_forge.module_function_kernel_profiler._ProfilingItem], dict[str, aitune.torch.kernel_forge.module_function_kernel_profiler.FunctionData]]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Match the profiler function events with data.
+
+It uses profiler data, specifically kernels attribute TO filter function events. Next it walks through
+`cpu_parent` property to find the nearest parent label that starts with the module or function prefix.
+
+
+</Indent>
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler-_record_functional_calls">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.ModuleFunctionKernelProfiler._record_functional_calls(
+    module = F
+) -> collections.abc.Generator[None, None, None]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Context manager to patch the Torch functional calls.
+
+**Parameters:**
+
+<ParamField path="module" default="F">
+The functional module to patch.
+</ParamField>
+
+
+</Indent>
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler-_record_module_forwards">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.ModuleFunctionKernelProfiler._record_module_forwards(
+    named_modules: collections.abc.Iterable[tuple[str, torch.nn.Module]]
+) -> collections.abc.Generator[None, None, None]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Context manager to patch the module forwards.
+
+The module stack is used to track the current module hierarchy.
+The module sentinel is used to label the module forward calls for profiling.
+
+**Parameters:**
+
+<ParamField path="named_modules" type="Iterable[tuple[str, nn.Module]]">
+The named modules to patch.
+</ParamField>
+
+
+</Indent>
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler-_rewrite_func_data">
+
+<CodeBlock links={{"aitune.torch.kernel_forge.module_function_kernel_profiler.FunctionData":"#aitune-torch-kernel_forge-module_function_kernel_profiler-FunctionData"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.ModuleFunctionKernelProfiler._rewrite_func_data(
+    func_name: str
+) -> aitune.torch.kernel_forge.module_function_kernel_profiler.FunctionData
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Rewrite func data from dict[ExactSampleMetadata, int] to list[tuple[int, Sample]].
+
+
+</Indent>
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler-_run_inference">
+
+<CodeBlock links={{"aitune.torch.module.sample_store.Sample":"./module/sample_store.mdx#aitune-torch-module-sample_store-Sample"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.ModuleFunctionKernelProfiler._run_inference(
+    function: collections.abc.Callable,
+    data: collections.abc.Sequence[aitune.torch.module.sample_store.Sample] | None
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>staticmethod</Badge>
+
+Run one complete inference iteration.
+
+
+</Indent>
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler-_should_patch">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.ModuleFunctionKernelProfiler._should_patch(
+    module,
+    func_name: str,
+    func: typing.Any
+) -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Check if a function should be patched.
+
+
+</Indent>
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler-describe_results">
+
+<CodeBlock links={{"aitune.torch.kernel_forge.module_function_kernel_profiler.FunctionData":"#aitune-torch-kernel_forge-module_function_kernel_profiler-FunctionData"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.ModuleFunctionKernelProfiler.describe_results(
+    profiling_df: pandas.DataFrame,
+    function_data: dict[str, aitune.torch.kernel_forge.module_function_kernel_profiler.FunctionData],
+    top_k: int = 10
+) -> pandas.DataFrame
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Describe the profiling and function data.
+
+**Parameters:**
+
+<ParamField path="profiling_df" type="pd.DataFrame">
+the profiling data to describe
+</ParamField>
+
+<ParamField path="function_data" type="dict[str, FunctionData]">
+`dict[str,` [`FunctionData`](#aitune-torch-kernel_forge-module_function_kernel_profiler-FunctionData) `]` — the function data to describe
+</ParamField>
+
+<ParamField path="top_k" type="int" default="10">
+the number of top-k functions to describe
+</ParamField>
+
+**Returns:** `pd.DataFrame`
+
+A dataframe summarizing call counts, distinct samples, modules, kernel time, time share, and input tensor
+
+
+</Indent>
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler-get_functions_to_patch">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.ModuleFunctionKernelProfiler.get_functions_to_patch(
+    module = F
+) -> list[tuple[str, typing.Any]]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return available functions to patch from a module.
+
+
+</Indent>
+<Anchor id="aitune-torch-kernel_forge-module_function_kernel_profiler-ModuleFunctionKernelProfiler-profile">
+
+<CodeBlock links={{"aitune.torch.module.sample_store.Sample":"./module/sample_store.mdx#aitune-torch-module-sample_store-Sample","aitune.torch.kernel_forge.module_function_kernel_profiler.FunctionData":"#aitune-torch-kernel_forge-module_function_kernel_profiler-FunctionData"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.ModuleFunctionKernelProfiler.profile(
+    function: collections.abc.Callable,
+    data: collections.abc.Sequence[aitune.torch.module.sample_store.Sample] | None = None,
+    module: torch.nn.Module | None = None,
+    warmup_iterations: int = 3
+) -> tuple[pandas.DataFrame, dict[str, aitune.torch.kernel_forge.module_function_kernel_profiler.FunctionData]]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Profile the module and function kernel candidates.
+
+**Parameters:**
+
+<ParamField path="function" type="Callable">
+the function to run inference with
+</ParamField>
+
+<ParamField path="data" type="Sequence[Sample] | None" default="None">
+`Sequence[` [`Sample`](./call_tree/nodes.mdx#aitune-torch-call_tree-nodes-Sample) `] | None` — the data to use for profiling, if None the function will be called without arguments
+</ParamField>
+
+<ParamField path="module" type="nn.Module | None" default="None">
+the module whose hierarchy should be profiled. If omitted and ``function`` is an ``nn.Module``,
+``function`` is used as the module.
+</ParamField>
+
+<ParamField path="warmup_iterations" type="int" default="3">
+the number of complete, unprofiled passes over ``data`` before profiling. If ``data``
+is ``None``, each warmup iteration calls ``function`` once.
+</ParamField>
+
+**Returns:** `pd.DataFrame`
+
+A pair containing the profiling dataframe and per-function sample data. Each dataframe row identifies the
+
+**Raises:**
+
+- `ValueError`: If ``warmup_iterations`` is negative or the module scope cannot be resolved.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-patches-onnx-registry-ONNXExportPatch">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.ONNXExportPatch(
+    name: str,
+    symbolics: collections.abc.Mapping[str, tuple[collections.abc.Callable, int]] = dict(),
+    translations: collections.abc.Callable[[], dict[collections.abc.Callable, collections.abc.Callable]] | None = None,
+    onnx_rewrite: collections.abc.Callable[[ir.Model], None] | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+Fix the ONNX export of operators that Torch cannot export.
+
+**Parameters:**
+
+<ParamField path="name" type="str">
+Unique name of the patch.
+</ParamField>
+
+<ParamField path="symbolics" type="Mapping[str, tuple[Callable, int]]" default="dict()">
+Legacy tracer translations by operator name, such as ``"aten::rms_norm"``, each with the
+lowest opset that it supports. The exporter registers them only while it exports.
+</ParamField>
+
+<ParamField path="translations" type="Callable[[], dict[Callable, Callable]] | None" default="None">
+Return Dynamo translations by Torch operator, such as
+``torch.ops.aten._fused_rms_norm.default``. Return an empty dict if the installed Torch does not
+need them.
+</ParamField>
+
+<ParamField path="onnx_rewrite" type="Callable[[ir.Model], None] | None" default="None">
+Rewrite the ONNX model that Dynamo exports, before the exporter saves it.
+</ParamField>
+
+**Examples:**
+
+<CodeBlock showLineNumbers={false}>
+
+```python
+>>> import aitune.torch as ait
+>>> def neg_symbolic(g, x):
+...     return g.op("Neg", x)
+>>> patch = ait.ONNXExportPatch(name="my_op", symbolics={"mylib::my_op": (neg_symbolic, 18)})
+>>> patch.name
+'my_op'
+```
+
+</CodeBlock>
+
+
+<ParamField path="name" type="str">
+</ParamField>
+
+<ParamField path="onnx_rewrite" type="Callable[[ir.Model], None] | None = None">
+</ParamField>
+
+<ParamField path="symbolics" type="Mapping[str, tuple[Callable, int]] = field(default_factory=dict)">
+</ParamField>
+
+<ParamField path="translations" type="Callable[[], dict[Callable, Callable]] | None = None">
+</ParamField>
+</Indent>
+
+<Anchor id="aitune-torch-tune_strategy-one_backend_strategy-OneBackendStrategy">
+
+<CodeBlock links={{"aitune.torch.backend.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.OneBackendStrategy(
+    backend: aitune.torch.backend.backend.Backend,
+    kwargs = {}
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** [PerformanceValidationMixin](./tune_strategy/mixin/performance_validation_mixin.mdx#aitune-torch-tune_strategy-mixin-performance_validation_mixin-PerformanceValidationMixin), [FindMaxBatchSizeMixin](./tune_strategy/mixin/find_max_batch_size_mixin.mdx#aitune-torch-tune_strategy-mixin-find_max_batch_size_mixin-FindMaxBatchSizeMixin)
+
+Strategy which uses just one provided backend.
+
+
+<Anchor id="aitune-torch-tune_strategy-one_backend_strategy-OneBackendStrategy-_describe_parts">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.OneBackendStrategy._describe_parts()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Describes the tuning.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-one_backend_strategy-OneBackendStrategy-_tune">
+
+<CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore","aitune.torch.backend.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.OneBackendStrategy._tune(
+    module: torch.nn.Module,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    device: torch.device,
+    cache_dir: pathlib.Path
+) -> aitune.torch.backend.backend.Backend
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tune a torch module with the provided graph specification and samples.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-one_backend_strategy-OneBackendStrategy-to_json_dict">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.OneBackendStrategy.to_json_dict() -> dict[str, typing.Any]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Returns config dict for one backend strategy.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.PatchedModule(
+    module: torch.nn.Module
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Patched module.
+
+Intercepts torch.nn.Module's forward function to record data, tune module and to do inference on a tuned one.
+
+As opposed to the AITune declarative approach, where the user specifies which module should be tuned,
+JIT approach intercepts all modules on the fly and creates call hierarchy. After a few calls it can perform
+tuning. JIT is actually a bit harder case, since during navigation of the model hierarchy we are not aware
+of the real parent object (there could be python objects in between). Hence we cannot override parent object
+reference meaning we can't inject module as a proxy. This is why only forward function is overridden and
+device attribute is patched with dynamic class creation so that only instance attribute is changed.
+
+
+<ParamField path="_call_count" type="= 0">
+</ParamField>
+
+<ParamField path="_children" type="list[PatchedModule] = []">
+</ParamField>
+
+<ParamField path="_current_forward_hooks" type="= module._forward_hooks">
+</ParamField>
+
+<ParamField path="_current_forward_pre_hooks" type="= module._forward_pre_hooks">
+</ParamField>
+
+<ParamField path="_extra_state_info" type="str = ''">
+</ParamField>
+
+<ParamField path="_forward_routing">
+</ParamField>
+
+<ParamField path="_fq_name" type="str | None = None">
+</ParamField>
+
+<ParamField path="_id" type="= PatchedModule.module_counter">
+</ParamField>
+
+<ParamField path="_level" type="= -1">
+</ParamField>
+
+<ParamField path="_name" type="= module.__class__.__name__">
+</ParamField>
+
+<ParamField path="_original_forward" type="= module.forward">
+</ParamField>
+
+<ParamField path="_parent" type="PatchedModule | None = None">
+</ParamField>
+
+<ParamField path="attempted_tuning" type="bool = False">
+</ParamField>
+
+<ParamField path="cache_dir" type="Path">
+Get the module cache directory.
+</ParamField>
+
+<ParamField path="deferred_tuning_enabled" type="bool = False">
+</ParamField>
+
+<ParamField path="fq_name" type="str">
+Get the fully qualified name of the module.
+
+This is guaranteed to be unique after first forward call.
+</ParamField>
+
+<ParamField path="fq_name_counter" type="Counter[str] = Counter()">
+</ParamField>
+
+<ParamField path="heads" type="list[PatchedModule] = []">
+</ParamField>
+
+<ParamField path="history" type="list[str] = []">
+</ParamField>
+
+<ParamField path="module_counter" type="int = 0">
+</ParamField>
+
+<ParamField path="patched_classes" type="Counter[str] = Counter()">
+</ParamField>
+
+<ParamField path="stack" type="deque[PatchedModule] = deque()">
+</ParamField>
+
+<ParamField path="tuned_devices" type="dict[Module, device] = &#123;&#125;">
+</ParamField>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-__repr__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule.__repr__()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Representation of the module.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-__str__">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule.__str__()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+String representation of the module.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_create_graph_cache_dir">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._create_graph_cache_dir(
+    graph_spec_name: str
+) -> pathlib.Path
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Create a cache directory for the graph.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_forward_init">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._forward_init(
+    wrapped,
+    instance,
+    args,
+    kwargs
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Forward call for the first time.
+
+This method is called when the module is first called.
+It initializes the module and sets the state to RECORDING.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_forward_recording">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._forward_recording(
+    wrapped,
+    instance,
+    args,
+    kwargs
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Forward call for the recording state.
+
+In this state we already have the hierarchy resolved for the current module.
+If necessary we can skip the module and its children from processing.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_forward_router">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._forward_router(
+    wrapped,
+    instance,
+    args,
+    kwargs
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Route forward calls to the appropriate state-specific handler.
+
+This method serves as a stable wrapper throughout the module's lifecycle.
+This design is necessary for compatibility with models that internally cache references
+to module.forward wrappers. Since the wrapper object itself never changes, cached
+references remain valid across state transitions.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_forward_tuned">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._forward_tuned(
+    wrapped,
+    instance,
+    args,
+    kwargs
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Forward call for the tuned state.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_get_fully_qualified_name">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._get_fully_qualified_name() -> str
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return a unique fully qualified name for this module in the hierarchy.
+
+Builds the path from root to this module by prepending the parent's already-computed
+fq_name (e.g. grand_parent_name.parent_name.name). An index suffix is only added when
+there is a duplicate path (same path seen more than once).
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_get_hierarchy_hash">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._get_hierarchy_hash() -> str
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Get the hash of the module hierarchy.
+
+Assumption: given name (actual class name + number of parameters) + id is unique enough to be used as a hash
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_handle_backend_added_hooks">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._handle_backend_added_hooks()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Handle new hooks if added by a backend.
+
+Before tuning hooks are cleared (empty OrderedDict). If there are new hooks added by a backend,
+they should be added to the existing ones but before the original hooks so that application layer hooks
+(like HF post processing hooks) are called after the backend hooks.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_inspection_graphs">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._inspection_graphs() -> list[dict]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return JSON-ready graph specs recorded before deferred tuning.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_log_tuning_exception">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._log_tuning_exception(
+    exception: Exception
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Log a JIT tuning exception and persist its traceback.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_module_cache_dir">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._module_cache_dir() -> pathlib.Path
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return this module's cache directory.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_module_dtypes">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._module_dtypes() -> list[str]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return unique parameter and buffer dtypes for this module tree.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_patch_device_attribute">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._patch_device_attribute(
+    device: torch.device
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Patch the device attribute of the module and its parents.
+
+HF pipelines have `device` attribute which checks `next(module.parameters()).device`.
+Since JIT tuning offloads the original module (to the meta device by default), this attribute returns the
+offload device. This causes misplacement issues where some modules are on cuda and other modules or tensors are
+moved according to the device attribute to the offload device. To fix this, the method patches dynamically
+device attribute but only at instance (object) level i.e. does not touch class object. This has to be applied
+not only to the current module but to its parents in case parents objects do not have it's own parameters but
+include child module which has been tuned and offloaded.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_proxy_forward">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._proxy_forward()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Proxy the forward calls with a stable wrapper.
+
+Replaces torch.nn.Module.forward method with a proxy forward that routes to the appropriate handler.
+The substitution is done with a wrapt.decorator so that the replaced function has the same docstring,
+signature and other attributes. This is crucial as some HF models perform self inspection for method arguments.
+
+We re-enable hooks so that they are called before and after the proxied forward.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_restore_original_forward">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._restore_original_forward()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Restore the original forward and hooks.
+
+We need to disable hooks, otherwise they will be called twice.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_set_original_forward_for_hierarchy">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._set_original_forward_for_hierarchy()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Set original forwards for all patched descendants in the module tree.
+
+The PatchedModule child hierarchy tracks modules observed during execution. It does
+not include registered submodules that were never called for the recorded samples
+(for example eval-only Identity drop-path modules). Backends receive the full
+nn.Module ownership tree, and some of them deepcopy/export that tree, so restore
+every patched descendant before handing the module to a backend.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_should_be_skipped">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._should_be_skipped()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Check if the module should be skipped.
+
+Name contains parameters, so only class names is relevant.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_should_be_tuned">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._should_be_tuned() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Check if the module should be tuned, dispatching based on the active JIT mode.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_should_be_tuned_deferred">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._should_be_tuned_deferred() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Check if the module should be tuned in deferred mode.
+
+The explicit enable_tune_deferred() call marks that recording is complete, so the
+next normal forward tunes eligible modules after recording that call.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_should_be_tuned_eager">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._should_be_tuned_eager() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Check if the module should be tuned in eager mode.
+
+Requires a minimum number of forward passes and, when dynamic shapes are expected,
+at least one sample with a detected dynamic axis.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_should_report_inspection">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._should_report_inspection() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return whether this tuning path should emit per-module inspection details.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_simulate_dry_run">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.tune_strategy.TuneStrategy":"./tune_strategy/tune_strategy.mdx#aitune-torch-tune_strategy-tune_strategy-TuneStrategy","aitune.torch.jit.patched_module.PatchedModule":"#aitune-torch-jit-patched_module-PatchedModule","aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._simulate_dry_run(
+    strategy: aitune.torch.tune_strategy.tune_strategy.TuneStrategy,
+    module: aitune.torch.jit.patched_module.PatchedModule,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    device: torch.device,
+    cache_dir: pathlib.Path
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Simulate tuning in dry-run mode.
+
+It runs tune_dry_run but it also raises exception with probability of `config.dry_run_failure_probability`.
+
+This is done to simulate failures during JIT tuning to see how it would behave.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_throw_if_has_graph_break">
+
+<CodeBlock links={{"aitune.torch.jit.patched_module.PatchedModule":"#aitune-torch-jit-patched_module-PatchedModule","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._throw_if_has_graph_break(
+    module: aitune.torch.jit.patched_module.PatchedModule,
+    samples: aitune.torch.module.sample_store.SampleStore
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Throw if graph break is detected.
+
+Adds to history the duration of the checking.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_tune">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.tune_strategy.TuneStrategy":"./tune_strategy/tune_strategy.mdx#aitune-torch-tune_strategy-tune_strategy-TuneStrategy","aitune.torch.jit.patched_module.PatchedModule":"#aitune-torch-jit-patched_module-PatchedModule","aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._tune(
+    strategy: aitune.torch.tune_strategy.tune_strategy.TuneStrategy,
+    module: aitune.torch.jit.patched_module.PatchedModule,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    device: torch.device,
+    cache_dir: pathlib.Path
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tune the module with optional graph break detection and timing.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_tune_on_init">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._tune_on_init()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tune the module on init.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_tune_recorded_graphs">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.tune_strategy.TuneStrategy":"./tune_strategy/tune_strategy.mdx#aitune-torch-tune_strategy-tune_strategy-TuneStrategy","aitune.torch.jit.patched_module.PatchedModule":"#aitune-torch-jit-patched_module-PatchedModule","aitune.torch.module.recording_module.RecordingModule":"./module/recording_module.mdx#aitune-torch-module-recording_module-RecordingModule","aitune.torch.module.sample_metadata.SampleMetadata":"./module/sample_metadata.mdx#aitune-torch-module-sample_metadata-SampleMetadata","aitune.torch.backend.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._tune_recorded_graphs(
+    strategy: aitune.torch.tune_strategy.tune_strategy.TuneStrategy,
+    module: aitune.torch.jit.patched_module.PatchedModule,
+    recording: aitune.torch.module.recording_module.RecordingModule,
+    device: torch.device
+) -> collections.OrderedDict[aitune.torch.module.sample_metadata.SampleMetadata, aitune.torch.backend.backend.Backend]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tune each recorded graph and release its samples from the page cache.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_unpatch">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._unpatch()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Unpatch the module.
+
+Removes it also from Patcher object registry.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_unpatch_hierarchy">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._unpatch_hierarchy(
+    include_self = False
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Unpatch the module and all its children.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_update_state">
+
+<CodeBlock links={{"aitune.torch.jit.patched_module.ModuleState":"#aitune-torch-jit-patched_module-ModuleState"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._update_state(
+    state: aitune.torch.jit.patched_module.ModuleState
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Update the state of the module and its forward method.
+
+For states with custom forward handlers (INIT, RECORDING, TUNED), this method
+installs a proxy forward that routes to the appropriate handler. For other states,
+the original forward is restored.
+
+**Parameters:**
+
+<ParamField path="state" type="ModuleState">
+[`ModuleState`](#aitune-torch-jit-patched_module-ModuleState) — The new state of the module
+</ParamField>
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-_write_error_log">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule._write_error_log(
+    exception: Exception
+) -> pathlib.Path | None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Persist a tuning traceback in this module's cache directory.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-inspection_report">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule.inspection_report() -> aitune.torch.tune_data.report_models.ModuleInspectionReport
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Build a report snapshot of the JIT data observed for this module.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-inspection_subtree_reports">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule.inspection_subtree_reports() -> list[aitune.torch.tune_data.report_models.ModuleInspectionReport]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Build report snapshots for this module and observed child modules.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-on_python_exit">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule.on_python_exit()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>staticmethod</Badge>
+
+Give suggestions if tuning was not attempted.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-print_hierarchy">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule.print_hierarchy(
+    sink = print
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>staticmethod</Badge>
+
+Prints the PatchedModule hierarchy starting from the head module.
+
+This method traverses the module tree starting from the head module
+and prints each module with indentation to show the hierarchy levels.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-print_history">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule.print_history(
+    sink = print
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>staticmethod</Badge>
+
+Prints history to the sink.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-reset">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule.reset()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>staticmethod</Badge>
+
+Reset PatchedModule state.
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-try_tune">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule.try_tune()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tune the module if readiness conditions for the active JIT mode are met.
+
+Delegates the readiness check to _should_be_tuned(), which dispatches to the
+mode-specific implementation (eager or deferred).
+
+
+</Indent>
+<Anchor id="aitune-torch-jit-patched_module-PatchedModule-tune">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PatchedModule.tune()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tunes the module in blocking mode.
+
+**Parameters:**
+
+<ParamField path="dry_run">
+if True, only dry run the tuning
+</ParamField>
+
+<Note>
+
+if module has already defined strategy/strategies those will take precedence over the provided one.
+
+</Note>
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-performance-profile-PerformanceProfile">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.PerformanceProfile(
+    data: dict[str, typing.Any],
+    trace_file: pathlib.Path | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+In-memory performance profile produced by `profile`.
+
+
+<ParamField path="data" type="dict[str, Any]">
+</ParamField>
+
+<ParamField path="trace_file" type="Path | None = None">
+</ParamField>
+<Anchor id="aitune-torch-performance-profile-PerformanceProfile-markdown">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.PerformanceProfile.markdown(
+    options: typing.Any | None = None
+) -> str
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Render a Markdown view over the profile data.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-tune_strategy-performance_validation-PerformanceValidationMode">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.PerformanceValidationMode
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** `enum.Enum`
+
+Controls eager-baseline profiling and its effect on backend selection.
+
+<ParamField path="DIAGNOSTIC" type="= 'diagnostic'">
+</ParamField>
+
+<ParamField path="DISABLED" type="= 'disabled'">
+</ParamField>
+
+<ParamField path="ENABLED" type="= 'enabled'">
+</ParamField>
+
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-weights-sharing-SharedWeight">
+
+<CodeBlock links={{"aitune.torch.call_tree.weights.accesses.WeightAccess":"./call_tree/weights/accesses.mdx#aitune-torch-call_tree-weights-accesses-WeightAccess"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.SharedWeight(
+    name: str,
+    aliases: list[str] = list(),
+    bytes: int = 0,
+    accesses: list[aitune.torch.call_tree.weights.accesses.WeightAccess] = list()
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Dataclass</Badge>
+
+A parameter or buffer a unit holds that code outside the unit still reads, looks up the device of, or moves.
+
+
+<ParamField path="accesses" type="list[WeightAccess] = field(default_factory=list)">
+The accesses from outside the unit, sorted by ``(by, kind)``: reads, device lookups and moves.
+Unrecorded code is reported by its qualified name (``SentenceTransformer.encode``).
+</ParamField>
+
+<ParamField path="aliases" type="list[str] = field(default_factory=list)">
+Its other names, sorted (a tied ``lm_head.weight``); empty if it has one name.
+</ParamField>
+
+<ParamField path="bytes" type="int = 0">
+``numel * element_size``. Views of one storage are each counted in full.
+</ParamField>
+
+<ParamField path="name" type="str">
+The weight's name from the root, e.g. ``llm.embed.weight``; a tied weight is named by its first name.
+</ParamField>
+</Indent>
+
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy">
+
+<CodeBlock links={{"aitune.torch.task.profiling.ProfilingConfig":"./task/profiling/config.mdx#aitune-torch-task-profiling-config-ProfilingConfig"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.TuneStrategy(
+    sink: collections.abc.Callable | None = None,
+    profiling_config: aitune.torch.task.profiling.ProfilingConfig | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>Abstract</Badge>
+
+Base class for tune strategy.
+
+Note:
+    Correctness checking is enabled by default. If profiling_config is None, the strategy uses a default
+    ProfilingConfig.
+
+
+<ParamField path="_logger" type="Logger">
+Get a logger specific to this backend implementation.
+</ParamField>
+
+<ParamField path="_sink" type="= sink or self._logger.info">
+</ParamField>
+
+<ParamField path="profiling_config">
+</ParamField>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_build_and_validate_backend">
+
+<CodeBlock links={{"aitune.torch.backend.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend","aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._build_and_validate_backend(
+    backend: aitune.torch.backend.backend.Backend,
+    module: torch.nn.Module,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    device: torch.device,
+    cache_dir: pathlib.Path,
+    raise_on_failure: bool = False
+) -> aitune.torch.backend.backend.Backend | None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Build and validate a backend with standardized error handling and logging.
+
+This method encapsulates the common workflow shared by all strategies:
+deep-copy the backend, build it, run correctness checks, and handle failures.
+
+**Parameters:**
+
+<ParamField path="backend" type="Backend">
+[`Backend`](./backend/backend.mdx#aitune-torch-backend-backend-Backend) — Backend to build (will be deep copied).
+</ParamField>
+
+<ParamField path="module" type="nn.Module">
+Module to tune.
+</ParamField>
+
+<ParamField path="name" type="str">
+Module name.
+</ParamField>
+
+<ParamField path="graph_spec" type="GraphSpec">
+[`GraphSpec`](./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec) — Graph specification.
+</ParamField>
+
+<ParamField path="samples" type="SampleStore">
+[`SampleStore`](./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore) — Recorded samples.
+</ParamField>
+
+<ParamField path="device" type="torch.device">
+Target device.
+</ParamField>
+
+<ParamField path="cache_dir" type="Path">
+Cache directory for this module/graph.
+</ParamField>
+
+<ParamField path="raise_on_failure" type="bool" default="False">
+If True, re-raise the original exception instead of returning None.
+</ParamField>
+
+**Returns:** [`Backend`](./backend/backend.mdx#aitune-torch-backend-backend-Backend) `| None`
+
+The built and validated backend, or None on failure.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_check_correctness">
+
+<CodeBlock links={{"aitune.torch.backend.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend","aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._check_correctness(
+    backend: aitune.torch.backend.backend.Backend,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Run correctness checks for a built backend.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_configure_for_module">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._configure_for_module(
+    module: torch.nn.Module
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Resolve any module-dependent defaults before reporting or tuning.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_count_layers">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._count_layers(
+    module: torch.nn.Module
+) -> int
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>staticmethod</Badge>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_describe">
+
+<CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._describe(
+    module: torch.nn.Module,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    device: torch.device,
+    cache_dir: pathlib.Path,
+    dry_run: bool = False
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Describes the tune strategy.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_describe_parts">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._describe_parts() -> list[str]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>abstract</Badge>
+
+Returns the parts of the description.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_layers_precisions">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._layers_precisions(
+    module: torch.nn.Module
+) -> set
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>staticmethod</Badge>
+
+Get the layers precisions of the module and return a set of unique precisions.
+
+**Returns:** `set`
+
+Set of unique precisions
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_log_file">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._log_file(
+    cache_dir: pathlib.Path,
+    filename: str
+) -> pathlib.Path
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_post_tune">
+
+<CodeBlock links={{"aitune.torch.backend.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend","aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._post_tune(
+    backend: aitune.torch.backend.backend.Backend,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Post-tune hook. Override to add custom logic after tuning.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_pre_tune">
+
+<CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._pre_tune(
+    module: torch.nn.Module,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    device: torch.device,
+    cache_dir: pathlib.Path
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Pre-tune hook. Override to add custom logic before tuning.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_profiling_config_to_json_dict">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._profiling_config_to_json_dict() -> dict[str, typing.Any]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Returns a JSON-serializable summary of the shared profiling config.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-_tune">
+
+<CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore","aitune.torch.backend.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy._tune(
+    module: torch.nn.Module,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    device: torch.device,
+    cache_dir: pathlib.Path
+) -> aitune.torch.backend.backend.Backend
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>abstract</Badge>
+
+Tune a torch module with the provided graph specification and samples.
+
+Note: each tuning operation should do a deep copy of a backend as tuning could be called multiple times for the
+same module i.e. if there are different graph specs
+
+**Returns:** [`Backend`](./backend/backend.mdx#aitune-torch-backend-backend-Backend)
+
+The tuned and activated backend.
+
+**Raises:**
+
+- `RuntimeError`: if the backend fails any check.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-check_correctness">
+
+<CodeBlock links={{"aitune.torch.backend.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend","aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy.check_correctness(
+    backend: aitune.torch.backend.backend.Backend,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Check outputs for NaN/inf.
+
+**Parameters:**
+
+<ParamField path="backend" type="Backend">
+[`Backend`](./backend/backend.mdx#aitune-torch-backend-backend-Backend) — The backend to check.
+</ParamField>
+
+<ParamField path="name" type="str">
+The name of the module.
+</ParamField>
+
+<ParamField path="graph_spec" type="GraphSpec">
+[`GraphSpec`](./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec) — The graph spec of the module.
+</ParamField>
+
+<ParamField path="samples" type="SampleStore">
+[`SampleStore`](./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore) — Recorded samples to check.
+</ParamField>
+
+**Raises:**
+
+- `CorrectnessCheckError`: if the backend fails any check.
+
+<Note>
+
+This method is should be called by the _tune method to check the correctness of the backend.
+
+You can disable correctness check by calling `enable_correctness_check(False)`.
+
+</Note>
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-clone">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.tune_strategy.TuneStrategy":"#aitune-torch-tune_strategy-tune_strategy-TuneStrategy"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy.clone() -> aitune.torch.tune_strategy.tune_strategy.TuneStrategy
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Clones the tune strategy.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-describe">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy.describe() -> str
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Describes what strategy is doing.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-enable_correctness_check">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.tune_strategy.TuneStrategy":"#aitune-torch-tune_strategy-tune_strategy-TuneStrategy"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy.enable_correctness_check(
+    enable: bool = True
+) -> aitune.torch.tune_strategy.tune_strategy.TuneStrategy
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Enable/disable correctness checking.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-to_json_dict">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy.to_json_dict() -> dict[str, typing.Any]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>abstract</Badge>
+
+Returns a serializable dict describing this strategy's configuration.
+
+Each concrete strategy includes whichever settings are relevant
+(e.g. backend list, profiling parameters).  The dict must be
+JSON-serializable so it can be stored on tune-data events.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-tune">
+
+<CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore","aitune.torch.backend.backend.Backend":"./backend/backend.mdx#aitune-torch-backend-backend-Backend"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy.tune(
+    module: torch.nn.Module,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    device: torch.device,
+    cache_dir: pathlib.Path
+) -> aitune.torch.backend.backend.Backend
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tune a torch module with the provided graph specification and samples.
+
+
+</Indent>
+<Anchor id="aitune-torch-tune_strategy-tune_strategy-TuneStrategy-tune_dry_run">
+
+<CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"./module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.module.sample_store.SampleStore":"./module/sample_store.mdx#aitune-torch-module-sample_store-SampleStore"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.TuneStrategy.tune_dry_run(
+    module: torch.nn.Module,
+    name: str,
+    graph_spec: aitune.torch.module.graph_spec.GraphSpec,
+    samples: aitune.torch.module.sample_store.SampleStore,
+    device: torch.device,
+    cache_dir: pathlib.Path
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Performs tune dry run.
+
+
+</Indent>
+</Indent>
+
+<Anchor id="aitune-torch-call_tree-weights-accesses-WeightAccess">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.torch.WeightAccess()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** `NamedTuple`
+
+One access to a weight: which call or code did it, and how.
+
+
+<ParamField path="by" type="str">
+The path of the recorded call it ran in (``forward > llm.embed.forward``, see
+``CallNode.path_str``); outside any recorded call, the code found by ``unrecorded_caller()``
+(``<unrecorded: Pipe.encode>``) or ``<outside any call>``. ``shared_weights_of`` reports unrecorded code
+by its qualified name (``Pipe.encode``).
+</ParamField>
+
+<ParamField path="kind" type="Literal['read', 'device', 'move']">
+``"read"`` (an op uses its data), ``"device"`` (its device is checked: ``.device``, ``is_cuda``,
+``get_device()``), or ``"move"`` (``nn.Module._apply``: ``.to()``, ``.cuda()``, casts, reached it).
+</ParamField>
+</Indent>
+
+<Anchor id="aitune-torch-config-aitune_cache_dir">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.aitune_cache_dir() -> pathlib.Path
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Configure cache dir location based on environment variable.
+
+**Returns:** `Path`
+
+Cache dir from AITUNE_CACHE_DIR environment variable, or default.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-inspecting-inspecting-inspect">
+
+<CodeBlock links={{"aitune.torch.dataloader.DatasetLike":"./dataloader.mdx#aitune-torch-dataloader-DatasetLike","aitune.torch.dataloader.DataLoaderFactory":"./dataloader.mdx#aitune-torch-dataloader-DataLoaderFactory","aitune.torch.inspecting.module_info.InspectedModulesInfo":"./inspecting/module_info.mdx#aitune-torch-inspecting-module_info-InspectedModulesInfo"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspect(
+    obj: collections.abc.Callable | torch.nn.Module,
+    dataset: aitune.torch.dataloader.DatasetLike | aitune.torch.dataloader.DataLoaderFactory | torch.Tensor,
+    inference_function: collections.abc.Callable | None = None,
+    number_of_iterations: int = DEFAULT_INSPECT_ITERATIONS,
+    warmup_iterations: int = DEFAULT_WARMUP_ITERATIONS,
+    min_depth: int = 0,
+    max_depth: int = 5,
+    call_tree: bool = False,
+    max_timing_depth: int | None = 1
+) -> aitune.torch.inspecting.module_info.InspectedModulesInfo
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Inspect provided callable object searching for nn.Module members executed as part of forward pass.
+
+**Parameters:**
+
+<ParamField path="obj" type="Callable | torch.nn.Module">
+Callable object to inspect.
+</ParamField>
+
+<ParamField path="dataset" type="DatasetLike | DataLoaderFactory | torch.Tensor">
+[`DatasetLike`](./dataloader.mdx#aitune-torch-dataloader-DatasetLike) `|` [`DataLoaderFactory`](./dataloader.mdx#aitune-torch-dataloader-DataLoaderFactory) `| torch.Tensor` — List of tuples with batch size and input.
+</ParamField>
+
+<ParamField path="inference_function" type="Callable | None" default="None">
+Custom inference function to use for inspection, obj is used by default.
+</ParamField>
+
+<ParamField path="number_of_iterations" type="int" default="DEFAULT_INSPECT_ITERATIONS">
+Number of samples from the dataset to inspect, run once per pass. The call tree's
+timing pass runs each sample once per call-path depth; each node's ``calls_per_sample`` has one entry
+per inspected sample.
+</ParamField>
+
+<ParamField path="warmup_iterations" type="int" default="DEFAULT_WARMUP_ITERATIONS">
+Number of iterations to run for warmup.
+</ParamField>
+
+<ParamField path="min_depth" type="int" default="0">
+Minimum depth of the modules to inspect, if root level modules is not working, try to increase this value
+</ParamField>
+
+<ParamField path="max_depth" type="int" default="5">
+Maximum depth of the modules to inspect
+</ParamField>
+
+<ParamField path="call_tree" type="bool" default="False">
+Also record the call tree (``InspectedModulesInfo.call_tree``): which calls ran inside which,
+with each node's time, tensor bytes, argument signatures and weight accesses. Adds a structure pass and
+a timing pass, which logs its number of replays before it starts. Calls inside parts compiled with
+``torch.compile`` get no time. For deep models the walk must reach the linear layers, for example
+``max_depth=8``. Details are in ``docs/guides/aot_inspect.md``.
+</ParamField>
+
+<ParamField path="max_timing_depth" type="int | None" default="1">
+Deepest call-path depth the timing pass times, with the root call at depth 1. The default,
+1, times only the root calls, one replay per sample; None times every depth, and 0 skips the timing pass,
+so every node keeps ``total_time_ms`` None. Deeper nodes are still recorded but keep ``total_time_ms``
+None. Limits the timing pass to at most ``max_timing_depth`` replays per sample.
+</ParamField>
+
+**Returns:** [`InspectedModulesInfo`](./inspecting/module_info.mdx#aitune-torch-inspecting-module_info-InspectedModulesInfo)
+
+InspectedModulesInfo object.
+
+<Note>
+
+In distributed execution, rank zero's module order and timings are applied to every rank so subsequent
+execution-based filtering selects modules consistently.
+
+</Note>
+
+
+</Indent>
+
+<Anchor id="aitune-torch-tuning-load">
+
+<CodeBlock links={{"aitune.torch.tuning.T":"#aitune-torch-tuning-T","aitune.torch.checkpoint.storage.Storage":"./checkpoint/storage.mdx#aitune-torch-checkpoint-storage-Storage","aitune.torch.module.wrapper_module.Module":"./module/wrapper_module.mdx#aitune-torch-module-wrapper_module-Module"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.load(
+    module: aitune.torch.tuning.T,
+    path: str | pathlib.Path,
+    storage: aitune.torch.checkpoint.storage.Storage | None = None,
+    device_map: dict[str, torch.device] | None = None,
+    disable_external_logging: bool = True
+) -> aitune.torch.tuning.T | aitune.torch.module.wrapper_module.Module
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Load the tuned module from a file.
+
+If storage is not provided, a default storage will be used. Check save function for more details.
+
+**Parameters:**
+
+<ParamField path="module" type="T">
+[`T`](#aitune-torch-tuning-T) — The module or pipeline to load the checkpoint into.
+</ParamField>
+
+<ParamField path="path" type="str | Path">
+The path to load the module from.
+</ParamField>
+
+<ParamField path="storage" type="Storage | None" default="None">
+[`Storage`](./checkpoint/storage.mdx#aitune-torch-checkpoint-storage-Storage) `| None` — The storage to use to load the module. If not provided, a local storage will be used.
+</ParamField>
+
+<ParamField path="device_map" type="dict[str, torch.device] | None" default="None">
+The device map to load modules to. Overrides the device of stored in state dict.
+</ParamField>
+
+<ParamField path="disable_external_logging" type="bool" default="True">
+If True, libraries logging will be suppressed.
+</ParamField>
+
+
+</Indent>
+
+<Anchor id="aitune-torch-jit-patcher-patch_for_jit_tuning">
+
+<CodeBlock links={{"aitune.torch.jit.patcher.T":"#aitune-torch-jit-patcher-T"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.patch_for_jit_tuning(
+    func: collections.abc.Callable[..., aitune.torch.jit.patcher.T]
+) -> collections.abc.Callable[..., aitune.torch.jit.patcher.T]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Wrapper that patches torch before function execution and unpatch_torch after.
+
+**Example**
+
+&gt;&gt;&gt; @patch_for_jit_tuning
+... def my_function():
+...     # torch is patched during this function execution
+...     model = torch.nn.Linear(10, 5)
+...     return model
+
+**Parameters:**
+
+<ParamField path="func" type="Callable[..., T]">
+`Callable[...,` [`T`](#aitune-torch-jit-patcher-T) `]` — The function to wrap with patching.
+</ParamField>
+
+**Returns:** `Callable[...,` [`T`](#aitune-torch-jit-patcher-T) `]`
+
+Wrapped function that automatically patches/unpatches torch.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-patches-onnx-registry-register_onnx_export_patch">
+
+<CodeBlock links={{"aitune.torch.libs.exporting.patches.onnx.registry.ONNXExportPatch":"#aitune-torch-libs-exporting-patches-onnx-registry-ONNXExportPatch"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.register_onnx_export_patch(
+    patch: aitune.torch.libs.exporting.patches.onnx.registry.ONNXExportPatch
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Register a patch, which every later ONNX export applies.
+
+**Examples:**
+
+<CodeBlock showLineNumbers={false}>
+
+```python
+>>> import aitune.torch as ait
+>>> def neg_symbolic(g, x):
+...     return g.op("Neg", x)
+>>> ait.register_onnx_export_patch(
+...     ait.ONNXExportPatch(name="neg_example", symbolics={"example::neg": (neg_symbolic, 18)})
+... )
+```
+
+</CodeBlock>
+
+
+</Indent>
+
+<Anchor id="aitune-torch-tune_strategy-resolver-resolve_strategy">
+
+<CodeBlock links={{"aitune.torch.tune_strategy.resolver.Objective":"#aitune-torch-tune_strategy-resolver-Objective","aitune.torch.tune_strategy.resolver.Compilation":"#aitune-torch-tune_strategy-resolver-Compilation","aitune.torch.tune_strategy.resolver.Constraint":"#aitune-torch-tune_strategy-resolver-Constraint","aitune.torch.tune_strategy.resolver.DynamicTuneStrategy":"#aitune-torch-tune_strategy-resolver-DynamicTuneStrategy"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.resolve_strategy(
+    objective: aitune.torch.tune_strategy.resolver.Objective = 'throughput',
+    compilation: aitune.torch.tune_strategy.resolver.Compilation = 'any',
+    constraints: collections.abc.Sequence[aitune.torch.tune_strategy.resolver.Constraint] = ()
+) -> aitune.torch.tune_strategy.resolver.DynamicTuneStrategy
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Declare a strategy whose backends will be resolved for each tuned module.
+
+**Parameters:**
+
+<ParamField path="objective" type="Objective" default="'throughput'">
+[`Objective`](#aitune-torch-tune_strategy-resolver-Objective) — Performance metric to optimize: throughput or latency.
+</ParamField>
+
+<ParamField path="compilation" type="Compilation" default="'any'">
+[`Compilation`](#aitune-torch-tune_strategy-resolver-Compilation) — Allow ahead-of-time, just-in-time, or any supported backend build mode.
+</ParamField>
+
+<ParamField path="constraints" type="Sequence[Constraint]" default="()">
+`Sequence[` [`Constraint`](#aitune-torch-tune_strategy-resolver-Constraint) `]` — Limits that candidates must satisfy while optimizing the objective.
+</ParamField>
+
+**Returns:** [`DynamicTuneStrategy`](#aitune-torch-tune_strategy-resolver-DynamicTuneStrategy)
+
+A dynamic strategy configuration suitable for AOT and JIT tuning.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-tuning-save">
+
+<CodeBlock links={{"aitune.torch.module.wrapper_module.Module":"./module/wrapper_module.mdx#aitune-torch-module-wrapper_module-Module","aitune.torch.checkpoint.storage.Storage":"./checkpoint/storage.mdx#aitune-torch-checkpoint-storage-Storage"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.save(
+    module: torch.nn.Module | aitune.torch.module.wrapper_module.Module | collections.abc.Callable[..., typing.Any],
+    path: str | pathlib.Path,
+    storage: aitune.torch.checkpoint.storage.Storage | None = None
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Save the tuned module to a file.
+
+If storage is not provided, a default storage will be used.
+
+If you would like to save the module to a different folder, you can use the storage parameter.
+For example, if you want to save the module to the `ckpt` folder, you can do the following:
+
+**Example**
+
+&gt;&gt;&gt; import doctest
+&gt;&gt;&gt; doctest.ELLIPSIS_MARKER = "***" # using *** instead of ... to avoid doctest failure
+&gt;&gt;&gt; import aitune.torch as ait
+&gt;&gt;&gt; from torch.nn import Linear
+&gt;&gt;&gt; strategy = ait.FirstWinsStrategy([ait.backend.TorchEagerBackend()])
+&gt;&gt;&gt; _ = strategy.enable_performance_validation(False)
+&gt;&gt;&gt; model = ait.Module(Linear(10, 10), "model", strategy=strategy)
+&gt;&gt;&gt; dataset = torch.randn(10, 10)
+&gt;&gt;&gt; ait.tune(model, dataset, batch_sizes=[1, 2], device="cpu") # doctest: +ELLIPSIS
+***🎯 Tuning module: `model` (all graphs)***
+&gt;&gt;&gt; storage = ait.LocalTorchStorage(base_folder="ckpt")
+&gt;&gt;&gt; ait.save(model, "tuned_model.ait", storage=storage)
+***✅ Checkpoint compressed and saved to***
+&gt;&gt;&gt; loaded_model = ait.load(model, "tuned_model.ait", storage=storage)
+***
+
+**Parameters:**
+
+<ParamField path="module" type="torch.nn.Module | Module | Callable[..., Any]">
+`torch.nn.Module |` [`Module`](./module/wrapper_module.mdx#aitune-torch-module-wrapper_module-Module) `| Callable[..., Any]` — The module or pipeline to save.
+</ParamField>
+
+<ParamField path="path" type="str | Path">
+The path to save the module to.
+</ParamField>
+
+<ParamField path="storage" type="Storage | None" default="None">
+[`Storage`](./checkpoint/storage.mdx#aitune-torch-checkpoint-storage-Storage) `| None` — The storage to use to save the module. If not provided, a local storage will be used.
+</ParamField>
+
+
+</Indent>
+
+<Anchor id="aitune-torch-tuning-tune">
+
+<CodeBlock links={{"aitune.torch.dataloader.DatasetLike":"./dataloader.mdx#aitune-torch-dataloader-DatasetLike","aitune.torch.dataloader.DataLoaderFactory":"./dataloader.mdx#aitune-torch-dataloader-DataLoaderFactory"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.tune(
+    func: collections.abc.Callable,
+    dataset: aitune.torch.dataloader.DatasetLike | aitune.torch.dataloader.DataLoaderFactory | torch.Tensor,
+    batch_sizes: list[int] | None = None,
+    max_num_batches_per_batch_size: int | None = None,
+    device: str | torch.device | None = None,
+    dry_run: bool = False,
+    disable_external_logging: bool = False,
+    clear_cache: bool = False,
+    ignore_failing_modules: bool = True
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Tune a callable which runs inference on a pipeline or a model.
+
+**Parameters:**
+
+<ParamField path="func" type="Callable">
+The function to tune.
+</ParamField>
+
+<ParamField path="dataset" type="DatasetLike | DataLoaderFactory | torch.Tensor">
+[`DatasetLike`](./dataloader.mdx#aitune-torch-dataloader-DatasetLike) `|` [`DataLoaderFactory`](./dataloader.mdx#aitune-torch-dataloader-DataLoaderFactory) `| torch.Tensor` — The dataset to tune on. It can be DataLoaderFactory or any dataset/iterable and even torch.Tensor.
+Tensor will be treated as a single sample dataset.
+</ParamField>
+
+<ParamField path="batch_sizes" type="list[int] | None" default="None">
+The batch sizes to use for tuning. At least 2 different batch sizes are required for determining
+batch axis.
+</ParamField>
+
+<ParamField path="max_num_batches_per_batch_size" type="int | None" default="None">
+The maximum number of batches to use for tuning per batch size. ``None``
+uses all batches; zero yields no batches.
+</ParamField>
+
+<ParamField path="device" type="str | torch.device | None" default="None">
+The device to use for tuning.
+</ParamField>
+
+<ParamField path="dry_run" type="bool" default="False">
+If True, only dry run the tuning.
+</ParamField>
+
+<ParamField path="disable_external_logging" type="bool" default="False">
+If True, libraries logging will be suppressed.
+</ParamField>
+
+<ParamField path="clear_cache" type="bool" default="False">
+If True, the cache will be cleared before tuning.
+</ParamField>
+
+<ParamField path="ignore_failing_modules" type="bool" default="True">
+If True, failing modules will be ignored and tuning will continue.
+</ParamField>
+
+<Note>
+
+Max batch size is limited by specified batch_size.
+Registered modules must be untuned. A loaded checkpoint is deployed and cannot be temporarily deactivated
+to free VRAM during tuning.
+
+</Note>
+
+
+</Indent>
+
+<Anchor id="aitune-torch-inspecting-wrapping-wrap">
+
+<CodeBlock links={{"aitune.torch.inspecting.wrapping.T":"#aitune-torch-inspecting-wrapping-T","aitune.torch.inspecting.module_info.ModuleInfo":"./inspecting/module_info.mdx#aitune-torch-inspecting-module_info-ModuleInfo","aitune.torch.tune_strategy.resolver.StrategyOption":"./tune_strategy/resolver.mdx#aitune-torch-tune_strategy-resolver-StrategyOption","aitune.torch.module.wrapper_module.StrategyList":"./module/wrapper_module.mdx#aitune-torch-module-wrapper_module-StrategyList","aitune.torch.module.wrapper_module.StrategyMap":"./module/wrapper_module.mdx#aitune-torch-module-wrapper_module-StrategyMap","aitune.torch.module.wrapper_module.Module":"./module/wrapper_module.mdx#aitune-torch-module-wrapper_module-Module"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.wrap(
+    obj: aitune.torch.inspecting.wrapping.T,
+    modules: list[aitune.torch.inspecting.module_info.ModuleInfo],
+    strategy: aitune.torch.tune_strategy.resolver.StrategyOption | None = None,
+    strategies: aitune.torch.module.wrapper_module.StrategyList | aitune.torch.module.wrapper_module.StrategyMap | None = None
+) -> aitune.torch.inspecting.wrapping.T | aitune.torch.module.wrapper_module.Module
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Wrap provided modules with inspection logic.
+
+**Parameters:**
+
+<ParamField path="obj" type="T">
+[`T`](#aitune-torch-inspecting-wrapping-T) — Callable object to wrap.
+</ParamField>
+
+<ParamField path="modules" type="list[ModuleInfo]">
+`list[` [`ModuleInfo`](./inspecting/module_info.mdx#aitune-torch-inspecting-module_info-ModuleInfo) `]` — Modules to wrap, usually chosen from ``ait.inspect(...).get_modules()``. If that inspection
+recorded a call tree (``call_tree=True``), weights of a wrapped module that code outside it reads,
+checks the device of, or moves stay on the device when tuning offloads the module (see
+``aitune.torch.call_tree.shared_weights_of``), and each kept weight is logged. Wrapping a module again
+replaces the weights it keeps; a weight stays kept while any wrapped module keeps it. A ``ModuleInfo``
+without ``inspection``, such as one built by hand, keeps nothing. Each wrapped submodule is named by its
+object path (``blocks.0.attn``), which is also the object path of its call-tree nodes; a ``ModuleInfo``
+without ``object_path`` keeps its ``name``, and the root module is named by its class.
+</ParamField>
+
+<ParamField path="strategy" type="StrategyOption | None" default="None">
+[`StrategyOption`](./tune_strategy/resolver.mdx#aitune-torch-tune_strategy-resolver-StrategyOption) `| None` — Strategy to use for patching.
+</ParamField>
+
+<ParamField path="strategies" type="StrategyList | StrategyMap | None" default="None">
+[`StrategyList`](./module/wrapper_module.mdx#aitune-torch-module-wrapper_module-StrategyList) `|` [`StrategyMap`](./module/wrapper_module.mdx#aitune-torch-module-wrapper_module-StrategyMap) `| None` — Strategies to use for patching.
+</ParamField>
+
+**Returns:** [`T`](#aitune-torch-inspecting-wrapping-T) `|` [`Module`](./module/wrapper_module.mdx#aitune-torch-module-wrapper_module-Module)
+
+A `Module` proxy if the root module is selected, otherwise `obj` with its submodules wrapped in place.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-jit-config-config">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.jit.config.config = Config()
+```
+
+</CodeBlock>
+</Anchor>
+

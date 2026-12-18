@@ -1,0 +1,136 @@
+---
+layout: overview
+slug: aitune/aitune/torch/inspecting/wrapping
+title: aitune.torch.inspecting.wrapping
+---
+
+Inspecting and patching modules.
+
+## Module Contents
+
+### Functions
+
+| Name | Description |
+|------|-------------|
+| [`_keep_shared_weights`](#aitune-torch-inspecting-wrapping-_keep_shared_weights) | Keep the weights of ``module`` that something outside it still uses or moves on the device; log them. |
+| [`wrap`](#aitune-torch-inspecting-wrapping-wrap) | Wrap provided modules with inspection logic. |
+
+### Data
+
+[`LOG_FORMAT`](#aitune-torch-inspecting-wrapping-LOG_FORMAT)
+
+[`T`](#aitune-torch-inspecting-wrapping-T)
+
+[`logger`](#aitune-torch-inspecting-wrapping-logger)
+
+### API
+
+<Anchor id="aitune-torch-inspecting-wrapping-_keep_shared_weights">
+
+<CodeBlock links={{"aitune.torch.call_tree.call_tree.CallTree":"../call_tree/call_tree.mdx#aitune-torch-call_tree-call_tree-CallTree"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspecting.wrapping._keep_shared_weights(
+    call_tree: aitune.torch.call_tree.call_tree.CallTree,
+    module: torch.nn.Module,
+    name: str
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Keep the weights of ``module`` that something outside it still uses or moves on the device; log them.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-inspecting-wrapping-wrap">
+
+<CodeBlock links={{"aitune.torch.inspecting.wrapping.T":"#aitune-torch-inspecting-wrapping-T","aitune.torch.inspecting.module_info.ModuleInfo":"./module_info.mdx#aitune-torch-inspecting-module_info-ModuleInfo","aitune.torch.tune_strategy.resolver.StrategyOption":"../tune_strategy/resolver.mdx#aitune-torch-tune_strategy-resolver-StrategyOption","aitune.torch.module.wrapper_module.StrategyList":"../module/wrapper_module.mdx#aitune-torch-module-wrapper_module-StrategyList","aitune.torch.module.wrapper_module.StrategyMap":"../module/wrapper_module.mdx#aitune-torch-module-wrapper_module-StrategyMap","aitune.torch.module.wrapper_module.Module":"../module/wrapper_module.mdx#aitune-torch-module-wrapper_module-Module"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.wrap(
+    obj: aitune.torch.inspecting.wrapping.T,
+    modules: list[aitune.torch.inspecting.module_info.ModuleInfo],
+    strategy: aitune.torch.tune_strategy.resolver.StrategyOption | None = None,
+    strategies: aitune.torch.module.wrapper_module.StrategyList | aitune.torch.module.wrapper_module.StrategyMap | None = None
+) -> aitune.torch.inspecting.wrapping.T | aitune.torch.module.wrapper_module.Module
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Wrap provided modules with inspection logic.
+
+**Parameters:**
+
+<ParamField path="obj" type="T">
+[`T`](#aitune-torch-inspecting-wrapping-T) — Callable object to wrap.
+</ParamField>
+
+<ParamField path="modules" type="list[ModuleInfo]">
+`list[` [`ModuleInfo`](./module_info.mdx#aitune-torch-inspecting-module_info-ModuleInfo) `]` — Modules to wrap, usually chosen from ``ait.inspect(...).get_modules()``. If that inspection
+recorded a call tree (``call_tree=True``), weights of a wrapped module that code outside it reads,
+checks the device of, or moves stay on the device when tuning offloads the module (see
+``aitune.torch.call_tree.shared_weights_of``), and each kept weight is logged. Wrapping a module again
+replaces the weights it keeps; a weight stays kept while any wrapped module keeps it. A ``ModuleInfo``
+without ``inspection``, such as one built by hand, keeps nothing. Each wrapped submodule is named by its
+object path (``blocks.0.attn``), which is also the object path of its call-tree nodes; a ``ModuleInfo``
+without ``object_path`` keeps its ``name``, and the root module is named by its class.
+</ParamField>
+
+<ParamField path="strategy" type="StrategyOption | None" default="None">
+[`StrategyOption`](../tune_strategy/resolver.mdx#aitune-torch-tune_strategy-resolver-StrategyOption) `| None` — Strategy to use for patching.
+</ParamField>
+
+<ParamField path="strategies" type="StrategyList | StrategyMap | None" default="None">
+[`StrategyList`](../module/wrapper_module.mdx#aitune-torch-module-wrapper_module-StrategyList) `|` [`StrategyMap`](../module/wrapper_module.mdx#aitune-torch-module-wrapper_module-StrategyMap) `| None` — Strategies to use for patching.
+</ParamField>
+
+**Returns:** [`T`](#aitune-torch-inspecting-wrapping-T) `|` [`Module`](../module/wrapper_module.mdx#aitune-torch-module-wrapper_module-Module)
+
+A `Module` proxy if the root module is selected, otherwise `obj` with its submodules wrapped in place.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-inspecting-wrapping-LOG_FORMAT">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspecting.wrapping.LOG_FORMAT = '%(asctime)s - %(levelname)s - %(message)s'
+```
+
+</CodeBlock>
+</Anchor>
+
+
+<Anchor id="aitune-torch-inspecting-wrapping-T">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspecting.wrapping.T = TypeVar('T', bound=(torch.nn.Module | Module | Callable[..., Any]))
+```
+
+</CodeBlock>
+</Anchor>
+
+
+<Anchor id="aitune-torch-inspecting-wrapping-logger">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.inspecting.wrapping.logger = getLogger(__name__)
+```
+
+</CodeBlock>
+</Anchor>
+
