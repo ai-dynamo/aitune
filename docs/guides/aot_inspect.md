@@ -523,6 +523,9 @@ models in the same process.
 Modules from `inspect` without `call_tree=True`, or `ModuleInfo` built by hand, keep nothing, so `wrap` and tuning
 behave as before.
 
+A direct `ait.Module` wrapper also lacks inspection metadata. When combining it with bulk wrapping, check whether
+outside code needs its weights before allowing offload. See [Combine bulk and individual wrapping](aot_tuning.md#combine-bulk-and-individual-wrapping).
+
 The call tree has these limits:
 
 - It only knows the paths the recording ran. A weight read or a device lookup on another path (another branch,

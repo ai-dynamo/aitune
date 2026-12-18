@@ -43,7 +43,7 @@ navigation:
         path: ../docs/guides/multi_gpu.md
       - section: Backends
         contents:
-          - page: Backend Catalog
+          - page: Backend Overview
             slug: overview
             path: ../docs/guides/backends/overview.md
           - page: TensorRT Backend

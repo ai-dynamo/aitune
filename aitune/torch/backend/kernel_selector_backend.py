@@ -58,8 +58,8 @@ class KernelSelectorBackendConfig(BackendConfig):
     it can serialize optimization plan instead of this configuration object.
 
     Args:
-        kernel_providers: Static providers considered during kernel optimization. Defaults to PyTorch Flash
-            Attention, PyTorch cuDNN Attention, and FlashAttention-4 providers.
+        kernel_providers: Static providers considered during kernel optimization. Defaults to PyTorch cuDNN
+            Attention, PyTorch Flash Attention, FlashAttention-3 via Diffusers Hub, and FlashAttention-4.
         kernel_generators: Asynchronous generators considered during kernel optimization.
         provider_min_time_share_percent: Minimum profiled time share required for static providers.
         generator_min_time_share_percent: Minimum profiled time share required for dynamic generators.

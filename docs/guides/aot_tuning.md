@@ -80,7 +80,22 @@ The following line shows how to wrap modules.
 model = ait.wrap(model, modules)
 ```
 
+Always retain the return value: selecting the root returns a `Module` proxy; selecting children replaces them
+in place and returns the original container. Choose disjoint boundaries because selecting the root ends wrapping.
+
 You can also specify tuning strategies during wrapping:
+
+Use the resolver when a shared objective is enough. For lower latency:
+
+```python
+strategy = ait.resolve_strategy(objective="latency")
+model = ait.wrap(model, modules, strategy=strategy)
+```
+
+Add `compilation="aot"` or `compilation="jit"` when deployment requires a specific backend build mode.
+The objective applies to each recorded graph; measure the complete request separately. See
+[Tune Strategies](tune_strategies/tune_strategies.md) for explicit candidate lists and constraints.
+For a boundary that requires a particular backend:
 
 ```python
 import aitune.torch as ait
@@ -98,6 +113,39 @@ pipe.to("cuda")
 pipe.unet = ait.Module(pipe.unet, strategy=strategy_for_unet)
 pipe.transformer = ait.Module(pipe.transformer, strategy=strategy_for_transformer)
 ```
+
+#### Combine bulk and individual wrapping
+
+Use `ait.wrap` for boundaries that share configuration and `ait.Module` for a boundary that needs its own
+strategy, explicit input dimensions or graph-specific policies. For a pipeline with two direct module children,
+where `decoder` needs a different strategy:
+
+```python
+info = ait.inspect(pipe, inputs, min_depth=1, call_tree=True)
+common = [m for m in info.get_modules() if m.module is not pipe.decoder]
+pipe = ait.wrap(pipe, common)
+pipe.decoder = ait.Module(
+    pipe.decoder,
+    name="decoder",
+    strategy=ait.OneBackendStrategy(ait.backend.TorchInductorJitBackend()),
+)
+ait.tune(pipe, inputs)
+```
+
+Call `ait.wrap` once, before creating individual wrappers, because it clears the module registry used by
+`ait.tune`. Exclude individually wrapped objects from the bulk selection. Set `min_depth=1` when inspection
+should look below an eligible module root. See [FLUX](../../examples/FLUX/flux/tune.py) for mixed wrapping and
+[ParakeetCTC](../../examples/ParakeetCTC/parakeet_ctc/model.py) for a fully manual workflow.
+
+Give individual wrappers unique, stable names, especially when module classes repeat. The registry uses these
+names as keys. Bulk child names follow inspected object paths; a direct wrapper defaults to the qualified class name.
+
+Bulk wrapping with `call_tree=True` uses inspection metadata to keep externally accessed weights on the device
+during offload. A direct `ait.Module` wrapper does not receive that metadata. Check shared weights before choosing
+an individual boundary; see [Shared weights and wrap](aot_inspect.md#shared-weights-and-wrap).
+
+For different policies within one wrapper, pass `strategies=` instead of `strategy=`. A list follows recorded
+graph order; a mapping uses sample metadata. See the [LLM prefill and decode example](../../examples/LLM/llm/tune.py).
 
 #### User-provided dynamic shapes
 

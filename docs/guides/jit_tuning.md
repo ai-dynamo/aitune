@@ -32,7 +32,9 @@ Your script will run with automatic tuning enabled.
 
 ### Alternative: Import-Based Activation
 
-You can also enable just-in-time tuning by adding a single import at the beginning of your script:
+You can also enable just-in-time tuning by adding a single import at the beginning of your script.
+Activate JIT before constructing the model: the patcher intercepts eligible modules created while activation is
+in effect. Existing instances are unaffected.
 
 ```python
 import aitune.torch.jit.enable  # Enable JIT tuning
@@ -77,10 +79,8 @@ with torch.no_grad():
     output = model(torch.randn(2, 3, 224, 224, device="cuda"))
 ```
 
-This approach allows you to:
-
-- Enable just-in-time tuning for specific functions only
-- Keep the rest of your code unchanged
+Only module construction inside the decorated call is intercepted. The returned modules remain instrumented
+when inference runs outside the factory. Use this approach when the process also creates unrelated models.
 
 ## How Just-in-Time Tuning Works
 
@@ -126,6 +126,13 @@ When AITune detects a graph break, it skips tuning that module and attempts to t
 
 JIT tuning supports two modes that control *when* tuning is triggered.
 
+| Workload | Choose | Reason |
+| --- | --- | --- |
+| Representative inputs from the first eligible call | Default eager | Each module can tune as soon as it is ready. |
+| A known number of calls per module covers the expected inputs | Eager with a higher `min_samples` | Each module can decide when it has enough observations. |
+| Complete requests must finish recording before any module tunes | Deferred | The application chooses when representative requests have finished. |
+| The call pattern is unknown | [JIT inspection](jit_inspect.md) first | Review the executed hierarchy and signatures before choosing a trigger. |
+
 ### Eager Mode (default)
 
 In eager mode, AITune tunes a module automatically after each forward pass as soon as the required number of samples has been collected.  This works well for pipelines where every module is called a predictable number of times per step (e.g. a simple classifier or a fixed-step inference loop).
@@ -136,6 +143,23 @@ from aitune.torch.jit.config import JITMode
 
 jit_config.mode = JITMode.TUNE_EAGER  # default, explicit assignment not required
 ```
+
+The threshold counts calls to each module, rather than complete application requests. If a denoiser runs
+20 times per image, `min_samples=4` with `batch_axis_required=False` can start tuning on the fourth denoising
+step of the first image, before the decoder runs. Choose deferred mode when the whole request must finish first.
+
+For a fixed-shape workload that needs four observations per module, configure JIT before constructing the model:
+
+```python
+from aitune.torch import jit_config
+
+jit_config.min_samples = 4
+jit_config.batch_axis_required = False
+```
+
+With `min_samples=1`, eager tuning skips the dynamic-axis check. Above one, the default
+`batch_axis_required=True` also requires a detected dynamic input axis in at least one recorded graph.
+Keep that check when you expect varying shapes and provide representative sizes.
 
 ### Deferred Mode
 
@@ -168,6 +192,14 @@ pipe("A snowy mountain at sunset")
 # Subsequent calls use the tuned pipeline
 pipe("A snowy mountain at sunset")
 ```
+
+The marker requires `JITMode.TUNE_DEFERRED` and returns before compilation. Deferred readiness uses the marker
+and a recorded call instead of the eager sample and dynamic-axis thresholds. Selection still happens per module
+and graph; the marker does not evaluate the pipeline as a whole. Exercise representative branches and shapes
+before enabling tuning. See the [Stable Diffusion example](../../tests/functional/pytorch/jit/014_jit_sd15_deferred.py).
+
+For multiple ranks, call the marker on every rank after recording. All ranks must reach readiness on the same
+forward and execute modules in the same order. See [multi-GPU JIT tuning](multi_gpu.md#jit-tuning).
 
 ## Configuration
 
@@ -329,6 +361,11 @@ jit_config.cache_dir = Path("/path/to/cache")
 #### strategy
 
 Tune strategy to use during tuning. Decides which backends to try and how to choose between them.
+
+For a shared latency objective, set `jit_config.strategy = ait.resolve_strategy(objective="latency")`
+after importing `aitune.torch as ait`. Both eager and deferred tuning use this setting; changing the strategy
+leaves the tuning trigger unchanged. Use explicit candidates when build options or deployment requirements
+need them, as in the following example.
 
 ```python
 from aitune.torch.backend import (

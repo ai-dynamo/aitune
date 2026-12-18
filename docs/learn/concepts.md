@@ -66,7 +66,7 @@ or use a specified backend. Once selected, the backend serves subsequent calls t
 
 Both are interfaces for extending AITune. You can implement the full backend or strategy in your application package and pass
 it to the normal tuning workflow. A custom backend can run under a built-in strategy, and a custom strategy can
-evaluate built-in backends. See the [Backend Catalog](../guides/backends/overview.md) for built-in options and
+evaluate built-in backends. See the [Backend Overview](../guides/backends/overview.md) for built-in options and
 [Extending AITune](../guides/advanced/extending_aitune.md) for how to implement these interfaces.
 
 ## How a wrapped module uses a backend
