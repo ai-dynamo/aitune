@@ -4,14 +4,16 @@
 
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
 import onnx
 import onnx_ir as ir
+import onnxscript
 import torch
 import torch.nn as nn
-from onnx_ir.passes.common import TopologicalSortPass
+from onnx_ir.passes.common import NameFixPass, TopologicalSortPass
 from packaging.version import Version
 
 from aitune.torch.dynamic_shapes import DynamicDim
@@ -21,7 +23,11 @@ from aitune.torch.libs.exporting.patches.onnx import (
     register_legacy_symbolics,
     rewrite_onnx_model,
 )
-from aitune.torch.libs.exporting.preparation import TensorExportPreparation, prepare_tensor_export
+from aitune.torch.libs.exporting.preparation import (
+    TensorExportPreparation,
+    export_needs_named_inputs,
+    prepare_tensor_export,
+)
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
 from aitune.torch.utils.tensor import format_tensor_name
@@ -52,13 +58,22 @@ class ONNXExporter:
         output_path: Destination for the ONNX artifact.
         use_dynamo: Use Dynamo export if True; otherwise use the legacy tracer.
         opset_version: ONNX operator-set version, or None to use Torch's default.
+        custom_translation_table: Additional Dynamo translations. Registered AITune patches take precedence.
     """
 
-    def __init__(self, output_path: Path, use_dynamo: bool = False, opset_version: int | None = None):
+    def __init__(
+        self,
+        output_path: Path,
+        use_dynamo: bool = False,
+        opset_version: int | None = None,
+        *,
+        custom_translation_table: dict[Callable, Callable] | None = None,
+    ):
         """Initialize the output path and ONNX export mode."""
         self.use_dynamo = use_dynamo
         self.opset_version = opset_version
         self.output_path = output_path
+        self.custom_translation_table = custom_translation_table or {}
 
     def export(
         self,
@@ -77,9 +92,12 @@ class ONNXExporter:
         logger.info("Exporting PyTorch module to ONNX: %s", self.output_path)
 
         try:
-            preparation = prepare_tensor_export(module, sample, graph_spec, device=device)
+            use_named_inputs = self.use_dynamo and export_needs_named_inputs()
+            preparation = prepare_tensor_export(
+                module, sample, graph_spec, device=device, use_named_inputs=use_named_inputs
+            )
             if self.use_dynamo:
-                self._export_dynamo(preparation, graph_spec, verbose)
+                self._export_dynamo(preparation, graph_spec, verbose, use_named_inputs=use_named_inputs)
             else:
                 self._export_trace(preparation, graph_spec, verbose)
             self.verify_model(self.output_path)
@@ -105,6 +123,8 @@ class ONNXExporter:
         preparation: TensorExportPreparation,
         graph_spec: GraphSpec,
         verbose: bool | None = None,
+        *,
+        use_named_inputs: bool,
     ) -> None:
         """Export, sort, and save the prepared adapter with Dynamo.
 
@@ -126,18 +146,13 @@ class ONNXExporter:
                 opset_version=self.opset_version,
                 input_names=input_names,
                 output_names=output_names,
-                dynamic_shapes=dynamic_shapes,
-                custom_translation_table=merge_dynamo_translations(),
+                dynamic_shapes=dynamic_shapes["flat_inputs"] if use_named_inputs and dynamic_shapes else dynamic_shapes,
+                custom_translation_table=self.custom_translation_table | merge_dynamo_translations(),
                 verbose=verbose,
             )
         if onnx_program is None:
             raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
-        if (
-            Version(torch.__version__).release[:2] < (2, 11)
-            and len(set(input_names)) == len(input_names)
-            and len(set(output_names)) == len(output_names)
-        ):
-            _name_optimized_graph_interface(onnx_program.model.graph, input_names, output_names)
+        _name_optimized_graph_interface(onnx_program.model, input_names, output_names)
         rewrite_onnx_model(onnx_program.model)
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.
         TopologicalSortPass()(onnx_program.model)
@@ -259,24 +274,64 @@ def _reserve_dimension_name(base: str, reserved: set[str]) -> str:
     return name
 
 
-def _name_optimized_graph_interface(graph: ir.Graph, input_names: list[str], output_names: list[str]) -> None:
-    """Name graph inputs and outputs after optimization separates aliased outputs.
+def _name_optimized_graph_interface(model: ir.Model, input_names: list[str], output_names: list[str]) -> None:
+    """Repair and restore the optimized graph interface when upstream does not.
 
-    Optimization can also rename inputs that are returned as outputs.
+    ONNX Script 0.6.0 added output alias separation and name deduplication. Torch 2.11
+    moved interface naming after optimization.
 
     Args:
-        graph: Optimized ONNX graph to update in place.
+        model: Optimized ONNX model to update in place.
         input_names: Names in graph input order.
         output_names: Names in graph output order.
 
     Raises:
         RuntimeError: The graph input or output count does not match the corresponding names.
     """
-    for kind, values, names in (
+    repair_names = Version(onnxscript.__version__) < Version("0.6.0")
+    restore_names = Version(torch.__version__).release[:2] < (2, 11)
+    if not repair_names and (
+        not restore_names or len(set(input_names)) != len(input_names) or len(set(output_names)) != len(output_names)
+    ):
+        return
+
+    graph = model.graph
+    interface = (
         ("inputs", graph.inputs, input_names),
         ("outputs", graph.outputs, output_names),
-    ):
+    )
+    for kind, values, names in interface:
         if len(values) != len(names):
             raise RuntimeError(f"Dynamo ONNX export produced {len(values)} graph {kind}; expected {len(names)}.")
-        for value, name in zip(values, names, strict=True):
-            value.name = name
+
+    if repair_names:
+        _separate_aliased_outputs(graph)
+
+    if restore_names:
+        for _, values, names in interface:
+            if len(set(names)) != len(names):
+                continue
+            for value, name in zip(values, names, strict=True):
+                value.name = name
+
+    interface_names = {value.name for values in (graph.inputs, graph.outputs) for value in values}
+    if repair_names and len(interface_names) != len(graph.inputs) + len(graph.outputs):
+        NameFixPass()(model)
+
+
+def _separate_aliased_outputs(graph: ir.Graph) -> None:
+    """Give each output its own value without changing the computation."""
+    seen = set(graph.inputs)
+    for index, value in enumerate(graph.outputs):
+        if value not in seen:
+            seen.add(value)
+            continue
+        alias = ir.Value(
+            name=value.name,
+            type=value.type,
+            shape=value.shape,
+            doc_string=value.doc_string,
+            metadata_props=dict(value.metadata_props),
+        )
+        graph.append(ir.node("Identity", inputs=[value], outputs=[alias]))
+        graph.outputs[index] = alias
