@@ -49,6 +49,41 @@ Loading extracts the checkpoint if a valid unpacked copy is unavailable, verifie
 module state and backend artifacts. Later loads can reuse the unpacked files. Allow write access to the storage
 directory when extraction is needed.
 
+### Load only the modules you need
+
+Save tuned modules separately so you can load one engine and leave the other module in eager mode.
+
+```python
+# After tuning both modules
+ait.save(model.encoder, "encoder.ait")
+ait.save(model.decoder, "decoder.ait")
+
+# In a fresh model with the original weights, leave the decoder eager
+model.encoder = ait.load(model.encoder, "encoder.ait")
+```
+
+If the modules share weights, loading the encoder can still offload tensors the decoder needs.
+
+### Keep shared weights on the device
+
+When loading an ahead-of-time backend, AITune offloads the original weights to `meta` by default. It keeps
+shared weights identified by [call-tree inspection and wrapping](../aot_inspect.md#shared-weights-and-wrap)
+on the device. If an eager module uses shared weights on a path that inspection missed, keep its parameters
+and buffers (including non-persistent buffers) on the device during load. For example, if `model.decoder` runs
+eagerly, use a temporary owner so cleanup releases only this registration.
+
+```python
+from aitune.torch.utils.module import keep_on_device, release_kept_on_device
+
+eager = model.decoder
+owner = object()
+keep_on_device((*eager.parameters(), *eager.buffers()), owner=owner)
+try:
+    model = ait.load(model, "model.ait")
+finally:
+    release_kept_on_device(owner)
+```
+
 ## Use another storage directory
 
 Pass the same storage directory when saving and loading:

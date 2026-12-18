@@ -148,14 +148,14 @@
       "severity": "error"
     },
     {
-      "column": 21,
+      "column": 25,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `record`",
       "severity": "error"
     },
     {
-      "column": 21,
+      "column": 25,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `record`",
@@ -169,7 +169,7 @@
       "severity": "error"
     },
     {
-      "column": 32,
+      "column": 36,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `elapsed_time`",
@@ -351,13 +351,6 @@
       "severity": "error"
     },
     {
-      "column": 67,
-      "path": "aitune/torch/backend/tensorrt/torch_quantization.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['dynamic']` is not assignable to parameter `value` with type `Module | Tensor` in function `torch.nn.modules.module.Module.__setattr__`",
-      "severity": "error"
-    },
-    {
       "column": 21,
       "path": "aitune/torch/backend/tensorrt/torch_quantization.py",
       "name": "missing-attribute",
@@ -369,13 +362,6 @@
       "path": "aitune/torch/backend/tensorrt/torch_quantization.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `Module` has no attribute `_trt_high_precision_dtype`",
-      "severity": "error"
-    },
-    {
-      "column": 72,
-      "path": "aitune/torch/backend/tensorrt/torch_quantization.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['Half']` is not assignable to parameter `value` with type `Module | Tensor` in function `torch.nn.modules.module.Module.__setattr__`",
       "severity": "error"
     },
     {
@@ -1205,13 +1191,6 @@
       "severity": "error"
     },
     {
-      "column": 75,
-      "path": "examples/FLUX/flux/tune.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `truncate_double` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "examples/FLUX/flux/tune.py",
       "name": "missing-attribute",
@@ -1888,20 +1867,6 @@
       "path": "tests/functional/pytorch/039_aitune_torch_profile_cuda_test.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `read_text`",
-      "severity": "error"
-    },
-    {
-      "column": 54,
-      "path": "tests/functional/pytorch/044_aitune_torch_nested_shapes_torch_tensorrt_aot_backend_test.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `CompilationSettings | aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig` is not assignable to parameter `compile_config` with type `CompilationSettings | aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTConfig` in function `aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTAotBackendConfig.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 74,
-      "path": "tests/functional/pytorch/044_aitune_torch_nested_shapes_torch_tensorrt_aot_backend_test.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `truncate_double` in function `aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig.__init__`",
       "severity": "error"
     },
     {
