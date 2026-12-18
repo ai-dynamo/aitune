@@ -28,17 +28,6 @@ DTYPE_ELEMENT_SIZE = {
 }
 
 
-def _get_trt_to_torch_dtype_mapping():
-    return {
-        trt.float32: torch.float32,
-        trt.float16: torch.float16,
-        trt.int32: torch.int32,
-        trt.int8: torch.int8,
-        trt.bool: torch.bool,
-        trt.uint8: torch.uint8,
-    }
-
-
 class TorchOutputAllocator(trt.IOutputAllocator):
     """PyTorch-based output allocator for TensorRT.
 
@@ -77,32 +66,10 @@ class TorchOutputAllocator(trt.IOutputAllocator):
             Memory pointer to the allocated tensor data
         """
         logger.debug("Reallocating output tensor '%s': size=%s, alignment=%s", tensor_name, size, alignment)
-        trt_to_torch_dtype_mapping = _get_trt_to_torch_dtype_mapping()
         try:
-            # Determine the data type for this tensor
-            dtype = torch.float32  # Default fallback
-            if (
-                self._engine_info
-                and hasattr(self._engine_info, "output_dtypes")
-                and tensor_name in self._engine_info.output_dtypes
-            ):
-                engine_dtype = self._engine_info.output_dtypes[tensor_name]
-
-                # First check if it's already a torch dtype
-                if isinstance(engine_dtype, torch.dtype):
-                    dtype = engine_dtype
-                    logger.debug("Using torch dtype %s for tensor '%s' from engine info", dtype, tensor_name)
-                # Otherwise try to map from TensorRT dtype to torch dtype
-                elif engine_dtype in trt_to_torch_dtype_mapping:
-                    dtype = trt_to_torch_dtype_mapping[engine_dtype]
-                    logger.debug(
-                        "Mapped TensorRT dtype %s to torch dtype %s for tensor '%s'",
-                        engine_dtype,
-                        dtype,
-                        tensor_name,
-                    )
-                else:
-                    raise ValueError("Unknown dtype '%s' for tensor '%s'", engine_dtype, tensor_name)
+            dtype = torch.float32
+            if self._engine_info is not None:
+                dtype = self._engine_info.output_dtypes.get(tensor_name, torch.float32)
 
             # Calculate number of elements based on size and dtype
             element_size = DTYPE_ELEMENT_SIZE[dtype]

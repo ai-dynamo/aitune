@@ -148,14 +148,14 @@
       "severity": "error"
     },
     {
-      "column": 21,
+      "column": 25,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `record`",
       "severity": "error"
     },
     {
-      "column": 21,
+      "column": 25,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `record`",
@@ -169,7 +169,7 @@
       "severity": "error"
     },
     {
-      "column": 32,
+      "column": 36,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `elapsed_time`",
