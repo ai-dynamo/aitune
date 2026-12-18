@@ -1,0 +1,268 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Tune a growing Transformers DynamicCache without model downloads."""
+
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+import torch
+from torch import nn
+from transformers import DynamicCache, DynamicLayer
+from transformers.models.llama import LlamaConfig
+
+import aitune.torch as ait
+from aitune.torch.backend import Backend, ONNXRuntimeBackend
+from aitune.torch.jit.config import JITMode
+from aitune.torch.jit.config import config as jit_config
+from aitune.torch.jit.patched_module import ModuleState, PatchedModule
+from aitune.torch.jit.patcher import prepare_for_jit_tuning
+from aitune.torch.module.tuned_module import TunedModule
+from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.lifecycle import Tolerance, assert_onnx_provider_active, pinned_strategy
+from tests.functional_ci.models import seeded
+
+HEAD_DIM = 32
+DECODE_STEPS = 3
+
+
+class DynamicCacheModel(nn.Module):
+    """Project token features and append them to one cache layer."""
+
+    def __init__(self, device: torch.device, seed: int = 0):
+        """Initialize a deterministic token projection.
+
+        Args:
+            device: Device for the projection.
+            seed: Seed for the projection weights.
+        """
+        super().__init__()
+        with seeded(device, seed):
+            self.projection = nn.Linear(HEAD_DIM, HEAD_DIM, bias=False, device=device)
+
+    def forward(
+        self, token: torch.Tensor, past_key_values: DynamicCache
+    ) -> tuple[torch.Tensor, torch.Tensor, DynamicCache]:
+        """Append projected tokens to the supplied cache.
+
+        Args:
+            token: Input token features.
+            past_key_values: Caller-owned cache to update.
+
+        Returns:
+            Updated keys, updated values, and the original cache object.
+        """
+        key = self.projection(token)
+        keys, values = past_key_values.update(key, key * 2, 0)
+        return keys, values, past_key_values
+
+
+@pytest.mark.matrix("aot_tuning.models.transformers-dynamic-cache")
+@with_backends("base")
+@pytest.mark.parametrize("cache_state", ["bare", "lazy"])
+def test_dynamic_cache_aot(case: BackendCase, device: torch.device, tmp_path: Path, cache_state: str) -> None:
+    """Check prefill, decode, and caller cache updates after AOT tuning and checkpoint reload.
+
+    Args:
+        case: Backend factory and numerical tolerance.
+        device: Device for model parameters and inputs.
+        tmp_path: Directory for checkpoint artifacts.
+        cache_state: Initial cache state to exercise.
+    """
+    _check_dynamic_cache_aot(case, device, tmp_path, cache_state)
+
+
+@pytest.mark.matrix("aot_tuning.models.transformers-dynamic-cache")
+@with_backends(
+    "base",
+    marks={
+        "tensorrt-trace": pytest.mark.xfail(
+            reason="TorchScript ONNX cat rejects rank-1 empty tensor inputs concatenated with rank-4 KV tensors",
+            raises=AssertionError,
+            strict=True,
+        ),
+    },
+)
+def test_dynamic_cache_aot_empty(case: BackendCase, device: torch.device, tmp_path: Path) -> None:
+    """Check AOT tuning and reload for an initialized cache with empty tensors.
+
+    Args:
+        case: Backend factory and numerical tolerance.
+        device: Device for model parameters and inputs.
+        tmp_path: Directory for checkpoint artifacts.
+    """
+    _check_dynamic_cache_aot(case, device, tmp_path, "empty")
+
+
+def _check_dynamic_cache_aot(case: BackendCase, device: torch.device, tmp_path: Path, cache_state: str) -> None:
+    """Check prefill, decode, and caller cache updates after AOT tuning and checkpoint reload.
+
+    Args:
+        case: Backend factory and numerical tolerance.
+        device: Device for model parameters and inputs.
+        tmp_path: Directory for checkpoint artifacts.
+        cache_state: Initial cache state to exercise.
+    """
+    backend = case.factory()
+    tuned = ait.Module(DynamicCacheModel(device).eval(), "dynamic-cache", strategy=pinned_strategy(backend))
+
+    def pipeline(value: torch.Tensor) -> None:
+        """Record prefill and decode calls on a fresh cache.
+
+        Args:
+            value: Representative token tensor.
+        """
+        _record_updates(tuned, value, cache_state)
+
+    restored = None
+    try:
+        with torch.no_grad():
+            ait.tune(pipeline, [_input(device)[0]], batch_sizes=[1], device=device, ignore_failing_modules=False)
+        _assert_pinned_backends(tuned.module, backend)
+        _check_updates(tuned, device, case.tolerance, cache_state)
+
+        checkpoint = tmp_path / "dynamic_cache.ait"
+        ait.save(tuned, checkpoint)
+        tuned.deactivate()
+        restored = ait.load(DynamicCacheModel(device, seed=1).eval(), checkpoint)
+        assert isinstance(restored, ait.Module)
+        _assert_pinned_backends(restored.module, backend)
+        _check_updates(restored, device, case.tolerance, cache_state)
+    finally:
+        if isinstance(restored, ait.Module):
+            restored.deactivate()
+        tuned.deactivate()
+
+
+@pytest.mark.matrix("jit_tuning.models.transformers-dynamic-cache")
+@with_backends("base")
+def test_dynamic_cache_jit(case: BackendCase, device: torch.device) -> None:
+    """Check prefill, decode, and caller cache updates after JIT tuning.
+
+    Args:
+        case: Backend factory and numerical tolerance.
+        device: Device for model parameters and inputs.
+    """
+    backend = case.factory()
+    jit_config.mode = JITMode.TUNE_EAGER
+    jit_config.device = device
+    jit_config.min_samples = DECODE_STEPS + 1
+    jit_config.batch_axis_required = False
+    jit_config.strategy = pinned_strategy(backend)
+    with prepare_for_jit_tuning():
+        model = DynamicCacheModel(device).eval()
+    with torch.no_grad():
+        _record_updates(model, _input(device), "bare")
+    (head,) = PatchedModule.heads
+    assert head._state == ModuleState.TUNED
+    tuned = head._wrapper
+    try:
+        _assert_pinned_backends(tuned, backend)
+        _check_updates(model, device, case.tolerance, "bare")
+    finally:
+        if isinstance(tuned, TunedModule):
+            tuned.deactivate()
+
+
+def _make_cache(device: torch.device, cache_state: str) -> DynamicCache:
+    """Build a cache in the state required by the test case.
+
+    Args:
+        device: Device for any initialized tensors.
+        cache_state: Whether to start with a bare, lazy, or initialized empty cache.
+
+    Returns:
+        A new cache in the requested state.
+    """
+    if cache_state == "bare":
+        return DynamicCache()
+    config = LlamaConfig(
+        num_hidden_layers=1, num_attention_heads=1, num_key_value_heads=1, hidden_size=HEAD_DIM, head_dim=HEAD_DIM
+    )
+    cache = DynamicCache(config=config)
+    if cache_state == "empty":
+        cache.early_initialization(1, 1, HEAD_DIM, torch.float32, device)
+    return cache
+
+
+def _input(device: torch.device) -> torch.Tensor:
+    """Create a representative token tensor.
+
+    Args:
+        device: Device for the input.
+
+    Returns:
+        A tensor with one batch, head, and token.
+    """
+    return torch.ones(1, 1, 1, HEAD_DIM, device=device)
+
+
+def _record_updates(model: Callable, value: torch.Tensor, cache_state: str) -> None:
+    """Run prefill followed by consecutive decode calls.
+
+    Args:
+        model: Model or wrapper to call.
+        value: Representative token tensor.
+        cache_state: Initial cache state to record.
+    """
+    cache = _make_cache(value.device, cache_state)
+    model(value.expand(-1, -1, 2, -1), cache)
+    for step in range(1, DECODE_STEPS + 1):
+        model(value * (step + 1), cache)
+
+
+def _assert_pinned_backends(tuned: object, backend: Backend) -> None:
+    """Check that prefill and decode both selected the requested backend.
+
+    Args:
+        tuned: Wrapper containing the tuned graphs.
+        backend: Backend pinned for this case.
+    """
+    assert isinstance(tuned, TunedModule)
+    assert len(tuned.backends) == 2
+    for selected in tuned.backends.values():
+        assert type(selected) is type(backend)
+        assert selected.key() == backend.key()
+        if isinstance(selected, ONNXRuntimeBackend):
+            assert_onnx_provider_active(selected)
+
+
+@torch.no_grad()
+def _check_updates(model: Callable, device: torch.device, tolerance: Tolerance, cache_state: str) -> None:
+    """Compare interleaved caller caches with eager inference.
+
+    Args:
+        model: Tuned callable to compare.
+        device: Device for inputs and the eager model.
+        tolerance: Allowed numerical difference from eager.
+        cache_state: Initial cache state for each caller.
+    """
+    reference = DynamicCacheModel(device).eval()
+    caches = [_make_cache(device, cache_state) for _ in range(2)]
+    reference_caches = [_make_cache(device, cache_state) for _ in caches]
+    token = _input(device)
+    for step in range(DECODE_STEPS + 1):
+        for index, (cache, reference_cache) in enumerate(zip(caches, reference_caches, strict=True)):
+            value = token * (index + step + 1)
+            if step == 0:
+                value = value.expand(-1, -1, 2, -1)
+            previous_layer = cache.layers[0] if cache.layers else None
+            assert previous_layer is None or isinstance(previous_layer, DynamicLayer)
+            previous_keys = previous_layer.keys if previous_layer is not None else None
+            expected_keys, expected_values, _ = reference(value, reference_cache)
+            keys, values, returned_cache = model(value, cache)
+            assert returned_cache is cache
+            assert cache.get_seq_length() == step + 2
+            layer = cache.layers[0]
+            assert isinstance(layer, DynamicLayer)
+            if previous_layer is not None:
+                assert layer is previous_layer
+            assert keys is layer.keys and values is layer.values
+            assert keys is not previous_keys
+            tolerance.assert_close(keys, expected_keys)
+            tolerance.assert_close(values, expected_values)
+        for cache, reference_cache in zip(caches, reference_caches, strict=True):
+            actual_layer, reference_layer = cache.layers[0], reference_cache.layers[0]
+            assert isinstance(actual_layer, DynamicLayer)
+            assert isinstance(reference_layer, DynamicLayer)
+            tolerance.assert_close(actual_layer.keys, reference_layer.keys)
