@@ -8,6 +8,7 @@ from typing import Any, cast
 import torch
 
 from aitune.torch.module.graph_spec import GraphSpec
+from aitune.torch.module.locator import Locator
 from aitune.torch.module.sample_store import Sample
 
 
@@ -50,6 +51,7 @@ def resize_sample_to_shape(
     args, kwargs = copy.deepcopy(sample)
     call_layout = graph_spec.forward_signature.capture_call_layout(args, kwargs)
     forward_inputs = graph_spec.forward_signature.normalize(args, kwargs)
+    replacements = []
     for locator, tensor_spec in graph_spec.input_spec.tensor_data:
         tensor = cast(torch.Tensor, locator.get_value(forward_inputs.arguments))
         target_shape = list(getattr(tensor_spec, shape_attr))
@@ -57,9 +59,10 @@ def resize_sample_to_shape(
             for axis in tensor_spec.get_batch_axis_multipliers():
                 target_shape[axis] = tensor.shape[axis]
         resized_tensor = _resize_tensor(tensor, target_shape)
-        updated_arguments = locator.set_value(forward_inputs.arguments, resized_tensor)
-        forward_inputs.arguments = cast(dict[str, Any], updated_arguments)
-    return call_layout.restore(forward_inputs.arguments)
+        if resized_tensor is not tensor:
+            replacements.append((locator, resized_tensor))
+    updated_arguments = Locator.set_values(forward_inputs.arguments, replacements)
+    return call_layout.restore(cast(dict[str, Any], updated_arguments))
 
 
 def _resize_tensor(tensor: torch.Tensor, target_shape: list[int]) -> torch.Tensor:
