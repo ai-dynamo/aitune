@@ -52,5 +52,12 @@ class AITuneUserInputError(AITuneError):
     """
 
 
+class AITuneEmptyDatasetError(AITuneUserInputError, ValueError):
+    """Raised when a dataset has no samples to build a batch from.
+
+    Also a `ValueError`, so callers that catch either type handle it.
+    """
+
+
 class AITunePublicationError(AITuneError):
     """Raised when an artifact cannot be published."""
