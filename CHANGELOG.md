@@ -8,6 +8,7 @@ title: "Changelog"
 ## 0.8.0 (unreleased)
 
 - feat: explicitly register existing module instances as targeted JIT tuning heads
+- feat: preserve caller-owned placement for registered eager and TorchInductor JIT source modules
 - feat: restore recorded input mutations and output-to-input object identity across TorchInductor AOT, Torch-TensorRT AOT, ONNX Runtime, and TensorRT, including checkpoint save/load, so compiled modules can update caller-owned caches and state used by later calls
 - feat: support Transformers 4.x and 5.x `StaticCache` tensors and initialization metadata across compiled calls and checkpoint save/load, allowing supported generation workflows to retain cache updates and lazy initialization state
 - feat: support Transformers `EncoderDecoderCache` with static self-attention and cross-attention caches, restoring per-layer `is_updated` flags so later decode calls reuse initialized cross-attention state; dynamic caches remain unsupported
