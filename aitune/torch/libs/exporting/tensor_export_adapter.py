@@ -158,23 +158,33 @@ class TensorExportAdapter(nn.Module):
 
 
 def _validate_container_reads(arguments: dict[str, Any], input_spec: SampleMetadata) -> None:
-    """Check indexed reads on recorded tensor paths before replacing tensors with placeholders.
+    """Check container reads on recorded tensor paths before replacing tensors with placeholders.
 
-    Flattening uses Python indexing, but reconstruction writes directly to container storage.
-    A getter that transforms an entry would apply that transformation again during forward.
+    Flattening uses Python indexing and attribute access. Reconstruction writes directly to
+    storage, so a getter that transforms a value would apply that transformation again in forward.
 
     Args:
         arguments: Normalized inputs from the export sample.
         input_spec: Recorded tensor paths used for flattening.
 
     Raises:
-        AITuneUserInputError: An indexed read returns a different object from the stored entry.
+        AITuneUserInputError: A container read returns a different object from the stored value.
     """
     for locator, _ in input_spec.tensor_data:
         parent: Any = arguments
         for key, kind in locator.path_iter():
             if kind in (ObjectType.DATACLASS, ObjectType.USER_TYPE):
-                parent = getattr(parent, cast(str, key))
+                name = cast(str, key)
+                child = getattr(parent, name)
+                if isinstance(parent, (dict, list, tuple, UserDict)):
+                    attributes = getattr(parent, "__dict__", {})
+                    stored = attributes[name] if name in attributes else object.__getattribute__(parent, name)
+                    if child is not stored:
+                        raise AITuneUserInputError(
+                            f"Cannot export {type(parent).__name__} on tensor path {locator}: "
+                            "attribute reads must return the stored object unchanged. Move the transformation into forward."
+                        )
+                parent = child
                 continue
             child = parent[key]
             if kind == ObjectType.DICT:

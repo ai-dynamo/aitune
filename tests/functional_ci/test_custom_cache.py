@@ -16,7 +16,7 @@ from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
-from aitune.torch.module.locator import Locator
+from aitune.torch.module.locator import InputAdapter, Locator
 from aitune.torch.module.tuned_module import TunedModule
 from tests.functional_ci.backends import BackendCase, with_backends
 from tests.functional_ci.lifecycle import Tolerance, assert_matches_eager, assert_onnx_provider_active, pinned_strategy
@@ -47,6 +47,31 @@ class CustomCache:
         self.initialized = False
 
 
+@dataclass
+class LazyStreamCache:
+    """Allocate the caller's stream list on the first update."""
+
+    streams: list[torch.Tensor] | None = None
+    initialized: bool = False
+
+    @property
+    def values(self) -> torch.Tensor | None:
+        """Return the accumulated features once the stream exists."""
+        return None if self.streams is None else self.streams[0]
+
+    @values.setter
+    def values(self, value: torch.Tensor) -> None:
+        """Initialize or replace the first stream.
+
+        Args:
+            value: Accumulated features for this caller.
+        """
+        if self.streams is None:
+            self.streams = [value]
+        else:
+            self.streams[0] = value
+
+
 class StreamingModel(nn.Module):
     """Accumulate projected features across calls."""
 
@@ -60,7 +85,9 @@ class StreamingModel(nn.Module):
         super().__init__()
         self.projection = make_mlp(device, seed)
 
-    def forward(self, value: torch.Tensor, options: ChunkOptions, cache: DataclassCache | CustomCache) -> torch.Tensor:
+    def forward(
+        self, value: torch.Tensor, options: ChunkOptions, cache: DataclassCache | CustomCache | LazyStreamCache
+    ) -> torch.Tensor:
         """Accumulate projected features in the cache.
 
         Args:
@@ -77,7 +104,9 @@ class StreamingModel(nn.Module):
         return projected + cache.values
 
 
-@pytest.fixture(params=[DataclassCache, CustomCache], ids=["dataclass", "registered-class"])
+@pytest.fixture(
+    params=[DataclassCache, CustomCache, LazyStreamCache], ids=["dataclass", "registered-class", "lazy-stream"]
+)
 def cache_type(request, monkeypatch):
     """Enable strict matching and provide the selected cache class.
 
@@ -91,10 +120,22 @@ def cache_type(request, monkeypatch):
     monkeypatch.setattr(ait.config, "strict_mode", True)
     # Include the readiness flag in graph matching as well as mutation capture.
     Locator.register_user_type(CustomCache, only_tensors=False)
+    # Keep the initial None visible. The adapter creates the list, and the backend supplies its tensor.
+    Locator.register_user_type(
+        LazyStreamCache,
+        input_adapter=InputAdapter(
+            "test.lazy-stream.v1",
+            describe=lambda path, cache: (cache.streams is not None, ()),
+            snapshot=lambda cache: cache.streams is None,
+            effect=lambda cache, empty: True if empty and cache.streams is not None else None,
+            replay=lambda cache, effect: setattr(cache, "streams", [None]),
+        ),
+    )
     try:
         yield request.param
     finally:
         Locator.unregister_user_type(CustomCache)
+        Locator.unregister_user_type(LazyStreamCache)
 
 
 @pytest.mark.matrix("aot_tuning.models.custom-cache", "modes.aot-save-load")
