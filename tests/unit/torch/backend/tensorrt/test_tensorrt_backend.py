@@ -1422,7 +1422,9 @@ def test_set_input_tensors_rejects_invalid_address(mocker):
         backend._set_input_tensors({"args_0": tensor})
 
 
-def test_infer_selects_optimization_profile_before_setting_inputs(mocker):
+@pytest.mark.parametrize("level, timing_calls", [("INFO", 0), ("DEBUG", 1)])
+def test_infer_selects_profile_and_times_only_for_debug_logging(mocker, caplog, level, timing_calls):
+    caplog.set_level(level, logger=TensorRTBackend.__module__)
     backend = TensorRTBackend(TensorRTBackendConfig(use_cuda_graphs=False))
     backend._graph_spec = mocker.MagicMock()
     backend._graph_spec.forward_signature.normalize.return_value.arguments = {}
@@ -1442,6 +1444,10 @@ def test_infer_selects_optimization_profile_before_setting_inputs(mocker):
 
     assert backend._infer() == "output"
     backend._cuda_stream.wait_stream.assert_called_once_with(current_stream.return_value)
+    backend._cuda_stream.synchronize.assert_called_once()
+    assert backend._start_time.record.call_count == timing_calls
+    assert backend._end_time.record.call_count == timing_calls
+    assert backend._start_time.elapsed_time.call_count == timing_calls
     assert calls == ["profile", "inputs"]
 
 
