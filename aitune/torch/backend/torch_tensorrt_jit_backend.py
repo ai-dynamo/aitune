@@ -38,12 +38,14 @@ except (ImportError, RuntimeError, OSError):
             disable_tf32: Whether to disable TF32 in TensorRT layers. Defaults to False.
             require_full_compilation: Whether to require one TensorRT engine for the whole graph.
                 Defaults to False.
+            truncate_double: Whether to cast float64 engine inputs and weights to float32. Defaults to False.
         """
 
         workspace_size: int = 0
         min_block_size: int = 5
         disable_tf32: bool = False
         require_full_compilation: bool = False
+        truncate_double: bool = False
 
 
 logger = getLogger(__name__)
@@ -59,17 +61,15 @@ def assert_torch_tensorrt():
 class TorchTensorRTJitBackendConfig(BackendConfig):
     """Configuration for torch.compile(backend="torch_tensorrt").
 
-    Defaults preserve torch.compile behavior unless callers opt into stricter compilation options.
-
     Attributes:
-        compile_config: Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig().
+        compile_config: Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig(truncate_double=True).
         fullgraph: Whether to require full-graph compilation. Defaults to False.
         dynamic: Dynamic shape compilation setting. Defaults to None, so graph metadata decides.
         autocast_enabled: Whether to enable autocast during compilation. Defaults to False.
         autocast_dtype: Autocast dtype to use when autocast is enabled. Defaults to None.
     """
 
-    compile_config: TorchTensorRTConfig = field(default_factory=TorchTensorRTConfig)
+    compile_config: TorchTensorRTConfig = field(default_factory=lambda: TorchTensorRTConfig(truncate_double=True))
     fullgraph: bool = False
     dynamic: bool | None = None
     autocast_enabled: bool = False
@@ -109,6 +109,7 @@ class TorchTensorRTJitBackendConfig(BackendConfig):
         if isinstance(data.get("compile_config"), dict):
             compile_config = dict(data["compile_config"])
             compile_config.pop("device", None)
+            compile_config.setdefault("truncate_double", True)
             data["compile_config"] = TorchTensorRTConfig(**compile_config)
         return cls(**data)
 

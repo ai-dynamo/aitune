@@ -105,6 +105,10 @@ def test_dynamo_export_keeps_unique_names_for_colliding_output_paths(tmp_path):
     path = ONNXExporter(tmp_path / "colliding.onnx", use_dynamo=True).export(model, sample, graph_spec)
 
     assert len({value.name for value in onnx.load(path).graph.output}) == 2
+    session = ort.InferenceSession(path.as_posix(), providers=["CPUExecutionProvider"])
+    first, second = session.run(None, {format_tensor_name("x", "input"): x.numpy()})
+    torch.testing.assert_close(torch.from_numpy(first), x + 1)
+    torch.testing.assert_close(torch.from_numpy(second), x + 2)
 
 
 @pytest.mark.parametrize("missing", ["inputs", "outputs"])
@@ -126,8 +130,8 @@ def test_dynamo_export_rejects_incomplete_graph_interface(missing, mocker, tmp_p
 
 
 @pytest.mark.skipif(
-    tuple(int(component) for component in torch.__version__.split(".")[:2]) < (2, 10),
-    reason="Requires PyTorch 2.10 or newer; PyTorch 2.9 generates invalid export guards referencing 'L'",
+    tuple(int(component) for component in torch.__version__.split(".")[:2]) < (2, 9),
+    reason="Requires PyTorch 2.9 or newer",
 )
 def test_dynamo_export_preserves_nested_dynamic_shapes(tmp_path):
     model = ToyNestedInputModel().eval()
