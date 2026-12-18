@@ -7,6 +7,10 @@
 Measure CPU tensor flattening, output reconstruction, and restoration overhead.
 These measurements exclude model execution and do not measure end-to-end inference.
 
+The shared-dimension benchmark measures repeated `GraphSpec.batch_size_range()` calls
+for 1, 8, and 32 cache layers. It excludes recording and the first lookup that builds
+the graph's index of shared axes.
+
 Run from the repository root:
 
 ```bash
