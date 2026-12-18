@@ -4,6 +4,7 @@
 
 from pathlib import Path
 
+import onnx
 import pytest
 import torch
 from polygraphy.backend.trt import Profile
@@ -1071,6 +1072,31 @@ def test_get_profiles_single_profile():
     assert pr[input_name].max == (4, IN_FEATURES)
 
 
+def test_legacy_export_profiles_omit_pruned_inputs(tmp_path):
+    """Keep profiles aligned with the inputs retained by legacy ONNX export.
+
+    Args:
+        tmp_path: Directory for the ONNX graph with a pruned input.
+
+    Returns:
+        None.
+    """
+    module = torch.nn.Linear(IN_FEATURES, OUT_FEATURES)
+    x = torch.randn(2, IN_FEATURES)
+    sample = ((x, x.clone()), {})
+    graph_spec = make_graph_spec(_two_inputs, sample, x)
+    input_info = onnx.helper.make_tensor_value_info("input_x", onnx.TensorProto.FLOAT, x.shape)
+    graph = onnx.helper.make_graph([], "pruned", [input_info], [input_info])
+    onnx_path = tmp_path / "pruned.onnx"
+    onnx.save(onnx.helper.make_model(graph), onnx_path)
+
+    backend = TensorRTBackend(TensorRTBackendConfig(use_dynamo=False))
+    (profile,) = backend._get_export_profiles(module, graph_spec, [sample], onnx_path)
+
+    assert set(profile) == {"input_x"}
+    assert profile["input_x"].opt == x.shape
+
+
 def test_get_profiles_uses_explicit_shape_range():
     backend = TensorRTBackend()
     sample = ((torch.randn(2, IN_FEATURES),), {})
@@ -1422,6 +1448,39 @@ def test_set_input_tensors_rejects_invalid_address(mocker):
         backend._set_input_tensors({"args_0": tensor})
 
 
+def test_set_input_tensors_binds_empty_buffers_at_distinct_non_null_addresses(mocker):
+    """Keep empty input addresses distinct, stable, and shared with their aliased outputs.
+
+    Args:
+        mocker: Fixture for the TensorRT execution context and null-pointer input tensor.
+
+    Returns:
+        None.
+    """
+    backend = TensorRTBackend(TensorRTBackendConfig(use_cuda_graphs=False))
+    backend._context = mocker.MagicMock()
+    backend._output_input_aliases = {"aliased_output": "keys"}
+    empty = mocker.MagicMock(shape=(0,), dtype=torch.float32, is_cuda=True)
+    empty.is_contiguous.return_value = True
+    empty.data_ptr.return_value = 0
+    empty.new_empty.side_effect = torch.empty
+    inputs = {"keys": empty, "values": empty}
+
+    backend._set_input_tensors(inputs)
+    first_addresses = dict(call.args for call in backend._context.set_tensor_address.call_args_list)
+    backend._context.set_tensor_address.reset_mock()
+    backend._set_input_tensors(inputs)
+    repeated_addresses = dict(call.args for call in backend._context.set_tensor_address.call_args_list)
+
+    assert first_addresses["keys"] != 0
+    assert first_addresses["values"] != 0
+    assert first_addresses["keys"] != first_addresses["values"]
+    assert first_addresses["aliased_output"] == first_addresses["keys"]
+    assert repeated_addresses == first_addresses
+    backend._context.set_input_shape.assert_any_call("keys", (0,))
+    assert backend._aliased_outputs["aliased_output"] is empty
+
+
 @pytest.mark.parametrize("level, timing_calls", [("INFO", 0), ("DEBUG", 1)])
 def test_infer_selects_profile_and_times_only_for_debug_logging(mocker, caplog, level, timing_calls):
     caplog.set_level(level, logger=TensorRTBackend.__module__)
@@ -1699,7 +1758,7 @@ def test_build_modelopt_torch_calibrates_on_calibration_samples(mock_tensorrt_co
     mock_quantizer = mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.TorchQuantizer")
     _, onnx_path = _stub_ptq_engine(tmp_path)
     mocker.patch.object(TensorRTBackend, "_export_onnx", return_value=onnx_path)
-    get_profiles = mocker.patch.object(TensorRTBackend, "get_profiles", return_value=[])
+    get_profiles = mocker.patch.object(TensorRTBackend, "get_profiles", autospec=True, return_value=[])
 
     backend = TensorRTBackend()
     model = ToyTorchModel()
@@ -1718,7 +1777,7 @@ def test_build_modelopt_torch_calibrates_on_calibration_samples(mock_tensorrt_co
 
     quantize_kwargs = mock_quantizer.return_value.quantize.call_args.kwargs
     assert list(quantize_kwargs["samples"]) == calibration_samples
-    get_profiles.assert_called_once_with(graph_spec=graph_spec, samples=warmup_samples)
+    get_profiles.assert_called_once_with(backend, graph_spec=graph_spec, samples=warmup_samples)
 
 
 @pytest.mark.parametrize(
@@ -1743,7 +1802,7 @@ def test_build_selects_samples_for_onnx_and_profiles(
     _, onnx_path = _stub_ptq_engine(tmp_path)
     transform = mocker.patch(f"aitune.torch.backend.tensorrt.tensorrt_backend.{method}", return_value=onnx_path)
     mocker.patch.object(TensorRTBackend, "_export_onnx", return_value=onnx_path)
-    get_profiles = mocker.patch.object(TensorRTBackend, "get_profiles", return_value=[])
+    get_profiles = mocker.patch.object(TensorRTBackend, "get_profiles", autospec=True, return_value=[])
     mocker.patch.object(TensorRTBackend, "_activate")
     mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.cuda_set_device")
     mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.move_module_to_device")
@@ -1761,7 +1820,7 @@ def test_build_selects_samples_for_onnx_and_profiles(
         backend._build(model, graph_spec, samples, tmp_path)
 
     assert transform.call_args.kwargs["samples"] is (samples.calibration if uses_calibration else samples)
-    get_profiles.assert_called_once_with(graph_spec=graph_spec, samples=samples)
+    get_profiles.assert_called_once_with(backend, graph_spec=graph_spec, samples=samples)
     assert caplog.text.count("Calibrating on 1 sample") == int(uses_calibration)
 
 
