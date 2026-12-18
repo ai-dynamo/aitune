@@ -122,12 +122,6 @@ def feature_history_adapter():
 
 
 @pytest.mark.usefixtures("feature_history_adapter")
-@pytest.mark.xfail(
-    condition=torch.__version__.startswith("2.9."),
-    reason="PyTorch 2.9 emits an undefined L in variadic dynamic-shape guards (pytorch/pytorch#162599)",
-    raises=NameError,
-    strict=True,
-)
 def test_export_replays_structure_and_shares_non_batch_axes(tmp_path: Path) -> None:
     """Verify exported calls grow a restored history and share the sequence dimension.
 
