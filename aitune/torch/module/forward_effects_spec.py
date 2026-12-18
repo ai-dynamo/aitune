@@ -418,9 +418,16 @@ class ForwardEffectsCapture:
         nodes = tuple(Locator.find_nodes(arguments, include_ignored=True))
         ignored_input_paths = tuple(locator for locator, value in nodes if Locator.is_ignored(value))
         post_call_nodes = {locator: value for locator, value in nodes if not Locator.is_ignored(value)}
+        structure_effects, replayed_paths = self._capture_structure_effects(post_call_nodes)
         for locator in self._before:
-            if locator not in after and locator in post_call_nodes:
-                after[locator] = post_call_nodes[locator]
+            if locator in after or locator not in post_call_nodes:
+                continue
+            value = post_call_nodes[locator]
+            # A leaf such as streams=None can become a list created by adapter replay.
+            # Restoring that list as a constant would overwrite its live tensors with the sample.
+            if Locator.is_traversable(value) and any(path.is_prefix_of(locator) for path in replayed_paths):
+                continue
+            after[locator] = value
 
         for locator, value in after.items():
             kind = _mutation_kind(self._before.get(locator), value)
@@ -441,29 +448,31 @@ class ForwardEffectsCapture:
             input_mutations=tuple(mutations),
             output_input_aliases=output_input_aliases,
             ignored_input_paths=ignored_input_paths,
-            structure_effects=self._capture_structure_effects(post_call_nodes),
+            structure_effects=structure_effects,
         )
 
     def _capture_structure_effects(
         self, post_call_nodes: dict[Locator, Any]
-    ) -> tuple[tuple[Locator, str, StructureData], ...]:
+    ) -> tuple[tuple[tuple[Locator, str, StructureData], ...], list[Locator]]:
         """Capture replay data for adapted inputs that kept their identity.
 
         Args:
             post_call_nodes: Input objects indexed by path after forward.
 
         Returns:
-            Recorded structure changes in input traversal order.
+            One effect per changed object and all surviving input paths covered by replay.
         """
         effects = []
+        replayed_paths = []
         for paths, value, adapter, snapshot in self._structures:
-            # Forward may replace one alias while retaining another path to the same object.
-            locator = next((path for path in paths if post_call_nodes.get(path) is value), None)
-            if locator is not None and adapter.effect is not None:
+            # Replay once, but exclude container replacements through every surviving alias.
+            surviving = [path for path in paths if post_call_nodes.get(path) is value]
+            if surviving and adapter.effect is not None:
                 effect = adapter.effect(value, snapshot)
                 if effect is not None:
-                    effects.append((locator, adapter.name, effect))
-        return tuple(effects)
+                    effects.append((surviving[0], adapter.name, effect))
+                    replayed_paths.extend(surviving)
+        return tuple(effects), replayed_paths
 
 
 def identity_mismatch_hint(expected: SampleMetadata, actual: SampleMetadata, *, allow_unrecorded: bool = False) -> str:

@@ -5,7 +5,7 @@
 import dataclasses
 import inspect
 import itertools
-from collections import UserDict
+from collections import OrderedDict, UserDict
 from collections.abc import Callable, Generator, Iterable, Iterator
 from enum import IntEnum
 from functools import cache, cached_property
@@ -211,6 +211,8 @@ class Locator:
             items[cast(int, accessor)] = value
             updated = type(container)(*items) if hasattr(container, "_fields") else type(container)(items)
             return parent.set_value(obj, updated)
+        elif not self._is_output and isinstance(container, (dict, list, UserDict)):
+            self._store_input_item(container, accessor, value)
         else:
             container[accessor] = value
         return obj
@@ -232,6 +234,24 @@ class Locator:
         repeatedly rebuilding large or nested tuples, but adds Python overhead for small mutable containers.
         """
         return Locator._set_values_at_depth(obj, tuple(replacements), 0)
+
+    @staticmethod
+    def _store_input_item(container: dict | list | UserDict, key: int | str, value: object) -> None:
+        """Restore the stored value without running the module's assignment transformation twice.
+
+        Args:
+            container: Caller-owned input container.
+            key: Recorded item key or storage index.
+            value: Value after the original assignment.
+        """
+        storage = container.data if isinstance(container, UserDict) else container
+        if isinstance(storage, list):
+            list.__setitem__(storage, cast(int, key), value)
+        elif isinstance(storage, OrderedDict):
+            # OrderedDict also maintains a linked list of keys when forward adds an entry.
+            OrderedDict.__setitem__(storage, key, value)
+        else:
+            dict.__setitem__(storage, key, value)
 
     @staticmethod
     def _set_values_at_depth(
@@ -340,7 +360,10 @@ class Locator:
         Yields:
             Entry and attribute access paths.
         """
-        yield from Locator._iter_sequence(current)
+        # Flattening reads by index. A list subclass may iterate in a different order.
+        items = list.__iter__(current) if isinstance(current, list) else current
+        for index, value in enumerate(items):
+            yield index, value, ObjectType.SEQUENCE
         yield from Locator._iter_container_attributes(current)
 
     @staticmethod
