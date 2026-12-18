@@ -166,6 +166,8 @@ class GraphSpec:
 
         Keep the override separate from a complete ShapeDefinition so unrelated axes retain
         their recorded bounds instead of becoming static on the first observation.
+        Set explicit definitions before the first lookup. To change them afterwards,
+        create a new graph with ``dataclasses.replace(graph, dynamic_shapes=...)``.
 
         Args:
             locator: Tensor input whose adapter group may have an explicit dimension.
@@ -173,23 +175,9 @@ class GraphSpec:
         Returns:
             The normalized axis and shared dimension, or None without an override.
         """
-        entry = self.input_spec.input_tensor_rules.get(locator)
-        if entry is None:
+        if not self.dynamic_shapes:
             return None
-        rule, group = entry
-        rank = len(dict(self.input_spec.tensor_data)[locator].shape)
-        if rule.infer_shape_only or rule.axis is None or not -rank <= rule.axis < rank:
-            return None
-        for other, (other_rule, other_group) in self.input_spec.input_tensor_rules.items():
-            definition = self.get_shape_definition(other)
-            if other_group != group or definition is None or other_rule.axis is None:
-                continue
-            if not -len(definition) <= other_rule.axis < len(definition):
-                continue
-            dimension = definition[other_rule.axis]
-            if isinstance(dimension, DynamicDim):
-                return rule.axis % rank, dimension
-        return None
+        return self._shared_input_dimensions.get(locator)
 
     def get_effective_input_shapes(
         self, locator: Locator, tensor_spec: TensorSpec
@@ -316,6 +304,44 @@ class GraphSpec:
             for index, (locator, _) in enumerate(self.input_spec.tensor_data)
             if locator in rules and rules[locator][0].contiguous
         )
+
+    @cached_property
+    def _shared_input_dimensions(self) -> dict[Locator, tuple[int, DynamicDim]]:
+        """Index shared axes once for the graph's fixed adapter rules, ranks and explicit shapes.
+
+        A group can declare its dimension on a later input. Collect declarations before
+        assigning them to members. Observed bounds can still change during recording.
+
+        Returns:
+            Normalized axes and explicit dimensions for the participating tensor paths.
+        """
+        rules = self.input_spec.input_tensor_rules
+        dimensions: dict[int, DynamicDim] = {}
+        for locator, (rule, group) in rules.items():
+            if group in dimensions or rule.infer_shape_only or rule.axis is None:
+                continue
+            definition = self.get_shape_definition(locator)
+            if definition is None or not -len(definition) <= rule.axis < len(definition):
+                continue
+            dimension = definition[rule.axis]
+            if isinstance(dimension, DynamicDim):
+                dimensions[group] = dimension
+
+        if not dimensions:
+            return {}
+
+        shared = {}
+        for locator, spec in self.input_spec.tensor_data:
+            entry = rules.get(locator)
+            if entry is None:
+                continue
+            rule, group = entry
+            rank = len(spec.shape)
+            if rule.infer_shape_only or rule.axis is None or not -rank <= rule.axis < rank:
+                continue
+            if group in dimensions:
+                shared[locator] = (rule.axis % rank, dimensions[group])
+        return shared
 
     @cached_property
     def _output_reconstruction(self) -> OutputReconstruction | None:
