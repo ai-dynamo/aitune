@@ -16,7 +16,7 @@ from aitune.torch.libs.exporting import TensorExportAdapter
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec, InputMutation, InputMutationKind
 from aitune.torch.module.locator import Locator
 from aitune.torch.utils.tensor import format_tensor_name
-from tests.utilities.helpers import make_graph_spec
+from tests.utilities.helpers import make_graph_spec, make_recorded_graph_spec
 
 
 def require_kwargs(forward):
@@ -525,6 +525,109 @@ def test_adapter_replaces_tensor_in_user_dict_nested_in_dataclass():
     replacement_bias = torch.full((2,), 5.0)
 
     torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
+
+
+@pytest.mark.parametrize("container_type", [dict, OrderedDict, list, UserDict])
+def test_restore_applies_custom_assignment_once(container_type):
+    """Replay the stored tensor and constant without applying the setter again.
+
+    Args:
+        container_type: Base container whose assignment the application customizes.
+    """
+
+    class DoubleOnWrite(container_type):
+        """Double each assigned value before storing it."""
+
+        def __setitem__(self, key, value):
+            """Double a tensor or scalar before storing it.
+
+            Args:
+                key: Storage index or mapping key.
+                value: Value assigned by the caller.
+            """
+            super().__setitem__(key, value * 2)
+
+    class UpdateState(torch.nn.Module):
+        """Update caller state without returning its stored tensor."""
+
+        def forward(self, x, state):
+            """Write a feature and its scale.
+
+            Args:
+                x: Feature supplied by the caller.
+                state: Mutable container with custom assignment.
+
+            Returns:
+                An independent output tensor.
+            """
+            state[0] = x
+            state[1] = 3
+            return x + 1
+
+    entries = [0, 0] if container_type is list else {}
+    model = UpdateState()
+    sample = ((torch.ones(2), DoubleOnWrite(entries)), {})
+    graph = make_recorded_graph_spec(model, sample)
+    adapter = TensorExportAdapter(model, sample, graph)
+    x = torch.full((2,), 5.0)
+    actual, expected = DoubleOnWrite(entries), DoubleOnWrite(entries)
+    result = graph.restore_outputs(adapter(x), {"x": x, "state": actual})
+    torch.testing.assert_close(result, model(x, expected))
+    torch.testing.assert_close(actual[0], expected[0])
+    assert actual[1] == expected[1] == 6
+    if isinstance(actual, OrderedDict):
+        assert tuple(actual) == (0, 1)
+
+
+@pytest.mark.parametrize("container_type", [dict, list, UserDict])
+@pytest.mark.parametrize("slots", [False, True], ids=["instance-dict", "slot"])
+def test_adapter_rejects_transformed_container_attributes(container_type, slots):
+    """Reject attribute reads that would transform a flat input a second time.
+
+    Args:
+        container_type: Container with a public tensor attribute.
+        slots: Store the attribute in a slot instead of the instance dictionary.
+    """
+
+    class ScaledAttribute(container_type):
+        """Expose twice the stored bias through attribute access."""
+
+        if slots:
+            __slots__ = ("bias",)
+
+        def __getattribute__(self, name):
+            """Read the requested attribute.
+
+            Args:
+                name: Attribute to read.
+
+            Returns:
+                Twice the stored bias or the original value for other attributes.
+            """
+            value = super().__getattribute__(name)
+            return value * 2 if name == "bias" else value
+
+    class ReadBias(torch.nn.Module):
+        """Read a tensor attribute from a container."""
+
+        def forward(self, state):
+            """Read the logical bias.
+
+            Args:
+                state: Container holding the bias tensor.
+
+            Returns:
+                Bias after the container applies its transformation.
+            """
+            return state.bias
+
+    state = ScaledAttribute()
+    state.bias = torch.ones(2)
+    model = ReadBias()
+    sample = ((state,), {})
+    graph = make_graph_spec(model.forward, sample, model(state))
+    with pytest.raises(AITuneUserInputError, match=r"ScaledAttribute.*state\.bias"):
+        TensorExportAdapter(model, sample, graph)
 
 
 def test_adapter_rejects_transformed_mapping_reads():
