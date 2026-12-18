@@ -152,14 +152,41 @@ class RecordingModule:
         return self._samples[graph_spec.input_spec]
 
     def validate_dynamic_shape_paths_recorded(self) -> None:
-        """Validate that every configured input path matched a tensor during recording."""
-        matched_paths = {path for graph_spec in self._graph_specs.values() for path in graph_spec.dynamic_shapes}
-        unmatched_paths = self._dynamic_shapes.keys() - matched_paths
+        """Check explicit shapes after all graphs have been recorded.
+
+        An empty cache can expose a placeholder at the same path as an initialized
+        tensor with a different rank. Only the initialized graph uses the definition.
+
+        Raises:
+            AITuneUserInputError: A configured path was missing or always marked infer_shape_only.
+        """
+        unresolved = set(self._dynamic_shapes)
+        for graph in self._graph_specs.values():
+            unresolved.difference_update(graph.dynamic_shapes)
+        if not unresolved:
+            return
+
+        infer_only_paths = set()
+        for metadata in self._graph_specs:
+            for locator, _ in metadata.tensor_data:
+                entry = metadata.input_tensor_rules.get(locator)
+                if entry is not None and entry[0].infer_shape_only and locator.path in unresolved:
+                    infer_only_paths.add(locator.path)
+
+        errors = []
+        if infer_only_paths:
+            errors.append(
+                f"Dynamic shape paths for module {self._name!r} were recorded only with infer_shape_only=True: "
+                f"{sorted(infer_only_paths, key=repr)!r}. Record an initialized input without this flag "
+                "or remove the explicit shape for these paths."
+            )
+        unmatched_paths = unresolved - infer_only_paths
         if unmatched_paths:
-            raise AITuneUserInputError(
+            errors.append(
                 f"Dynamic shape paths for module {self._name!r} did not match any recorded tensor inputs: "
                 f"{sorted(unmatched_paths, key=repr)!r}."
             )
+        raise AITuneUserInputError(" ".join(errors))
 
     def _create_graph(
         self,
