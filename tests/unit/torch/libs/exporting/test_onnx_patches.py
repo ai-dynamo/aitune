@@ -3,21 +3,52 @@
 """Tests for ONNX export patches."""
 
 from collections.abc import Callable
+from pathlib import Path
 
 import onnx
+import onnxruntime as ort
 import pytest
 import torch
+from onnxscript import FLOAT, opset18
 
 from aitune.exceptions import AITuneUserInputError
 from aitune.torch.libs.exporting import ONNXExporter
 from aitune.torch.libs.exporting.patches.onnx import (
     ONNXExportPatch,
-    merge_dynamo_translations,
+    ONNXTranslation,
+    register_dynamo_translations,
     register_legacy_symbolics,
     register_onnx_export_patch,
     registry,
 )
 from tests.utilities.helpers import make_graph_spec
+
+
+class Negation(torch.nn.Module):
+    """Use a real-input operator whose translation a user patch can replace."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Negate the input.
+
+        Args:
+            x: Values to negate.
+
+        Returns:
+            Negated input values.
+        """
+        return x.neg()
+
+
+def _double(self: FLOAT) -> FLOAT:
+    """Replace negation with doubling to make user translation precedence observable.
+
+    Args:
+        self: Input to the negation operator.
+
+    Returns:
+        Twice the input.
+    """
+    return opset18.Add(self, self)
 
 
 @pytest.fixture(autouse=True)
@@ -58,6 +89,34 @@ def test_dynamo_export_applies_a_registered_onnx_rewrite(tmp_path):
     assert model.doc_string == "patched"
 
 
+@pytest.mark.parametrize("use_metadata", [False, True], ids=["callable", "metadata"])
+def test_registered_dynamo_translation_changes_outputs(tmp_path: Path, use_metadata: bool) -> None:
+    """Apply a user translation through the public patch API in either supported form.
+
+    Args:
+        tmp_path: Directory for the ONNX artifact.
+        use_metadata: Wrap the callable in an explicit real-input translation record.
+    """
+
+    def translations() -> dict[Callable, Callable | ONNXTranslation]:
+        """Return a replacement for negation.
+
+        Returns:
+            A translation whose output distinguishes it from Torch's built-in translation.
+        """
+        return {torch.ops.aten.neg.default: ONNXTranslation(_double) if use_metadata else _double}
+
+    register_onnx_export_patch(ONNXExportPatch("double", translations=translations))
+    model = Negation().eval()
+    x = torch.linspace(-1, 1, 8)
+    sample = ((x,), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(x))
+    exporter = ONNXExporter(tmp_path / "double.onnx", use_dynamo=True)
+    session = ort.InferenceSession(str(exporter.export(model, sample, graph_spec)), providers=["CPUExecutionProvider"])
+    (actual,) = session.run(None, {session.get_inputs()[0].name: x.numpy()})
+    torch.testing.assert_close(torch.from_numpy(actual), x * 2)
+
+
 def test_export_removes_legacy_symbolics_afterwards(tmp_path):
     model = torch.nn.RMSNorm([16]).eval()
     x = torch.randn(2, 16)
@@ -73,9 +132,21 @@ def test_registering_a_patch_name_twice_is_rejected():
         register_onnx_export_patch(ONNXExportPatch("rms_norm"))
 
 
-def test_patches_that_translate_the_same_operator_are_rejected():
-    def translations() -> dict[Callable, Callable]:
-        return {torch.ops.aten.neg.default: _neg_symbolic}
+@pytest.mark.parametrize("is_complex", [False, True], ids=["real", "complex"])
+def test_patches_that_translate_the_same_operator_are_rejected(is_complex: bool) -> None:
+    """Reject conflicting user patches for either real or complex inputs.
+
+    Args:
+        is_complex: Input kind shared by both conflicting user patches.
+    """
+
+    def translations() -> dict[Callable, ONNXTranslation]:
+        """Return conflicting translations for the same operator and input kind.
+
+        Returns:
+            A translation whose registration must conflict with the other user patch.
+        """
+        return {torch.ops.aten.neg.default: ONNXTranslation(_double, is_complex=is_complex)}
 
     for name in ("first", "second"):
         register_onnx_export_patch(
@@ -84,5 +155,5 @@ def test_patches_that_translate_the_same_operator_are_rejected():
 
     with pytest.raises(AITuneUserInputError, match="'first' and 'second' both"), register_legacy_symbolics():
         pass
-    with pytest.raises(AITuneUserInputError, match="'first' and 'second' both"):
-        merge_dynamo_translations()
+    with pytest.raises(AITuneUserInputError, match="'first' and 'second' both"), register_dynamo_translations():
+        pass

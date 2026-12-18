@@ -2,52 +2,22 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check Dynamo ONNX export of the multi-axis rotary lookup used by Z-Image."""
 
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import onnxruntime as ort
 import pytest
 import torch
+from onnxscript import opset18
+from onnxscript.function_libs.torch_lib.ops import core
+from onnxscript.function_libs.torch_lib.tensor_typing import INT64, TReal
 
+import aitune.torch as ait
 from aitune.torch.libs.exporting import ONNXExporter
+from aitune.torch.libs.exporting.patches.onnx import registry
 from aitune.torch.utils.tensor import format_tensor_name
+from tests.toy_models.rotary import RotaryLookup
 from tests.utilities.helpers import make_graph_spec
-
-
-class RotaryLookup(torch.nn.Module):
-    """Apply a rotation to adjacent feature pairs using three position coordinates."""
-
-    def __init__(self, tables: list[torch.Tensor]) -> None:
-        """Keep the tables as tensor attributes so Torch lifts them as constants.
-
-        Args:
-            tables: Per-axis complex frequencies or their real and imaginary pairs.
-        """
-        super().__init__()
-        self.tables = tables
-
-    def forward(self, positions: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-        """Rotate one sequence, broadcasting the frequencies across attention heads.
-
-        Args:
-            positions: Integer coordinates of shape (tokens, 3).
-            x: Query or key of shape (1, tokens, heads, features).
-
-        Returns:
-            Rotated query or key with the original shape and dtype.
-        """
-        rows = [table[positions[:, axis]] for axis, table in enumerate(self.tables)]
-        pairs = x.float().unflatten(-1, (-1, 2))
-        if self.tables[0].is_complex():
-            freqs = torch.cat(rows, dim=-1)[None, :, None, :]
-            rotated = torch.view_as_complex(pairs) * freqs
-            return torch.view_as_real(rotated).flatten(-2).to(x.dtype)
-
-        # Concatenate frequencies while keeping the final cosine/sine axis intact.
-        freqs = torch.cat(rows, dim=-2)[None, :, None, :, :]
-        cos, sin = freqs.unbind(-1)
-        real, imag = pairs.unbind(-1)
-        result = torch.stack((real * cos - imag * sin, real * sin + imag * cos), dim=-1)
-        return result.flatten(-2).to(x.dtype)
 
 
 @pytest.mark.parametrize("use_real_pairs", [False, True], ids=["complex", "real-pairs"])
@@ -76,3 +46,113 @@ def test_dynamo_export_complex_lookup(tmp_path: Path, use_real_pairs: bool) -> N
     }
     (actual,) = session.run(None, inputs)
     torch.testing.assert_close(torch.from_numpy(actual), reference(new_positions, x))
+
+
+class IndexedTable(torch.nn.Module):
+    """Index a table and expose complex results as real pairs for ONNX Runtime."""
+
+    def __init__(self, dtype: torch.dtype, layout: str) -> None:
+        """Build a deterministic table.
+
+        Args:
+            dtype: Real or complex table dtype.
+            layout: Index placement, including separated broadcast indices.
+        """
+        super().__init__()
+        values = torch.arange(64, dtype=torch.float64).reshape(4, 4, 4)
+        table = torch.complex(values / 7, -values / 11) if dtype.is_complex else values
+        self.register_buffer("table", table.to(dtype))
+        self.layout = layout
+
+    def forward(self, indices: torch.Tensor) -> torch.Tensor:
+        """Gather table values while retaining both components of complex elements.
+
+        Args:
+            indices: Integer indices or a one-dimensional boolean mask.
+
+        Returns:
+            Indexed values, with a final component axis for complex tables.
+        """
+        if self.layout == "middle":
+            result = self.table[:, indices]
+        elif self.layout == "separated":
+            result = self.table[indices[:, None], :, indices[None, :]]
+        else:
+            result = self.table[indices]
+        return torch.view_as_real(result) if result.is_complex() else result
+
+
+@pytest.mark.parametrize("dtype", [torch.complex64, torch.complex128, torch.float32])
+@pytest.mark.parametrize("layout", ["rows", "middle", "separated", "mask"])
+def test_dynamo_export_index_layouts(tmp_path: Path, dtype: torch.dtype, layout: str) -> None:
+    """Compare indexing with eager on new indices, including negative values.
+
+    Args:
+        tmp_path: Directory for the ONNX artifact.
+        dtype: Real or complex table dtype.
+        layout: Index placement or boolean mask case.
+    """
+    model = IndexedTable(dtype, layout).eval()
+    indices = torch.tensor([True, False, True, False]) if layout == "mask" else torch.tensor([0, 1])
+    sample = ((indices,), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(indices))
+    path = ONNXExporter(tmp_path / "index.onnx", use_dynamo=True).export(model, sample, graph_spec)
+    session = ort.InferenceSession(path.as_posix(), providers=["CPUExecutionProvider"])
+    new_indices = torch.tensor([False, True, False, True]) if layout == "mask" else torch.tensor([-1, 2])
+    (actual,) = session.run(None, {format_tensor_name("indices", "input"): new_indices.numpy()})
+    torch.testing.assert_close(torch.from_numpy(actual), model(new_indices))
+
+
+def _negate_index(self: TReal, indices: Sequence[INT64 | None]) -> TReal:
+    """Translate complex indexing and negate both components to expose a user override.
+
+    Args:
+        self: Table in real/imaginary representation.
+        indices: Integer indices and skipped axes.
+
+    Returns:
+        Negated selected values in real/imaginary representation.
+    """
+    return opset18.Neg(core.aten_index(self, indices))
+
+
+@pytest.mark.parametrize("dtype", [torch.complex64, torch.float32])
+@pytest.mark.parametrize("is_complex", [False, True], ids=["real-override", "complex-override"])
+def test_user_translation_overrides_only_its_input_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dtype: torch.dtype, is_complex: bool
+) -> None:
+    """Replace one input kind while preserving the other kind's original translation.
+
+    Args:
+        tmp_path: Directory for the ONNX artifact.
+        monkeypatch: Isolate the user patch from other tests.
+        dtype: Input kind used to check the selected translation.
+        is_complex: Input kind handled by the user override.
+    """
+
+    def translations() -> dict[Callable, Callable | ait.ONNXTranslation]:
+        """Return an indexing override as an ordinary Python function.
+
+        Returns:
+            A complex-input record or a plain real-input callable.
+        """
+        return {
+            torch.ops.aten.index.Tensor: ait.ONNXTranslation(_negate_index, is_complex=True)
+            if is_complex
+            else _negate_index
+        }
+
+    monkeypatch.setattr(registry, "_patches", dict(registry._patches))
+    ait.register_onnx_export_patch(ait.ONNXExportPatch("negate-index", translations=translations))
+    model = IndexedTable(dtype, "rows").eval()
+    indices = torch.tensor([0, 1])
+    sample = ((indices,), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(indices))
+    path = ONNXExporter(tmp_path / "override.onnx", use_dynamo=True).export(model, sample, graph_spec)
+    session = ort.InferenceSession(path.as_posix(), providers=["CPUExecutionProvider"])
+    new_indices = torch.tensor([2, 0])
+    (actual,) = session.run(None, {format_tensor_name("indices", "input"): new_indices.numpy()})
+    expected = model(new_indices)
+    if dtype.is_complex == is_complex:
+        expected = -expected
+    torch.testing.assert_close(torch.from_numpy(actual), expected)

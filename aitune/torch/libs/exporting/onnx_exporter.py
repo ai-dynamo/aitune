@@ -19,7 +19,7 @@ from packaging.version import Version
 from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes, log_dynamic_shapes
 from aitune.torch.libs.exporting.patches.onnx import (
-    merge_dynamo_translations,
+    register_dynamo_translations,
     register_legacy_symbolics,
     rewrite_onnx_model,
 )
@@ -137,7 +137,7 @@ class ONNXExporter:
         input_names = self._input_names(graph_spec)
         output_names = list(graph_spec.output_names())
         # Torch 2.8 rejects mutated inputs while grad mode is enabled; the exported graph is inference-only.
-        with torch.no_grad():
+        with torch.no_grad(), register_dynamo_translations() as translations:
             onnx_program = torch.onnx.export(
                 preparation.adapter,
                 args=preparation.flat_inputs,
@@ -147,7 +147,7 @@ class ONNXExporter:
                 input_names=input_names,
                 output_names=output_names,
                 dynamic_shapes=dynamic_shapes["flat_inputs"] if use_named_inputs and dynamic_shapes else dynamic_shapes,
-                custom_translation_table=self.custom_translation_table | merge_dynamo_translations(),
+                custom_translation_table=self.custom_translation_table | translations,
                 verbose=verbose,
             )
         if onnx_program is None:

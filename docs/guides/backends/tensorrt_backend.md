@@ -448,6 +448,8 @@ Runtime backends apply the built-in patches and every patch that you register to
 
 - `rms_norm`: exports RMSNorm (`aten::rms_norm` and `aten._fused_rms_norm`) below opset 23.
 - `bf16_einsum`: exports BF16 `Einsum` axis permutations as `Transpose` in Dynamo export.
+- `complex_index`: exports complex tensor indexing in Dynamo export using real/imaginary pairs. This
+  supports lookups such as rotary frequency tables while preserving the original model's complex arithmetic.
 
 To fix another operator, register a patch before you tune:
 
@@ -465,10 +467,38 @@ A patch can define any of these fixes:
 - `symbolics`: legacy tracer translations (`use_dynamo=False`) by operator name, each with its lowest opset.
   AITune registers them only while it exports.
 - `translations`: a function that returns Dynamo translations (`use_dynamo=True`) by Torch operator.
+  A value can be a plain callable for real inputs or an `ait.ONNXTranslation` record with a callable
+  (or sequence of typed overloads) and an `is_complex` flag. Complex inputs use ONNX Script's real
+  representation with a final real/imaginary axis. AITune handles both registration paths internally
+  and restores the complex registry after export, including on failure.
 - `onnx_rewrite`: a function that rewrites the ONNX model from Dynamo export before AITune saves it.
 
-A patch that you register replaces a built-in patch's translation of the same operator, for example with your
-own `aten::rms_norm` translation. AITune rejects two registered patches that translate the same operator.
+A patch that you register replaces a built-in patch's translation of the same operator and input kind
+(real or complex), for example with your own `aten::rms_norm` translation. Real and complex translations
+for the same operator can coexist. AITune rejects two user patches that translate the same operator
+and input kind.
+
+For example, provide a complex indexing translation through the same `translations` hook:
+
+```python
+from onnxscript.function_libs.torch_lib.ops import core
+import torch
+
+def complex_index_translations():
+    return {
+        torch.ops.aten.index.Tensor: ait.ONNXTranslation(
+            (core.aten_index, core.aten_index_bool), is_complex=True
+        )
+    }
+
+ait.register_onnx_export_patch(
+    ait.ONNXExportPatch(name="my-complex-index", translations=complex_index_translations)
+)
+```
+
+Built-in patches apply automatically in both AOT and JIT tuning. User patch registration is the shared
+extension point for TensorRT and ONNX Runtime; their backend configurations do not expose translation
+tables. The exporter's internal translation table remains available to backend integrations such as ModelOpt.
 
 ## Troubleshooting
 
