@@ -292,6 +292,20 @@ def test_offload_after_tuning_skips_jit_module(mocker):
     offload_mock.assert_not_called()
 
 
+@requires_cuda
+def test_mixed_backends_restore_shared_weights_after_aot_build(simple_model, device, mocker):
+    """A JIT graph must be callable after a later AOT graph offloads their shared module."""
+    jit = mocker.Mock(build_mode=BuildMode.JUST_IN_TIME, device=device)
+    aot = mocker.Mock(build_mode=BuildMode.AHEAD_OF_TIME, device=device)
+    value = torch.ones(1, 100, device=device)
+    expected = simple_model.to(device)(value)
+    offload(simple_model, device="cpu")
+
+    offload_after_tuning(simple_model, [jit, aot], device="meta")
+
+    torch.testing.assert_close(simple_model(value), expected)
+
+
 def test_offload_preserves_distributed_module_placement(mocker):
     model = mocker.Mock(spec=nn.Module)
     mocker.patch("aitune.torch.utils.module.has_distributed_placement", return_value=True)

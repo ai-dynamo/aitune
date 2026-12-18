@@ -3,6 +3,7 @@
 """Tune a growing Transformers DynamicCache without model downloads."""
 
 from collections.abc import Callable
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ from transformers import DynamicCache, DynamicLayer
 from transformers.models.llama import LlamaConfig
 
 import aitune.torch as ait
-from aitune.torch.backend import Backend, ONNXRuntimeBackend
+from aitune.torch.backend import Backend, ONNXRuntimeBackend, TorchInductorAotBackend, TorchInductorJitBackend
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
@@ -21,6 +22,7 @@ from aitune.torch.module.tuned_module import TunedModule
 from tests.functional_ci.backends import BackendCase, with_backends
 from tests.functional_ci.lifecycle import Tolerance, assert_onnx_provider_active, pinned_strategy
 from tests.functional_ci.models import seeded
+from tests.toy_models.autoregressive import CausalDecoder, generate
 
 HEAD_DIM = 32
 DECODE_STEPS = 3
@@ -162,6 +164,57 @@ def test_dynamic_cache_jit(case: BackendCase, device: torch.device) -> None:
     finally:
         if isinstance(tuned, TunedModule):
             tuned.deactivate()
+
+
+@pytest.mark.matrix("strategies.autoregressive-decode/aot-tune", "strategies.autoregressive-decode/selection-checked")
+@pytest.mark.parametrize("decode_backend", [TorchInductorJitBackend, TorchInductorAotBackend], ids=["jit", "aot"])
+@torch.no_grad()
+def test_autoregressive_decode(device: torch.device, decode_backend: type[Backend]) -> None:
+    """Compare incremental Inductor and eager state, then verify tokens against the full prefix.
+
+    Args:
+        device: CUDA device for the model and inputs.
+        decode_backend: Backend pinned to the decode graph after Inductor JIT prefill.
+    """
+    with seeded(device, 0):
+        reference = CausalDecoder(layers=2, heads=2).to(device).eval()
+    prefill, decode = TorchInductorJitBackend(), decode_backend()
+    tuned = ait.Module(deepcopy(reference), "decoder", strategies=[pinned_strategy(prefill), pinned_strategy(decode)])
+    prompt = torch.arange(8, device=device).unsqueeze(0)
+    try:
+        ait.tune(
+            lambda ids: generate(tuned, ids, DECODE_STEPS),
+            [prompt[0]],
+            batch_sizes=[1],
+            device=device,
+            ignore_failing_modules=False,
+        )
+        assert isinstance(tuned.module, TunedModule)
+        assert [backend.key() for backend in tuned.module.backends.values()] == [prefill.key(), decode.key()]
+
+        tolerance = Tolerance()
+        cache, history = DynamicCache(), DynamicCache()
+        prefix = token = prompt
+        for _ in range(DECODE_STEPS + 1):
+            # A single query and a full prefix can use different CUDA kernels. Compare
+            # floating-point state with the same call shapes and check greedy tokens both ways.
+            expected, _ = reference(token, history)
+            full_logits, _ = reference(prefix, DynamicCache())
+            logits, returned = tuned(token, cache)
+            assert returned is cache
+            assert len(cache.layers) == len(history.layers) == 2
+            tolerance.assert_close(logits, expected)
+            for layer, eager_layer in zip(cache.layers, history.layers, strict=True):
+                assert isinstance(layer, DynamicLayer) and isinstance(eager_layer, DynamicLayer)
+                assert layer.get_seq_length() == prefix.shape[1]
+                tolerance.assert_close(layer.keys, eager_layer.keys)
+                tolerance.assert_close(layer.values, eager_layer.values)
+            token = logits.argmax(dim=-1, keepdim=True)
+            assert torch.equal(token, expected.argmax(dim=-1, keepdim=True))
+            assert torch.equal(token, full_logits.argmax(dim=-1, keepdim=True))
+            prefix = torch.cat((prefix, token), dim=1)
+    finally:
+        tuned.deactivate()
 
 
 def _make_cache(device: torch.device, cache_state: str) -> DynamicCache:
