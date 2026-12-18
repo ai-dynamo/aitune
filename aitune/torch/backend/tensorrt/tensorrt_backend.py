@@ -752,25 +752,28 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 logger.debug("Setting input tensor shapes and addresses")
                 self._set_input_tensors(inputs)
 
-                # Run inference with timing
+                debug_timing = logger.isEnabledFor(logging.DEBUG)
                 logger.debug("Executing TensorRT inference")
                 # The inference stream must not read inputs before the caller's stream has written them.
                 self._cuda_stream.wait_stream(torch.cuda.current_stream())
                 with torch.cuda.stream(self._cuda_stream):
-                    self._start_time.record(stream=self._cuda_stream)
+                    if debug_timing:
+                        self._start_time.record(stream=self._cuda_stream)
                     if self._use_cuda_graphs:
                         self._cuda_graphs.execute(self._cuda_stream)
                     else:
                         self._execute_engine()
-                    self._end_time.record(stream=self._cuda_stream)
+                    if debug_timing:
+                        self._end_time.record(stream=self._cuda_stream)
 
                 # Wait for inference to complete
                 self._cuda_stream.synchronize()
                 if self._cuda_graphs.capture_failed:
                     self._cuda_graphs.clear()
 
-                elapsed_time = self._start_time.elapsed_time(self._end_time)
-                logger.debug("Inference completed in %s ms", elapsed_time)
+                if debug_timing:
+                    elapsed_time = self._start_time.elapsed_time(self._end_time)
+                    logger.debug("Inference completed in %s ms", elapsed_time)
 
                 # Restore the outputs and observable input state.
                 return self._prepare_outputs_for_return(arguments)
