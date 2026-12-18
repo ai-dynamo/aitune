@@ -393,28 +393,30 @@ class Locator:
         child_only_tensors = Locator._resolve_only_tensors(type(obj), only_tensors)
 
         mutation_fields = Locator._resolve_mutation_fields(type(obj)) if include_mutation_fields else frozenset()
-        stack = [(iter_handler(obj), child_only_tensors, mutation_fields)]
+        active_ids = {id(obj)}
+        stack = [(id(obj), iter_handler(obj), child_only_tensors, mutation_fields)]
         path = []
 
         while stack:
-            parent_iter, current_only_tensors, current_mutation_fields = stack[-1]
+            container_id, parent_iter, current_only_tensors, current_mutation_fields = stack[-1]
             try:
                 # Get next child
                 accessor, value, obj_type = next(parent_iter)
 
-                if type(value) in Locator._ignored_types:
+                if type(value) in Locator._ignored_types or id(value) in active_ids:
                     continue
 
                 path.append((accessor, obj_type))
 
                 child_iter_handler = Locator._get_iter_handler(type(value))
                 if child_iter_handler:
+                    active_ids.add(id(value))
                     # It is a container, push to stack
                     next_only_tensors = Locator._resolve_only_tensors(type(value), current_only_tensors)
                     next_mutation_fields = (
                         Locator._resolve_mutation_fields(type(value)) if include_mutation_fields else frozenset()
                     )
-                    stack.append((child_iter_handler(value), next_only_tensors, next_mutation_fields))
+                    stack.append((id(value), child_iter_handler(value), next_only_tensors, next_mutation_fields))
                 else:
                     # It is a leaf
                     if (
@@ -427,6 +429,7 @@ class Locator:
 
             except StopIteration:
                 stack.pop()
+                active_ids.discard(container_id)
                 if stack:
                     path.pop()
 
