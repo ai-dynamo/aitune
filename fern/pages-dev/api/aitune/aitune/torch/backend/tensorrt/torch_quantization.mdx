@@ -19,6 +19,11 @@ NVIDIA ModelOpt PyTorch quantization module for TensorRT backend.
 
 | Name | Description |
 |------|-------------|
+| [`_check_int8_scale_underflow`](#aitune-torch-backend-tensorrt-torch_quantization-_check_int8_scale_underflow) | Reject INT8 scales that underflow during Dynamo export below ModelOpt 0.49. |
+| [`_check_nvfp4_amax`](#aitune-torch-backend-tensorrt-torch_quantization-_check_nvfp4_amax) | Check that ModelOpt 0.48 can reproduce the calibrated NVFP4 range during packing. |
+| [`_pack_nvfp4_model`](#aitune-torch-backend-tensorrt-torch_quantization-_pack_nvfp4_model) | Pack odd and even output widths with ModelOpt's NVFP4 exporter. |
+| [`_translate_block_quantize`](#aitune-torch-backend-tensorrt-torch_quantization-_translate_block_quantize) | Allow symbolic batch and sequence dimensions in ModelOpt's NVFP4 activation translation. |
+| [`_translate_quantize_op`](#aitune-torch-backend-tensorrt-torch_quantization-_translate_quantize_op) | Adapt ModelOpt's Dynamo translation for symbolic INT8 inputs and FP8 scale precision. |
 | [`_validate_torch_quantization_config`](#aitune-torch-backend-tensorrt-torch_quantization-_validate_torch_quantization_config) | Validate that quantization_config is a supported value. |
 
 ### Data
@@ -67,6 +72,10 @@ Target device for quantization (default: "cuda")
 
 <ParamField path="quantization_config" type="QuantizationConfig | dict[str, Any] = 'FP8_DEFAULT_CFG'">
 </ParamField>
+
+<ParamField path="supports_dynamo_translation" type="bool">
+Whether the installed ModelOpt provides Dynamo translations for this config.
+</ParamField>
 <Anchor id="aitune-torch-backend-tensorrt-torch_quantization-TorchQuantizationConfig-__post_init__">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
@@ -112,7 +121,9 @@ Convert dict to TorchQuantizationConfig.
 <CodeBlock showLineNumbers={false} wordWrap={true}>
 
 ```python
-class aitune.torch.backend.tensorrt.torch_quantization.TorchQuantizer()
+class aitune.torch.backend.tensorrt.torch_quantization.TorchQuantizer(
+    use_dynamo: bool = False
+)
 ```
 
 </CodeBlock>
@@ -124,7 +135,7 @@ NVIDIA ModelOpt PyTorch quantizer for TensorRT backend.
 
 This class provides functionality to quantize PyTorch models using NVIDIA ModelOpt
 for deployment with TensorRT. It supports various quantization modes including
-INT8, FP8, and INT4 quantization with different calibration methods.
+INT8, FP8, NVFP4, and INT4 quantization with different calibration methods.
 
 
 <Anchor id="aitune-torch-backend-tensorrt-torch_quantization-TorchQuantizer-_clean_memory">
@@ -161,9 +172,7 @@ aitune.torch.backend.tensorrt.torch_quantization.TorchQuantizer._configure_quant
 
 Configure quantizers in the model for ONNX export.
 
-Sets appropriate attributes on input and weight quantizers to ensure proper ONNX export.
-For input quantizers, sets dynamic quantization mode and half precision.
-For weight quantizers, sets static quantization mode.
+Mark inputs and NVFP4 Dynamo outputs as dynamic activations and weights as static.
 
 **Parameters:**
 
@@ -275,6 +284,48 @@ List containing the sample converted to target device
 
 
 </Indent>
+<Anchor id="aitune-torch-backend-tensorrt-torch_quantization-TorchQuantizer-dynamo_translations">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.tensorrt.torch_quantization.TorchQuantizer.dynamo_translations(
+    model: torch.nn.Module
+) -> dict[collections.abc.Callable, collections.abc.Callable]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>staticmethod</Badge>
+
+Provide the ModelOpt quantization translations for AITune's ONNX exporter.
+
+
+</Indent>
+<Anchor id="aitune-torch-backend-tensorrt-torch_quantization-TorchQuantizer-pack_nvfp4_weights">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.tensorrt.torch_quantization.TorchQuantizer.pack_nvfp4_weights(
+    path: pathlib.Path
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+<Badge>staticmethod</Badge>
+
+Pack NVFP4 weights and preserve the original precision outside quantized projections.
+
+
+</Indent>
 <Anchor id="aitune-torch-backend-tensorrt-torch_quantization-TorchQuantizer-quantize">
 
 <CodeBlock links={{"aitune.torch.module.sample_store.Sample":"../../module/sample_store.mdx#aitune-torch-module-sample_store-Sample","aitune.torch.backend.tensorrt.torch_quantization.TorchQuantizationConfig":"#aitune-torch-backend-tensorrt-torch_quantization-TorchQuantizationConfig"}} showLineNumbers={false} wordWrap={true}>
@@ -322,6 +373,128 @@ Quantized model
 
 
 </Indent>
+</Indent>
+
+<Anchor id="aitune-torch-backend-tensorrt-torch_quantization-_check_int8_scale_underflow">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.tensorrt.torch_quantization._check_int8_scale_underflow(
+    quantizer,
+    name: str,
+    weight: torch.Tensor | None
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Reject INT8 scales that underflow during Dynamo export below ModelOpt 0.49.
+
+Requiring ModelOpt 0.49 for its built-in check would drop support for PyTorch 2.8 and 2.9.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-backend-tensorrt-torch_quantization-_check_nvfp4_amax">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.tensorrt.torch_quantization._check_nvfp4_amax(
+    quantizer,
+    name: str,
+    weight: torch.Tensor | None
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Check that ModelOpt 0.48 can reproduce the calibrated NVFP4 range during packing.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-backend-tensorrt-torch_quantization-_pack_nvfp4_model">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.tensorrt.torch_quantization._pack_nvfp4_model(
+    model
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Pack odd and even output widths with ModelOpt's NVFP4 exporter.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-backend-tensorrt-torch_quantization-_translate_block_quantize">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.tensorrt.torch_quantization._translate_block_quantize(
+    inputs,
+    block_size: int,
+    amax,
+    num_bits: int,
+    exponent_bits: int,
+    scale_num_bits: int,
+    scale_exponent_bits: int,
+    high_precision_dtype: str | None = None,
+    quantizer_type: str | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Allow symbolic batch and sequence dimensions in ModelOpt's NVFP4 activation translation.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-backend-tensorrt-torch_quantization-_translate_quantize_op">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.tensorrt.torch_quantization._translate_quantize_op(
+    inputs,
+    amax,
+    num_bits: int,
+    exponent_bits: int,
+    unsigned: bool,
+    narrow_range: bool,
+    high_precision_dtype: str | None = None,
+    block_size: int | None = None,
+    axis: int | None = None
+)
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Adapt ModelOpt's Dynamo translation for symbolic INT8 inputs and FP8 scale precision.
+
+
 </Indent>
 
 <Anchor id="aitune-torch-backend-tensorrt-torch_quantization-_validate_torch_quantization_config">

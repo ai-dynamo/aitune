@@ -18,6 +18,8 @@ Prepare flat tensor inputs shared by AITune exporters.
 
 | Name | Description |
 |------|-------------|
+| [`_adapter_with_named_inputs`](#aitune-torch-libs-exporting-preparation-_adapter_with_named_inputs) | - |
+| [`export_needs_named_inputs`](#aitune-torch-libs-exporting-preparation-export_needs_named_inputs) | Return whether Torch Export needs named parameters to retain input guards. |
 | [`prepare_tensor_export`](#aitune-torch-libs-exporting-preparation-prepare_tensor_export) | Prepare a structured module call for a tensor-only exporter. |
 
 ### API
@@ -56,6 +58,42 @@ Prepared example tensors in the adapter's recorded input order.
 </ParamField>
 </Indent>
 
+<Anchor id="aitune-torch-libs-exporting-preparation-_adapter_with_named_inputs">
+
+<CodeBlock links={{"aitune.torch.libs.exporting.tensor_export_adapter.TensorExportAdapter":"./tensor_export_adapter.mdx#aitune-torch-libs-exporting-tensor_export_adapter-TensorExportAdapter"}} showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.preparation._adapter_with_named_inputs(
+    num_inputs: int
+) -> type[aitune.torch.libs.exporting.tensor_export_adapter.TensorExportAdapter]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+
+</Indent>
+
+<Anchor id="aitune-torch-libs-exporting-preparation-export_needs_named_inputs">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.libs.exporting.preparation.export_needs_named_inputs() -> bool
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Return whether Torch Export needs named parameters to retain input guards.
+
+
+</Indent>
+
 <Anchor id="aitune-torch-libs-exporting-preparation-prepare_tensor_export">
 
 <CodeBlock links={{"aitune.torch.module.sample_store.Sample":"../../module/sample_store.mdx#aitune-torch-module-sample_store-Sample","aitune.torch.module.graph_spec.GraphSpec":"../../module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec","aitune.torch.libs.exporting.preparation.TensorExportPreparation":"#aitune-torch-libs-exporting-preparation-TensorExportPreparation"}} showLineNumbers={false} wordWrap={true}>
@@ -65,7 +103,8 @@ aitune.torch.libs.exporting.prepare_tensor_export(
     module: torch.nn.Module,
     sample: aitune.torch.module.sample_store.Sample,
     graph_spec: aitune.torch.module.graph_spec.GraphSpec,
-    device: torch.device | str | None = None
+    device: torch.device | str | None = None,
+    use_named_inputs: bool = False
 ) -> aitune.torch.libs.exporting.preparation.TensorExportPreparation
 ```
 
@@ -99,6 +138,10 @@ Module to prepare.
 
 <ParamField path="device" type="torch.device | str | None" default="None">
 Optional destination for ordinary tensor leaves.
+</ParamField>
+
+<ParamField path="use_named_inputs" type="bool" default="False">
+Use named positional parameters instead of variadic inputs.
 </ParamField>
 
 **Returns:** [`TensorExportPreparation`](#aitune-torch-libs-exporting-preparation-TensorExportPreparation)

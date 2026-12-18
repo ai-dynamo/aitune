@@ -1479,6 +1479,10 @@ Cache CUDA graphs for static profiles (enabled by default), falling back on capt
 Whether to use torch.dynamo for export.
 </ParamField>
 
+<ParamField path="use_modelopt_translation" type="bool">
+Whether to translate ModelOpt quantization operators during Dynamo export.
+</ParamField>
+
 <ParamField path="workspace_size" type="int | None = None">
 The workspace size for the TensorRT engine.
 </ParamField>
@@ -1495,7 +1499,7 @@ aitune.torch.backend.TensorRTBackendConfig.__post_init__()
 
 <Indent>
 
-Validate the graph cache capacity and policy.
+Validate the export opset and graph cache settings.
 
 
 </Indent>
@@ -1856,6 +1860,10 @@ Target device for quantization (default: "cuda")
 </ParamField>
 
 <ParamField path="quantization_config" type="QuantizationConfig | dict[str, Any] = 'FP8_DEFAULT_CFG'">
+</ParamField>
+
+<ParamField path="supports_dynamo_translation" type="bool">
+Whether the installed ModelOpt provides Dynamo translations for this config.
 </ParamField>
 <Anchor id="aitune-torch-backend-tensorrt-torch_quantization-TorchQuantizationConfig-__post_init__">
 

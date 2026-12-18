@@ -25,6 +25,8 @@ TorchTensorRT backend with AOT compilation and intermediate model save.
 | [`_is_primitive`](#aitune-torch-backend-torch_tensorrt_aot_backend-_is_primitive) | Check if a value is a primitive type (int, float, str, bool). |
 | [`_restore_constant_inputs`](#aitune-torch-backend-torch_tensorrt_aot_backend-_restore_constant_inputs) | Declare non-tensor user inputs of ``program`` as constants in place, as ``torch.export`` does. |
 | [`_save_compiled_model`](#aitune-torch-backend-torch_tensorrt_aot_backend-_save_compiled_model) | Save a compiled graph and retry known direct-export failures with retracing. |
+| [`_save_exported_program`](#aitune-torch-backend-torch_tensorrt_aot_backend-_save_exported_program) | Save a Torch-TensorRT exported program to disk. |
+| [`_warn_on_double_precision`](#aitune-torch-backend-torch_tensorrt_aot_backend-_warn_on_double_precision) | - |
 | [`assert_torch_tensorrt`](#aitune-torch-backend-torch_tensorrt_aot_backend-assert_torch_tensorrt) | Check if torch_tensorrt is installed. |
 
 ### Data
@@ -315,7 +317,7 @@ Returns the state_dict of the backend.
 
 ```python
 class aitune.torch.backend.TorchTensorRTAotBackendConfig(
-    compile_config: aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTConfig = TorchTensorRTConfig(),
+    compile_config: aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTConfig = (lambda: TorchTensorRTConfi...,
     pickle_protocol: int = 5
 )
 ```
@@ -334,8 +336,8 @@ Configuration for TorchTensorRTAotBackend.
 See torch_tensorrt/dynamo/_settings.py CompilationSettings for compile_config(TorchTensorRTConfig)
 
 
-<ParamField path="compile_config" type="TorchTensorRTConfig = field(default_factory=TorchTensorRTConfig)">
-Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig().
+<ParamField path="compile_config" type="TorchTensorRTConfig">
+Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig(truncate_double=True).
 </ParamField>
 
 <ParamField path="pickle_protocol" type="int = 5">
@@ -439,7 +441,8 @@ class aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTConfig(
     use_distributed_mode_trace: bool = False,
     min_block_size: int = 5,
     disable_tf32: bool = False,
-    require_full_compilation: bool = False
+    require_full_compilation: bool = False,
+    truncate_double: bool = False
 )
 ```
 
@@ -464,6 +467,10 @@ Minimum number of operators in a TensorRT block. Defaults to 5.
 <ParamField path="require_full_compilation" type="bool = False">
 Whether to require one TensorRT engine for the whole graph.
 Defaults to False.
+</ParamField>
+
+<ParamField path="truncate_double" type="bool = False">
+Whether to cast float64 engine inputs and weights to float32. Defaults to False.
 </ParamField>
 
 <ParamField path="use_distributed_mode_trace" type="bool = False">
@@ -572,6 +579,68 @@ shape rules that torch_tensorrt.save(retrace=True) cannot reliably handle on sup
 sample contains real flat example tensors, not torch_tensorrt.Input profile descriptors.
 dynamic_shapes must describe this compiled graph's positional arguments, without the adapter's
 outer flat_inputs key.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-backend-torch_tensorrt_aot_backend-_save_exported_program">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.torch_tensorrt_aot_backend._save_exported_program(
+    program: torch.export.ExportedProgram,
+    path: pathlib.Path,
+    pickle_protocol: int
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Save a Torch-TensorRT exported program to disk.
+
+On PyTorch 2.9, modify `program.graph_signature` and `program.state_dict` in place
+to save integer parameters as persistent buffers.
+
+**Parameters:**
+
+<ParamField path="program" type="ExportedProgram">
+Exported program to save.
+</ParamField>
+
+<ParamField path="path" type="Path">
+Destination artifact path.
+</ParamField>
+
+<ParamField path="pickle_protocol" type="int">
+Pickle protocol used for serialization.
+</ParamField>
+
+**Raises:**
+
+- `OSError`: If the artifact cannot be written.
+
+
+</Indent>
+
+<Anchor id="aitune-torch-backend-torch_tensorrt_aot_backend-_warn_on_double_precision">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.backend.torch_tensorrt_aot_backend._warn_on_double_precision(
+    program: torch.export.ExportedProgram,
+    module_name: str
+) -> None
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
 
 
 </Indent>

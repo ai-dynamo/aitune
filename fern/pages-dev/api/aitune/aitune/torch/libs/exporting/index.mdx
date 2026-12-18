@@ -59,7 +59,8 @@ in aitune.torch.libs.onnx.runtime and aitune.torch.libs.onnx.model_info; existin
 class aitune.torch.libs.exporting.ONNXExporter(
     output_path: pathlib.Path,
     use_dynamo: bool = False,
-    opset_version: int | None = None
+    opset_version: int | None = None,
+    custom_translation_table: dict[collections.abc.Callable, collections.abc.Callable] | None = None
 )
 ```
 
@@ -100,7 +101,13 @@ Use Dynamo export if True; otherwise use the legacy tracer.
 ONNX operator-set version, or None to use Torch's default.
 </ParamField>
 
+<ParamField path="custom_translation_table" type="dict[Callable, Callable] | None" default="None">
+Additional Dynamo translations. Registered AITune patches take precedence.
+</ParamField>
 
+
+<ParamField path="custom_translation_table" type="= custom_translation_table or &#123;&#125;">
+</ParamField>
 <Anchor id="aitune-torch-libs-exporting-onnx_exporter-ONNXExporter-_add_state_dynamic_axes">
 
 <CodeBlock links={{"aitune.torch.module.graph_spec.GraphSpec":"../../module/graph_spec.mdx#aitune-torch-module-graph_spec-GraphSpec"}} showLineNumbers={false} wordWrap={true}>
@@ -158,7 +165,8 @@ Create dynamic-axis rules for the legacy ONNX tracer.
 aitune.torch.libs.exporting.ONNXExporter._export_dynamo(
     preparation: aitune.torch.libs.exporting.preparation.TensorExportPreparation,
     graph_spec: aitune.torch.module.graph_spec.GraphSpec,
-    verbose: bool | None = None
+    verbose: bool | None = None,
+    use_named_inputs: bool
 ) -> None
 ```
 
@@ -532,7 +540,8 @@ aitune.torch.libs.exporting.prepare_tensor_export(
     module: torch.nn.Module,
     sample: aitune.torch.module.sample_store.Sample,
     graph_spec: aitune.torch.module.graph_spec.GraphSpec,
-    device: torch.device | str | None = None
+    device: torch.device | str | None = None,
+    use_named_inputs: bool = False
 ) -> aitune.torch.libs.exporting.preparation.TensorExportPreparation
 ```
 
@@ -566,6 +575,10 @@ Module to prepare.
 
 <ParamField path="device" type="torch.device | str | None" default="None">
 Optional destination for ordinary tensor leaves.
+</ParamField>
+
+<ParamField path="use_named_inputs" type="bool" default="False">
+Use named positional parameters instead of variadic inputs.
 </ParamField>
 
 **Returns:** [`TensorExportPreparation`](#aitune-torch-libs-exporting-preparation-TensorExportPreparation)

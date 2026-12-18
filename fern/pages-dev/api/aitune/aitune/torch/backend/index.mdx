@@ -3464,6 +3464,10 @@ Cache CUDA graphs for static profiles (enabled by default), falling back on capt
 Whether to use torch.dynamo for export.
 </ParamField>
 
+<ParamField path="use_modelopt_translation" type="bool">
+Whether to translate ModelOpt quantization operators during Dynamo export.
+</ParamField>
+
 <ParamField path="workspace_size" type="int | None = None">
 The workspace size for the TensorRT engine.
 </ParamField>
@@ -3480,7 +3484,7 @@ aitune.torch.backend.TensorRTBackendConfig.__post_init__()
 
 <Indent>
 
-Validate the graph cache capacity and policy.
+Validate the export opset and graph cache settings.
 
 
 </Indent>
@@ -5647,6 +5651,10 @@ Target device for quantization (default: "cuda")
 
 <ParamField path="quantization_config" type="QuantizationConfig | dict[str, Any] = 'FP8_DEFAULT_CFG'">
 </ParamField>
+
+<ParamField path="supports_dynamo_translation" type="bool">
+Whether the installed ModelOpt provides Dynamo translations for this config.
+</ParamField>
 <Anchor id="aitune-torch-backend-tensorrt-torch_quantization-TorchQuantizationConfig-__post_init__">
 
 <CodeBlock showLineNumbers={false} wordWrap={true}>
@@ -5967,7 +5975,7 @@ Returns the state_dict of the backend.
 
 ```python
 class aitune.torch.backend.TorchTensorRTAotBackendConfig(
-    compile_config: aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTConfig = TorchTensorRTConfig(),
+    compile_config: aitune.torch.backend.torch_tensorrt_aot_backend.TorchTensorRTConfig = (lambda: TorchTensorRTConfi...,
     pickle_protocol: int = 5
 )
 ```
@@ -5986,8 +5994,8 @@ Configuration for TorchTensorRTAotBackend.
 See torch_tensorrt/dynamo/_settings.py CompilationSettings for compile_config(TorchTensorRTConfig)
 
 
-<ParamField path="compile_config" type="TorchTensorRTConfig = field(default_factory=TorchTensorRTConfig)">
-Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig().
+<ParamField path="compile_config" type="TorchTensorRTConfig">
+Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig(truncate_double=True).
 </ParamField>
 
 <ParamField path="pickle_protocol" type="int = 5">
@@ -6062,7 +6070,8 @@ class aitune.torch.backend.TorchTensorRTConfig(
     workspace_size: int = 0,
     min_block_size: int = 5,
     disable_tf32: bool = False,
-    require_full_compilation: bool = False
+    require_full_compilation: bool = False,
+    truncate_double: bool = False
 )
 ```
 
@@ -6087,6 +6096,10 @@ Minimum number of operators in a TensorRT block. Defaults to 5.
 <ParamField path="require_full_compilation" type="bool = False">
 Whether to require one TensorRT engine for the whole graph.
 Defaults to False.
+</ParamField>
+
+<ParamField path="truncate_double" type="bool = False">
+Whether to cast float64 engine inputs and weights to float32. Defaults to False.
 </ParamField>
 
 <ParamField path="workspace_size" type="int = 0">
@@ -6435,7 +6448,7 @@ Returns the state_dict of the backend.
 
 ```python
 class aitune.torch.backend.TorchTensorRTJitBackendConfig(
-    compile_config: aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig = TorchTensorRTConfig(),
+    compile_config: aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig = (lambda: TorchTensorRTConfi...,
     fullgraph: bool = False,
     dynamic: bool | None = None,
     autocast_enabled: bool = False,
@@ -6454,8 +6467,6 @@ class aitune.torch.backend.TorchTensorRTJitBackendConfig(
 
 Configuration for torch.compile(backend="torch_tensorrt").
 
-Defaults preserve torch.compile behavior unless callers opt into stricter compilation options.
-
 
 <ParamField path="autocast_dtype" type="dtype | None = None">
 Autocast dtype to use when autocast is enabled. Defaults to None.
@@ -6465,8 +6476,8 @@ Autocast dtype to use when autocast is enabled. Defaults to None.
 Whether to enable autocast during compilation. Defaults to False.
 </ParamField>
 
-<ParamField path="compile_config" type="TorchTensorRTConfig = field(default_factory=TorchTensorRTConfig)">
-Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig().
+<ParamField path="compile_config" type="TorchTensorRTConfig">
+Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig(truncate_double=True).
 </ParamField>
 
 <ParamField path="dynamic" type="bool | None = None">

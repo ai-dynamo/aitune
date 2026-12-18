@@ -82,6 +82,8 @@ Non-batchable inputs should be handled by the user on module level.
 
 [`DatasetLike`](#aitune-torch-dataloader-DatasetLike)
 
+[`_EMPTY_DATASET_MESSAGE`](#aitune-torch-dataloader-_EMPTY_DATASET_MESSAGE)
+
 ### API
 
 <Anchor id="aitune-torch-dataloader-DataLoaderFactory">
@@ -134,6 +136,10 @@ aitune.torch.DataLoaderFactory.create_dataloader(
 <Indent>
 
 Create a DataLoader from the configuration.
+
+**Raises:**
+
+- `AITuneEmptyDatasetError`: If the dataset has no samples.
 
 
 </Indent>
@@ -839,6 +845,18 @@ A generator of tuples of batch size, args and kwargs
 
 ```python
 aitune.torch.dataloader.DatasetLike = Sequence | torch.utils.data.Dataset
+```
+
+</CodeBlock>
+</Anchor>
+
+
+<Anchor id="aitune-torch-dataloader-_EMPTY_DATASET_MESSAGE">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.dataloader._EMPTY_DATASET_MESSAGE = 'Dataset is empty; provide at least one sample to build a batch'
 ```
 
 </CodeBlock>

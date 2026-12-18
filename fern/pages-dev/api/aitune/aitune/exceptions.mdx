@@ -12,11 +12,34 @@ AITune exceptions.
 
 | Name | Description |
 |------|-------------|
+| [`AITuneEmptyDatasetError`](#aitune-exceptions-AITuneEmptyDatasetError) | Raised when a dataset has no samples to build a batch from. |
 | [`AITuneError`](#aitune-exceptions-AITuneError) | Base exception for AITune exceptions. |
 | [`AITunePublicationError`](#aitune-exceptions-AITunePublicationError) | Raised when an artifact cannot be published. |
 | [`AITuneUserInputError`](#aitune-exceptions-AITuneUserInputError) | AITuneUserInputError exception. |
 
 ### API
+
+<Anchor id="aitune-exceptions-AITuneEmptyDatasetError">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+class aitune.exceptions.AITuneEmptyDatasetError()
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+**Bases:** [AITuneUserInputError](#aitune-exceptions-AITuneUserInputError), `ValueError`
+
+Raised when a dataset has no samples to build a batch from.
+
+Also a `ValueError`, so callers that catch either type handle it.
+
+
+</Indent>
 
 <Anchor id="aitune-exceptions-AITuneError">
 

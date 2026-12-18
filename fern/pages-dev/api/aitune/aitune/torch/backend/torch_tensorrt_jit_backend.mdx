@@ -37,7 +37,8 @@ class aitune.torch.backend.TorchTensorRTConfig(
     workspace_size: int = 0,
     min_block_size: int = 5,
     disable_tf32: bool = False,
-    require_full_compilation: bool = False
+    require_full_compilation: bool = False,
+    truncate_double: bool = False
 )
 ```
 
@@ -62,6 +63,10 @@ Minimum number of operators in a TensorRT block. Defaults to 5.
 <ParamField path="require_full_compilation" type="bool = False">
 Whether to require one TensorRT engine for the whole graph.
 Defaults to False.
+</ParamField>
+
+<ParamField path="truncate_double" type="bool = False">
+Whether to cast float64 engine inputs and weights to float32. Defaults to False.
 </ParamField>
 
 <ParamField path="workspace_size" type="int = 0">
@@ -410,7 +415,7 @@ Returns the state_dict of the backend.
 
 ```python
 class aitune.torch.backend.TorchTensorRTJitBackendConfig(
-    compile_config: aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig = TorchTensorRTConfig(),
+    compile_config: aitune.torch.backend.torch_tensorrt_jit_backend.TorchTensorRTConfig = (lambda: TorchTensorRTConfi...,
     fullgraph: bool = False,
     dynamic: bool | None = None,
     autocast_enabled: bool = False,
@@ -429,8 +434,6 @@ class aitune.torch.backend.TorchTensorRTJitBackendConfig(
 
 Configuration for torch.compile(backend="torch_tensorrt").
 
-Defaults preserve torch.compile behavior unless callers opt into stricter compilation options.
-
 
 <ParamField path="autocast_dtype" type="dtype | None = None">
 Autocast dtype to use when autocast is enabled. Defaults to None.
@@ -440,8 +443,8 @@ Autocast dtype to use when autocast is enabled. Defaults to None.
 Whether to enable autocast during compilation. Defaults to False.
 </ParamField>
 
-<ParamField path="compile_config" type="TorchTensorRTConfig = field(default_factory=TorchTensorRTConfig)">
-Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig().
+<ParamField path="compile_config" type="TorchTensorRTConfig">
+Torch-TensorRT compilation settings. Defaults to TorchTensorRTConfig(truncate_double=True).
 </ParamField>
 
 <ParamField path="dynamic" type="bool | None = None">
