@@ -2,15 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """PyTorch-based TensorRT output allocator."""
 
+from __future__ import annotations
+
 import logging
 import math
 import sys
 import traceback
+from typing import TYPE_CHECKING
 
 import torch
 from wrapt import lazy_import
 
-from aitune.torch.backend.tensorrt.tensorrt_engine_info import TensorRTEngineInfo
+if TYPE_CHECKING:
+    from aitune.torch.backend.tensorrt.tensorrt_engine_info import TensorRTEngineInfo
 
 trt = lazy_import("tensorrt")
 
