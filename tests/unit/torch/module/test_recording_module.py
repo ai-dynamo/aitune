@@ -258,6 +258,77 @@ def test_recording_normalizes_equivalent_call_layouts(tmp_path):
         torch.testing.assert_close(recording._module(*args, **kwargs), x + y)
 
 
+@pytest.mark.parametrize(
+    ("sizes", "expected"),
+    [
+        ((3, 3, 3), {3: 0}),
+        ((2, 3, 4), {2: 0, 4: 2}),
+        ((5, 4, 3), {3: 2, 5: 0}),
+        ((4, 6, 2, 5, 7, 3, 2), {2: 2, 7: 4}),
+    ],
+)
+def test_default_recording_keeps_complete_boundary_calls(tmp_path, sizes, expected):
+    """Keep the original values paired with each observed endpoint, even after a later interior call."""
+    recording = RecordingModule(torch.nn.Identity(), "identity", cache_dir_resolver=lambda: tmp_path)
+    for step, size in enumerate(sizes):
+        recording(torch.full((1, size), step))
+
+    (graph,) = recording.graph_specs
+    store = recording.samples_for_graph_spec(graph)
+    restored = SampleStore.from_dict(store.to_dict())
+    assert len(restored) == len(expected)
+    assert {args[0].shape[1]: args[0][0, 0].item() for args, _ in restored} == expected
+
+
+def test_recording_matches_all_inputs_by_path_when_boundaries_arrive_late(tmp_path):
+    """A minimum or maximum observed on one input alone does not establish a whole-call boundary."""
+
+    class Pair(torch.nn.Module):
+        def forward(self, left, right):
+            return left, right
+
+    recording = RecordingModule(Pair(), "pair", cache_dir_resolver=lambda: tmp_path)
+    recording(left=torch.ones(2), right=torch.ones(7))
+    recording(right=torch.ones(5), left=torch.ones(4))
+    recording(right=torch.ones(5), left=torch.ones(2))
+    recording(left=torch.ones(4), right=torch.ones(7))
+    recording(left=torch.ones(3), right=torch.ones(6))
+
+    (graph,) = recording.graph_specs
+    samples = recording.samples_for_graph_spec(graph)
+    assert len(samples) == 2
+    assert {(len(kw["left"]), len(kw["right"])) for _, kw in samples} == {(2, 5), (4, 7)}
+
+
+def test_explicit_one_keeps_first_call_and_calibration_stays_independent(calibration_recording):
+    config, recording = calibration_recording
+    config.max_num_samples_stored = 1
+    for size in (3, 2, 5):
+        recording(torch.ones(size))
+
+    (graph,) = recording.graph_specs
+    samples = recording.samples_for_graph_spec(graph)
+    assert [len(args[0]) for args, _ in samples] == [3]
+    assert samples.calibration is not None
+    assert [len(args[0]) for args, _ in samples.calibration] == [3, 2, 5]
+    assert graph.input_spec.tensor_specs[0].max_shape == [5]
+
+
+def test_raising_explicit_limit_during_recording_accepts_next_call(tmp_path):
+    """A caller that knows the last step can open a slot for it during recording."""
+    config = AITuneConfig()
+    config.max_num_samples_stored = 1
+    recording = RecordingModule(torch.nn.Identity(), "identity", config, cache_dir_resolver=lambda: tmp_path)
+    recording(torch.ones(2))
+    recording(torch.ones(3))
+    config.max_num_samples_stored = 2
+    recording(torch.ones(4))
+    recording(torch.ones(5))
+
+    (graph,) = recording.graph_specs
+    assert [len(args[0]) for args, _ in recording.samples_for_graph_spec(graph)] == [2, 4]
+
+
 def test_recording_limits_stored_samples_without_limiting_metadata(tmp_path):
     config = AITuneConfig()
     config.max_num_samples_stored = 2

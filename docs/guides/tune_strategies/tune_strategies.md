@@ -350,10 +350,11 @@ input shapes. They ignore batch axes when a separate batch sweep handles them. T
 decode token and its position paired with the corresponding cache history. If no stored call
 matches a boundary, AITune resizes the first call to that shape.
 
-By default, AITune stores one call per graph. To retain both ends of a growing cache, set
-[`config.max_num_samples_stored`](../aot_tuning.md#global-configuration) before recording to cover the
-decode calls. For example, generating 32 tokens with one prefill prediction takes 31 decode
-calls. Retaining more calls increases disk use and can lengthen backend warmup.
+With the default [`config.max_num_samples_stored = "auto"`](../aot_tuning.md#global-configuration),
+AITune keeps up to two complete calls per graph. For a growing cache these are the first and last
+decode calls. If shapes vary out of order, AITune keeps the observed minimum and maximum when whole
+calls match them. A static graph keeps its first call. An explicit integer keeps the first calls in
+recording order, so a limit of two may miss the last decode call.
 
 `OneBackendStrategy` and `FirstWinsStrategy` use the upper bound of that same range for their eager and candidate
 performance-validation measurements. Without detected batch axes, validation uses the recorded sample unchanged.

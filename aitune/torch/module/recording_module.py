@@ -9,7 +9,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 
@@ -20,6 +20,7 @@ from aitune.torch.dynamic_shapes import BatchDim, DynamicDim, DynamicShapes
 from aitune.torch.module.forward_effects_spec import ForwardEffectsCapture, ForwardEffectsSpec
 from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
+from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample, SampleStore
@@ -66,7 +67,7 @@ class RecordingModule:
         self._cache_dir_resolver = cache_dir_resolver
         self._record_calibration_samples = record_calibration_samples
 
-        self._samples: dict[SampleMetadata, SampleStore] = {}
+        self._samples: dict[SampleMetadata, _GraphSamples] = {}
         self._calibration: dict[SampleMetadata, _CalibrationReservoir] = {}
         self._graph_specs: OrderedDict[SampleMetadata, GraphSpec] = OrderedDict()
         self._graphs_counter = itertools.count()
@@ -122,13 +123,11 @@ class RecordingModule:
             graph_spec.update_shapes_seen(inputs_metadata, outputs_metadata, post_inputs_metadata)
 
         # Graph metadata is updated for every sample; only persisted input payloads are capped.
-        samples = self._samples[inputs_metadata]
-        if len(samples) < self._config.max_num_samples_stored:
-            samples.append((sample_args, sample_kwargs))
-
+        sample = (sample_args, sample_kwargs)
+        self._samples[inputs_metadata].offer(inputs_metadata, sample, self._config.max_num_samples_stored)
         reservoir = self._calibration.get(inputs_metadata)
         if reservoir is not None:
-            reservoir.offer((sample_args, sample_kwargs))
+            reservoir.offer(sample)
 
         return outputs
 
@@ -149,7 +148,7 @@ class RecordingModule:
 
     def samples_for_graph_spec(self, graph_spec: GraphSpec) -> SampleStore:
         """Get the samples."""
-        return self._samples[graph_spec.input_spec]
+        return self._samples[graph_spec.input_spec].store
 
     def validate_dynamic_shape_paths_recorded(self) -> None:
         """Check explicit shapes after all graphs have been recorded.
@@ -221,7 +220,7 @@ class RecordingModule:
             calibration_store = SampleStore.create(graph_cache_dir, "calibration_samples")
             samples.calibration = calibration_store
             self._calibration[inputs_metadata] = _CalibrationReservoir(calibration_store, capacity)
-        self._samples[inputs_metadata] = samples
+        self._samples[inputs_metadata] = _GraphSamples(samples, inputs_metadata)
 
     def _resolve_and_validate_dynamic_shapes(self, inputs_metadata: SampleMetadata) -> DynamicShapes:
         """Match explicit shape definitions to tensors in a recorded sample.
@@ -381,6 +380,59 @@ class RecordingModule:
                 "Cannot copy model inputs. Model is not in no_grad mode. "
                 "Tip: you can use \n---\nwith torch.no_grad():\n    model()\n---\ncontext manager to fix this."
             ) from e
+
+
+class _GraphSamples:
+    """Track the shapes of the two disk slots used for automatic retention."""
+
+    def __init__(self, store: SampleStore, bounds: SampleMetadata) -> None:
+        self.store = store
+        # The graph updates these bounds in place before offering each call.
+        self._bounds = bounds
+        self._shapes: list[dict[Locator, tuple[int, ...]]] = []
+
+    def offer(self, inputs: SampleMetadata, sample: Sample, limit: int | float | Literal["auto"]) -> None:
+        """Store whole calls at observed boundaries or in recording order for explicit limits.
+
+        Args:
+            inputs: Input sizes captured before forward could mutate the arguments.
+            sample: Independent copy of the arguments for replay.
+            limit: Current setting so callers can open additional slots during recording.
+        """
+        if limit != "auto":
+            if len(self.store) < limit:
+                self.store.append(sample)
+                # The caller can switch back to automatic retention during recording.
+                if len(self._shapes) < 2:
+                    self._shapes.append(self._minimum_shapes(inputs))
+            return
+
+        shapes = self._minimum_shapes(inputs)
+        if shapes in self._shapes:
+            return
+
+        minimum = self._minimum_shapes(self._bounds)
+        maximum = {locator: tuple(spec.max_shape) for locator, spec in self._bounds.tensor_data}
+        if shapes != minimum and shapes != maximum:
+            # Different axes can reach their extrema in different calls.
+            return
+
+        if len(self._shapes) < 2:
+            self.store.append(sample)
+            self._shapes.append(shapes)
+            return
+
+        # Either end can move. Keep the opposite endpoint, or the first stored
+        # call as a fallback if neither slot still matches the updated bounds.
+        index = 0 if self._shapes[1] in (minimum, maximum) else 1
+        self.store.replace(index, sample)
+        self._shapes[index] = shapes
+
+    @staticmethod
+    def _minimum_shapes(inputs: SampleMetadata) -> dict[Locator, tuple[int, ...]]:
+        # A fresh call's minimum is its actual size. The graph updates these lists
+        # in place, so copy sizes by locator independently of keyword or mapping order.
+        return {locator: tuple(spec.min_shape) for locator, spec in inputs.tensor_data}
 
 
 class _CalibrationReservoir:

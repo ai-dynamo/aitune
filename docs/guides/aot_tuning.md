@@ -319,7 +319,7 @@ from aitune.torch import config
 config.cache_dir = "/path/to/cache"
 
 # Set independent limits per graph before recording
-config.max_num_samples_stored = 1  # Regular samples for checks and warmup
+config.max_num_samples_stored = "auto"  # One static call or up to two shape boundaries
 config.max_num_calibration_samples = 100  # Separate inputs for ModelOpt quantization
 
 # Device to move model after tuning; weights that wrap keeps for modules from inspect(..., call_tree=True) stay
@@ -335,8 +335,12 @@ config.enable_transformers_integration = True
 config.enable_diffusers_integration = True
 ```
 
-Both limits accept positive integers or `float("inf")` for unlimited storage. If a graph runs fewer
-times than either limit, AITune uses the available calls.
+The default `"auto"` policy stores the first call for static shapes. As input shapes vary,
+it keeps up to two calls that cover the observed minimum
+and maximum shapes. A growing cache therefore retains its first and latest decode calls.
+
+Set `max_num_samples_stored` to a positive integer to keep the first calls in recording order.
+Use `1` for the previous first-call behavior. Both limits accept `float("inf")` for all calls.
 See [Choosing sample limits for calibration](backends/tensorrt_backend.md#choosing-sample-limits-for-calibration)
 for how the limits affect disk usage and checkpoints.
 

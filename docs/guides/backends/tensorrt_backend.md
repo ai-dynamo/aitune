@@ -309,10 +309,10 @@ Each call counts as one sample, even if it contains a batch.
 
 | Setting | Default | What AITune keeps |
 | --- | ---: | --- |
-| `max_num_samples_stored` | 1 | The first calls for correctness checks, warmup and sample-based TensorRT profiles. Backends can include these samples in checkpoints. |
+| `max_num_samples_stored` | `"auto"` | One static call or up to two observed shape boundaries for checks, warmup and checkpoints. An explicit count keeps the first calls in recording order. |
 | `max_num_calibration_samples` | 100 | A separate sample of calls for calibration only. These inputs use disk space in the tuning cache and are excluded from checkpoints. |
 
-By default, if a graph runs 200 times, AITune keeps the first call for regular use and randomly
+By default, if a static graph runs 200 times, AITune keeps the first call for regular use and randomly
 selects 100 calls for calibration using a fixed seed. AITune still observes every call for graph discovery.
 
 More samples can improve calibration accuracy by covering a wider range of activations, but they

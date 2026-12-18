@@ -241,13 +241,13 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         """
         super().__init__(config or TensorRTBackendConfig())
 
-        if self._config.profiles == TensorRTProfileMode.SAMPLES_USED and global_config.max_num_samples_stored <= 1:
+        if self._config.profiles == TensorRTProfileMode.SAMPLES_USED and global_config.max_num_samples_stored in (
+            "auto",
+            1,
+        ):
             raise ValueError(
-                """aitune.torch.config.max_num_samples_stored is set to 1, change it to number of samples to use for profile generation.
-                Example:
-                from aitune.torch.config import config as global_config
-                global_config.max_num_samples_stored = <number of samples>
-                """
+                "TensorRTProfileMode.SAMPLES_USED requires an explicit sample limit. "
+                'Set aitune.torch.config.max_num_samples_stored to at least 2 or float("inf") before recording.'
             )
 
         self._context = None
