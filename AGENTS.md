@@ -78,10 +78,11 @@ AITune wraps PyTorch `nn.Module` subgraphs and compiles them with optimized back
 The **AOT tuning workflow** uses explicit wrapping and `ait.tune()`, with inspection and checkpoint APIs
 available.
 
-In the **JIT tuning workflow**, enabling JIT patches `nn.Module.__init__`. AITune intercepts eligible
-modules created while the patch is active. Existing instances are unaffected. Import `aitune.torch.jit.enable`
+For automatic discovery in the **JIT tuning workflow**, AITune patches `nn.Module.__init__` to intercept
+eligible modules created while the patch is active. Import `aitune.torch.jit.enable`
 before constructing the model, or construct it inside `with prepare_for_jit_tuning():` using the context manager
 from [`aitune.torch.jit.patcher`](aitune/torch/jit/patcher.py). Inference can run outside the block.
+To tune existing instances, register them in one batch with `ait.register_for_jit_tuning(...)`.
 AITune records application calls and uses the JIT configuration to decide when to start tuning.
 
 Use **backend build mode** or the specific backend name when describing how an implementation is prepared.
@@ -159,7 +160,7 @@ Key fixtures in `conftest.py` (all autouse unless noted):
 
 - `module_registry_cleanup` — clears the global module registry after each test.
 - `aitune_cache_dir` — isolates the AITune cache in a temporary path per test.
-- `jit_cleanup` — calls `jit_reset()` before and after each test.
+- JIT-mutating tests and JIT doctests run in fresh Python processes; there is no production JIT reset API.
 - `aitune_logging_setup` — initializes logging; set `AITUNE_TESTS_LOG_LEVEL=DEBUG`
   for verbose test logs.
 - `torch_device` (not autouse) — selects the test device; override with
