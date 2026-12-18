@@ -12,7 +12,9 @@ import pytest
 import torch
 import torch.nn as nn
 
+import aitune.torch as ait
 from aitune.exceptions import AITuneUserInputError
+from aitune.torch.backend import TorchEagerBackend
 from aitune.torch.backend.backend import Backend
 from aitune.torch.config import AITuneConfig, config
 from aitune.torch.dynamic_shapes import DynamicDim
@@ -24,6 +26,11 @@ from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.tuned_module import TunedModule
+from aitune.torch.task.profiling import (
+    ModelExecutionTimeMeasuringStrategy,
+    NumStepsMeasuringStopStrategy,
+    ProfilingConfig,
+)
 from tests.toy_models.device_reporting import EXECUTION_DEVICE, DeviceReportingModel, wrap_child
 from tests.utilities.helpers import make_graph_spec, make_recorded_graph_spec, update_input_spec
 
@@ -196,6 +203,74 @@ def test_legacy_onnx_rejects_missing_explicit_cache_output(tmp_path: Path):
     with pytest.raises(AITuneUserInputError, match="omitted recorded output 'cache'"):
         ONNXExporter(path, use_dynamo=False, opset_version=17).export(model, sample, graph)
     assert not path.exists()
+
+
+class _DecodeMeasurements(ModelExecutionTimeMeasuringStrategy):
+    """Observe the token position and history supplied to each timed decode call."""
+
+    def __init__(self):
+        """Collect the distinct inputs used for warmup and measurement."""
+        super().__init__()
+        self.inputs = set()
+
+    def do_measurement(self, batch_size, model, sample, **kwargs):
+        """Capture the inputs before the model updates its cache.
+
+        Args:
+            batch_size: Number of sequences in the call.
+            model: Backend inference callable.
+            sample: Recorded or resized inputs.
+            **kwargs: Measurement labels.
+
+        Returns:
+            Timing events from the normal measuring strategy.
+        """
+        args, _ = sample
+        token, cache, position = args
+        self.inputs.add((cache.get_seq_length(), int(position[0]), float(token.flatten()[0])))
+        return super().do_measurement(batch_size, model, sample, **kwargs)
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
+@pytest.mark.parametrize("tokens", [(7.0,), (7.0, 9.0)], ids=["repeat-same-history", "growing-history"])
+def test_decode_profiling_keeps_recorded_token_and_position_with_cache(monkeypatch, tokens):
+    """Check that timed calls start with the recorded token, position and matching cache length.
+
+    Args:
+        monkeypatch: Retain every call so a real sample is available at each boundary.
+        tokens: One decode input or two consecutive inputs with different histories.
+    """
+    monkeypatch.setattr(config, "max_num_samples_stored", len(tokens))
+    measurements = _DecodeMeasurements()
+    strategy = ait.MaxThroughputStrategy(
+        [TorchEagerBackend()],
+        profiling_config=ProfilingConfig(
+            batch_sizes=[1],
+            measuring_strategy=measurements,
+            measurement_stop_strategy=NumStepsMeasuringStopStrategy(num_steps=1, warmup_samples=1),
+        ),
+    )
+    strategy.enable_find_max_batch_size(False)
+    strategy.enable_performance_validation(False)
+    decoder = ait.Module(_AppendDynamicCache(), "decoder", strategy=strategy)
+
+    def decode(prompt):
+        """Record consecutive tokens after a two-token prompt.
+
+        Args:
+            prompt: Initial keys and values for one sequence.
+        """
+        cache = DynamicCache()
+        cache.update(prompt, prompt * 2, 0)
+        for value in tokens:
+            position = torch.tensor([cache.get_seq_length()])
+            decoder(torch.full((1, 1, 1, 4), value), cache, position)
+
+    try:
+        ait.tune(decode, [torch.ones(1, 2, 4)], batch_sizes=[1], device="cpu", ignore_failing_modules=False)
+        assert measurements.inputs == {(index, index, value) for index, value in enumerate(tokens, start=2)}
+    finally:
+        decoder.deactivate()
 
 
 @pytest.mark.usefixtures("dynamic_cache_5")
