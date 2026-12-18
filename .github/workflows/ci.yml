@@ -369,7 +369,8 @@ jobs:
     if: *wheel_and_image_ready
     # Keep the original runner type and image for comparisons with earlier CPU timings.
     runs-on: prod-aitune-tester-rtx-pro-4500-v1
-    timeout-minutes: 15
+    # Allow for compilation of both Inductor build modes after CPU measurements.
+    timeout-minutes: 40
     permissions:
       contents: read
       packages: read
@@ -398,6 +399,23 @@ jobs:
         with:
           name: microbenchmark-results
           path: microbenchmark-results.xml
+          if-no-files-found: ignore
+      - name: Run autoregressive generation benchmarks
+        # Use the same GPU for all cases. A runner without BF16 would skip the entire suite.
+        run: |
+          python - <<'PY'
+          import torch
+          if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+              raise SystemExit("Generation benchmarks require CUDA with BF16 support")
+          PY
+          python -m pytest -q -s -n 0 tests/benchmarks/generation \
+            -o junit_family=legacy \
+            --junitxml=generation-results.xml
+      - if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: generation-results
+          path: generation-results.xml
           if-no-files-found: ignore
 
   functional-ci:
