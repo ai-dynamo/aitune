@@ -74,13 +74,16 @@ def move_module_to_device(module: nn.Module, device: str | torch.device) -> None
 
 def move_tensors_to_device(value: Any, device: str | torch.device) -> Any:
     """Recursively move ordinary tensor leaves while preserving distributed tensors."""
+    replacements = []
     for locator, tensor in Locator.find_leaves(value, only_tensors=True):
         # Registered types can expose non-tensor metadata even when traversal requests tensors only.
         if not isinstance(tensor, torch.Tensor) or isinstance(tensor, DTensor):
             continue
 
-        value = locator.set_value(value, tensor.to(device))
-    return value
+        moved_tensor = tensor.to(device)
+        if moved_tensor is not tensor:
+            replacements.append((locator, moved_tensor))
+    return Locator.set_values(value, replacements) if replacements else value
 
 
 # Weights that offloading must leave where they are, because something outside the offloaded module still uses or

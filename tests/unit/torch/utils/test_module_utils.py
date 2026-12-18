@@ -5,6 +5,7 @@
 
 import gc
 from collections import UserDict
+from dataclasses import dataclass
 
 import pytest
 import torch
@@ -198,6 +199,28 @@ def test_move_tensors_moves_nested_ordinary_tensors():
     assert result[0]["tensor"].device.type == "meta"
 
 
+@pytest.mark.parametrize("device", ["cpu", "meta"])
+def test_move_tensors_rebuilds_frozen_dataclass_fields_together(device):
+    @dataclass(frozen=True)
+    class Inputs:
+        latent: torch.Tensor
+        timesteps: torch.Tensor
+        label: str = "video"
+
+        def __post_init__(self):
+            assert self.latent.device == self.timesteps.device
+
+    inputs = Inputs(torch.ones(2, 3), torch.ones(2))
+
+    (result,) = move_tensors_to_device((inputs,), torch.device(device))
+
+    assert isinstance(result, Inputs)
+    assert result.latent.device.type == result.timesteps.device.type == device
+    assert result.label == "video"
+    assert inputs.latent.device.type == inputs.timesteps.device.type == "cpu"
+    assert (result is inputs) == (device == "cpu")
+
+
 def test_move_tensors_moves_tensors_in_user_dict():
     value = UserDict({"tensor": torch.ones(2)})
 
@@ -205,6 +228,18 @@ def test_move_tensors_moves_tensors_in_user_dict():
 
     assert result is value
     assert result["tensor"].device.type == "meta"
+
+
+def test_move_tensors_preserves_tuple_subclass_without_tensor_transfers():
+    class Pair(tuple):
+        __slots__ = ()
+
+        def __new__(cls, left, right):
+            return super().__new__(cls, (left, right))
+
+    value = Pair(torch.ones(2), "video")
+
+    assert move_tensors_to_device(value, torch.device("cpu")) is value
 
 
 @pytest.mark.parametrize(

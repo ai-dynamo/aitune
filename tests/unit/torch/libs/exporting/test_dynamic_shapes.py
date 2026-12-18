@@ -112,6 +112,20 @@ def test_build_dynamic_shapes_preserves_flat_tensor_order_for_nested_inputs():
     assert all(0 in axes for axes in shapes)
 
 
+def test_build_dynamic_shapes_uses_valid_distinct_names_for_nested_paths():
+    sample = (({"a.b": torch.randn(2), "a_b": torch.randn(3)},), {})
+    graph_spec = make_graph_spec(single_input, sample)
+    update_input_spec(graph_spec, (({"a.b": torch.randn(4), "a_b": torch.randn(6)},), {}))
+
+    (first,), (second,) = (tuple(axes.values()) for axes in flat_shapes(graph_spec, use_dynamic=False))
+
+    assert first.__name__.isidentifier()
+    assert second.__name__.isidentifier()
+    assert first.__name__ != second.__name__
+    assert (first.min, first.max) == (2, 4)
+    assert (second.min, second.max) == (3, 6)
+
+
 @pytest.mark.parametrize("use_dynamic", [True, False], ids=["dynamic-hints", "bounded"])
 def test_build_dynamic_shapes_shares_matching_dimensions(use_dynamic):
     sample = ((torch.randn(2, 5), torch.randn(2, 5)), {})
