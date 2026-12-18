@@ -22,7 +22,8 @@ class TensorInputRule:
     """Describe a tensor at its absolute input locator.
 
     An axis and group identify a shared non-batch dimension within this object.
-    Use inferred shapes for leaves that do not yet have their initialized rank.
+    Set infer_shape_only for leaves that do not yet have their initialized rank.
+    An explicit shape for that path requires a recorded input with the flag cleared.
     """
 
     locator: "Locator"

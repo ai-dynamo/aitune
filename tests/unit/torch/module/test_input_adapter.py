@@ -14,7 +14,7 @@ import torch
 from torch import nn
 
 from aitune.exceptions import AITuneUserInputError
-from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
+from aitune.torch.dynamic_shapes import BatchDim, DynamicDim, DynamicShapes
 from aitune.torch.libs.exporting import ONNXExporter, TorchExporter, prepare_tensor_export
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
 from aitune.torch.module.graph_spec import GraphSpec
@@ -402,6 +402,56 @@ def test_shared_dimension_keeps_unconfigured_axes_inferred(tmp_path: Path):
     shapes = build_dynamic_shapes(graph)
     assert shapes is not None
     assert shapes["flat_inputs"][1][1] is shapes["flat_inputs"][2][1]
+
+
+@pytest.mark.parametrize("include_missing", [False, True], ids=["infer-only", "also-missing"])
+def test_explicit_shape_requires_an_initialized_stream(tmp_path: Path, include_missing: bool):
+    """Distinguish empty streams from missing paths until a populated stream is recorded.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+        include_missing: Also configure a path that never appears in the input.
+    """
+
+    def describe(port: Locator, history: FeatureHistory):
+        count, rules = _describe(port, history)
+        if history.streams[0].numel() == 0:
+            rules = tuple(replace(rule, infer_shape_only=True) for rule in rules)
+        return count, rules
+
+    path = ("history", "streams", 0)
+    definition = (2, DynamicDim("length", min=1, max=6), 3, 4)
+    shapes: DynamicShapes = {path: definition}
+    if include_missing:
+        shapes[("history", "streams", 2)] = definition
+    recorder = RecordingModule(
+        AccumulateFeatures(), "lazy-history", dynamic_shapes=shapes, cache_dir_resolver=lambda: tmp_path
+    )
+    adapter = InputAdapter("example.lazy-streams.v1", describe=describe)
+    Locator.register_user_type(FeatureHistory, only_tensors=True, input_adapter=adapter)
+    try:
+        history = FeatureHistory()
+        history.streams = [torch.empty(0), torch.empty(0)]
+        chunk = torch.ones(2, 1, 3, 4)
+        recorder(chunk, history)
+        with pytest.raises(AITuneUserInputError, match="infer_shape_only") as error:
+            recorder.validate_dynamic_shape_paths_recorded()
+        assert repr(path) in str(error.value)
+        assert ("did not match any recorded tensor" in str(error.value)) == include_missing
+
+        recorder(chunk, history)
+        empty, initialized = recorder.graph_specs
+        assert empty.dynamic_shapes == {}
+        assert initialized.dynamic_shapes == {path: definition}
+        if include_missing:
+            with pytest.raises(AITuneUserInputError, match="did not match any recorded tensor") as error:
+                recorder.validate_dynamic_shape_paths_recorded()
+            assert repr(("history", "streams", 2)) in str(error.value)
+            assert repr(path) not in str(error.value)
+        else:
+            recorder.validate_dynamic_shape_paths_recorded()
+    finally:
+        Locator.unregister_user_type(FeatureHistory)
 
 
 @pytest.mark.parametrize("use_dynamic", [True, False], ids=["dynamic-hints", "bounded"])
