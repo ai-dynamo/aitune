@@ -39,6 +39,10 @@ class InputAdapter:
     Use a stable name for checkpoint replay. Return immutable, tensor-free data
     from the metadata and effect callbacks. Supply all three effect callbacks,
     or none if forward never creates new paths.
+
+    Give each tensor path one rule. A nested adapter must leave paths already
+    described by its parent to that parent. Group numbers are local to each
+    adapted input, so matching numbers across adapters identify separate groups.
     """
 
     name: str
