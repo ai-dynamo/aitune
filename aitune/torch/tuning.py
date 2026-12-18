@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Main tune function."""
 
+import fcntl
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
 from logging import getLogger
 from pathlib import Path
 from typing import Any, TypeVar
@@ -31,6 +33,7 @@ from aitune.utils.timer import Timer
 logger = getLogger(__name__)
 
 LOG_FORMAT = "%(asctime)s - %(levelname)s - %(message)s"
+_CACHE_LOCK_FILE = ".aitune.lock"
 
 
 @annotate(color="yellow")
@@ -66,15 +69,16 @@ def tune(
         Registered modules must be untuned. A loaded checkpoint is deployed and cannot be temporarily deactivated
         to free VRAM during tuning.
     """
-    with report_tune_run(AITuneMode.DECLARATIVE):
+    with _lock_tuning_cache(), report_tune_run(AITuneMode.DECLARATIVE):
         # Setup logging
         setup_logging(format_string=LOG_FORMAT)
 
         with coordinator.raise_if_any_rank_fails("Checking registered modules before tuning", AITuneUserInputError):
             _reject_already_tuned_modules()
 
-        if clear_cache:
-            _clear_cache()
+        with coordinator.raise_if_any_rank_fails("Clearing the tuning cache", AITuneUserInputError):
+            if clear_cache:
+                _clear_cache()
 
         with libraries_logging(disable_external_logging):
             # Validate batch sizes
@@ -202,6 +206,31 @@ def load(
         return loaded
 
 
+@contextmanager
+def _lock_tuning_cache() -> Generator[None, None, None]:
+    """Lock the cache from sample gathering through the final report."""
+    root = global_config.cache_dir
+    cache = distributed_cache_dir(root)
+    # Ranks share the root to prevent a standalone run from clearing their directories.
+    directories = [root, cache] if cache != root else [root]
+    with ExitStack() as locks:
+        with coordinator.raise_if_any_rank_fails("Locking the tuning cache", AITuneUserInputError):
+            for path in directories:
+                path.mkdir(parents=True, exist_ok=True)
+                lock = locks.enter_context((path / _CACHE_LOCK_FILE).open("a"))
+                mode = fcntl.LOCK_EX if path == cache else fcntl.LOCK_SH
+                try:
+                    fcntl.flock(lock, mode | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise AITuneUserInputError(
+                        f"Another tuning run is using {path}. Wait for it to finish or set a different AITUNE_CACHE_DIR."
+                    ) from error
+                # Unlock explicitly because forked DataLoader workers can keep the lock
+                # alive after the parent closes its file descriptor.
+                locks.callback(fcntl.flock, lock, fcntl.LOCK_UN)
+        yield
+
+
 def _reject_already_tuned_modules() -> None:
     """Reject loaded or previously tuned modules before recording samples."""
     already_tuned_names = [
@@ -250,11 +279,18 @@ def _describe_module(module: Module):
 
 
 def _clear_cache():
-    """Clear the cache."""
+    """Keep the lock file so competing runs cannot lock a new inode during cleanup."""
     cache_dir = distributed_cache_dir(global_config.cache_dir)
-    if cache_dir.exists():
-        shutil.rmtree(cache_dir)
-        logger.info("🧹 Cleared cache directory: %s", cache_dir)
+    if cache_dir.is_symlink():
+        raise AITuneUserInputError(f"Cannot clear a symlinked cache directory: {cache_dir}")
+    for path in cache_dir.iterdir():
+        if path.name == _CACHE_LOCK_FILE:
+            continue
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    logger.info("🧹 Cleared cache directory: %s", cache_dir)
 
 
 def _write_module_error_log(module: Module, exception: Exception) -> Path | None:
