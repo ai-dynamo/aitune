@@ -115,6 +115,57 @@ def test_static_shapes_are_measured_once(tmp_path):
     assert status.results.batch_latencies(config.measurement_stop_strategy)[1] == (2,)
 
 
+def test_recorded_boundaries_keep_complete_calls_in_minimum_first_order(tmp_path):
+    """Use real calls even when the longest history was recorded before the shortest.
+
+    Args:
+        tmp_path: Directory for the recorded samples.
+    """
+    model = torch.nn.Identity()
+    middle = ((torch.full((1, 6), 6.0),), {})
+    largest = ((), {"input": torch.full((2, 8), 8.0)})
+    smallest = ((torch.full((1, 4), 4.0),), {})
+    graph = make_graph_spec(model.forward, middle, batch_size=1)
+    update_input_spec(graph, largest, batch_size=2)
+    update_input_spec(graph, smallest, batch_size=1)
+    samples = make_sample_store([middle, largest, smallest], tmp_path)
+
+    minimum, maximum = shape_boundary_samples(samples[0], graph, preserve_batch_axes=True, recorded_samples=samples)
+
+    torch.testing.assert_close(minimum, smallest)
+    torch.testing.assert_close(maximum, largest)
+
+
+def test_missing_boundary_resizes_only_the_unavailable_call():
+    """Reject partial shape matches when the largest dimensions occur in separate calls."""
+
+    def forward(keys, values):
+        """Return two tensors with independent sequence lengths.
+
+        Args:
+            keys: First tensor.
+            values: Second tensor.
+
+        Returns:
+            Both tensors unchanged.
+        """
+        return keys, values
+
+    first = ((torch.ones(1, 4), torch.ones(1, 2)), {})
+    second = ((torch.full((1, 2), 2.0), torch.full((1, 4), 2.0)), {})
+    minimum = ((torch.full((1, 2), 3.0), torch.full((1, 2), 3.0)), {})
+    graph = make_graph_spec(forward, first, batch_size=1)
+    update_input_spec(graph, second, batch_size=1)
+    update_input_spec(graph, minimum, batch_size=1)
+
+    low, high = shape_boundary_samples(
+        first, graph, preserve_batch_axes=False, recorded_samples=[first, second, minimum]
+    )
+
+    torch.testing.assert_close(low, minimum)
+    torch.testing.assert_close(high, ((torch.ones(1, 4), torch.ones(1, 4)), {}))
+
+
 def test_empty_recorded_axis_expands_to_max_shape(torch_device):
     model = torch.nn.Identity()
     first = ((torch.empty(1, 0, dtype=torch.int64, device=torch_device),), {})

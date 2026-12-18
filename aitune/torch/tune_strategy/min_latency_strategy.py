@@ -67,7 +67,10 @@ class MinLatencyStrategy(ProfilingTuneStrategy):
             samples,
             profiling_cfg,
             sample_preparer=partial(
-                shape_boundary_samples, graph_spec=graph_spec, preserve_batch_axes=profiling_cfg.batching
+                shape_boundary_samples,
+                graph_spec=graph_spec,
+                preserve_batch_axes=profiling_cfg.batching,
+                recorded_samples=samples,
             ),
         )
         if profiling_results.status != ProfilingStatus.Status.SUCCESS:
