@@ -171,6 +171,40 @@ def test_dispatch_tracks_layer_groups_as_the_same_cache_grows():
 
 
 @pytest.mark.usefixtures("dynamic_cache_5")
+def test_dispatch_checks_live_cache_ranks_and_unexpected_tensor_fields():
+    """Match nested aliases after reload and reject changes outside the recorded cache layout."""
+    cache = DynamicCache()
+    value = torch.ones(1, 2, 3, 4)
+    cache.update(value, value, 0)
+    payload = {"left": cache, "right": cache}
+    arguments = {"payload": payload, "mode": "decode"}
+    metadata = SampleMetadata.from_inputs(arguments, strict=True)
+    backend = Mock(spec=Backend)
+    backend.infer.return_value = "matched"
+    signature = ForwardSignature.from_callable(lambda payload, mode: None)
+    settings = AITuneConfig()
+    settings.strict_mode = True
+    tuned = TunedModule(
+        OrderedDict([(SampleMetadata.from_dict(metadata.to_dict()), backend)]), "decoder", signature, config=settings
+    )
+
+    assert tuned({"right": cache, "left": cache}, "decode") == "matched"
+    with pytest.raises(RuntimeError, match="No backend found"):
+        tuned(payload, "prefill")
+    layer = cache.layers[0]
+    assert isinstance(layer, DynamicLayer)
+    layer.values = value.unsqueeze(0)
+    with pytest.raises(RuntimeError, match="No backend found"):
+        tuned(payload, "decode")
+    layer.values = value
+    vars(layer)["extra_state"] = value
+    with pytest.raises(RuntimeError, match="No backend found"):
+        tuned(payload, "decode")
+    del vars(layer)["extra_state"]
+    assert tuned(payload, "decode") == "matched"
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
 def test_dynamic_cache_recording_applies_explicit_bounds_to_both_kv_inputs(tmp_path: Path):
     """Verify explicit sequence bounds apply to both key and value tensors.
 

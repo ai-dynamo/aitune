@@ -35,7 +35,7 @@ Each case runs with cyclic garbage collection both enabled and disabled.
 | --- | --- |
 | `cache_metadata`, `flat_metadata` | Build strict input metadata from the cache or a tuple containing the same tensors. |
 | `graph_lookup` | Look up a previously hashed key in the recorded graph table. This excludes metadata construction. |
-| `graph_match` | Build fresh cache metadata and look up the graph, including the first hash and comparison. Use this to compare matching costs across revisions. |
+| `graph_match` | Build the dispatch key from live inputs and look up the graph, including the first hash and comparison. Use this to compare matching costs across revisions. |
 | `flatten_tensors`, `prepare_inputs` | Compare extracting tensor references with extraction plus layout handling. |
 | `restore_outputs` | Replay fixed tensor results into a separate caller-owned cache and reconstruct the output. |
 
@@ -48,6 +48,9 @@ replay always adds the same number of layers. `new_cache` measures construction 
 Decode starts with 32 tokens per layer. Compare contiguous and strided key/value tensors with
 identical shapes. `make_contiguous` measures direct layout conversion on the already flattened inputs.
 Restoration reuses fixed 33-token results, keeping the workload bounded across repetitions.
+
+Use `cache_metadata` to measure recording, which collects complete shape information.
+Dispatch reads tensor ranks and the current cache layout. Its cost is included in `graph_match`.
 
 ### Ring buffer
 

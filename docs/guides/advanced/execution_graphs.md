@@ -455,6 +455,11 @@ All calls matched to one graph must have the same structural effect.
 The [Transformers DynamicCache adapter](../../../aitune/torch/integrations/transformers/dynamic_cache.py) uses the same API.
 It records layer readiness, groups populated tensors by shared length, and creates missing layers on replay.
 
+For plain initialized layers, the adapter's optional `tensor_values` callback reads keys and values
+directly during graph matching. It must return every visible tensor in the same order as the rules
+from `describe`. Return `None` if additional state or nested containers require ordinary traversal.
+Recording still inspects the full input structure to capture shapes and mutations.
+
 See [`test_input_adapter.py`](../../../tests/unit/torch/module/test_input_adapter.py) for a `FeatureHistory`
 example that verifies replay creates the initial stream entries and later calls extend both streams along
 the same sequence axis. On your target backends, run
