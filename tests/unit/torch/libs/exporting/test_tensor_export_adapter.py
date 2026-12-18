@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict, UserDict, namedtuple
 from dataclasses import dataclass
 
+import numpy as np
 import pytest
 import torch
 
@@ -384,11 +385,58 @@ def test_adapter_preserves_slots_inherited_by_dataclass():
     torch.testing.assert_close(adapter(x, replacement_bias), (x * 2 + replacement_bias,))
 
 
-def test_adapter_rejects_scalar_subclass_with_mutable_attributes_during_preparation():
-    """Reject a scalar subclass with mutable instance state."""
+class StatelessScale(float):
+    """A scale with no storage for instance attributes."""
+
+    __slots__ = ()
+
+
+@pytest.mark.parametrize("scale", [np.float64(2.5), StatelessScale(2.5)], ids=["numpy", "empty-slots"])
+def test_adapter_preserves_stateless_scalar_subclasses(scale):
+    """Keep the recorded scalar type and value when rebuilding a dataclass.
+
+    Args:
+        scale: Scalar stored in the recorded state.
+    """
+
+    class ScaleInput(torch.nn.Module):
+        """Read a scalar from the reconstructed state."""
+
+        def forward(self, x, state):
+            """Apply the recorded scale to the current tensor.
+
+            Args:
+                x: Current input tensor.
+                state: Dataclass containing the scale.
+
+            Returns:
+                Scaled input tensor.
+            """
+            assert type(state.payload) is type(scale)
+            return x * float(state.payload)
+
+    adapter, _ = make_adapter(ScaleInput(), ((torch.ones(2), PayloadState(scale)), {}))
+    current = torch.tensor([2.0, 4.0])
+    torch.testing.assert_close(adapter(current), (current * 2.5,))
+
+
+@pytest.mark.parametrize("use_slots", [False, True], ids=["instance-dict", "inherited-slot"])
+def test_adapter_rejects_scalar_subclass_with_mutable_attributes_during_preparation(use_slots):
+    """Reject a scalar subclass with mutable instance state.
+
+    Args:
+        use_slots: Store the mutable history in an inherited slot or the instance dictionary.
+    """
 
     class Count(int):
         history: list[int]
+
+    class SlottedCount(float):
+        __slots__ = ("history",)
+        history: list[int]
+
+    class InheritedCount(SlottedCount):
+        __slots__ = ()
 
     class ReadHistory(torch.nn.Module):
         def forward(self, x, state):
@@ -404,7 +452,7 @@ def test_adapter_rejects_scalar_subclass_with_mutable_attributes_during_preparat
             state.payload.history.append(1)
             return x * len(state.payload.history)
 
-    count = Count(2)
+    count = InheritedCount(2) if use_slots else Count(2)
     count.history = []
     x = torch.ones(2)
     with pytest.raises(AITuneUserInputError, match=r"Cannot reconstruct export input.*Count"):
