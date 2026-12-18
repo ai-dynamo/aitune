@@ -121,7 +121,24 @@ def test_tune_with_cache_clear(mocker, clear_cache):
     assert batch_size_counter == Counter({1: max_batches, 2: max_batches, 4: max_batches})
 
 
-def test_tune_clear_cache_removes_configured_cache_dir(mocker, tmp_path, aitune_cache_dir):
+def test_tune_rejects_busy_cache_before_clearing_or_recording(aitune_cache_dir):
+    sample = aitune_cache_dir / "sample.pt"
+    contender = Mock()
+
+    def record(value):
+        sample.touch()
+        with pytest.raises(AITuneUserInputError, match="AITUNE_CACHE_DIR"):
+            tune(contender, DummyDataset(size=1), batch_sizes=[1], clear_cache=True)
+        contender.assert_not_called()
+        assert sample.exists()
+
+    tune(record, DummyDataset(size=1), batch_sizes=[1], clear_cache=True)
+    tune(contender, DummyDataset(size=1), batch_sizes=[1], clear_cache=True)
+    contender.assert_called_once()
+    assert not sample.exists()
+
+
+def test_tune_clear_cache_clears_configured_cache_dir(mocker, tmp_path, aitune_cache_dir):
     # given
     mock_module = Mock()
     mock_module.backends = {}
@@ -137,7 +154,7 @@ def test_tune_clear_cache_removes_configured_cache_dir(mocker, tmp_path, aitune_
     tune(mock_module, DummyDataset(size=1), batch_sizes=[1], clear_cache=True)
 
     # then
-    assert not configured_cache_dir.exists()
+    assert list(configured_cache_dir.iterdir()) == [configured_cache_dir / ".aitune.lock"]
     assert (aitune_cache_dir / "test_module").is_dir()
 
 
