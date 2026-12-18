@@ -204,6 +204,70 @@ def test_adapter_metadata_ignores_mapping_insertion_order():
     assert len({left, right}) == 1
 
 
+class LazyHistory:
+    """Expose the initial None as a leaf during recording."""
+
+    def __init__(self):
+        """Start with an uninitialized stream and a temporary tensor."""
+        self.streams = None
+        self.pending = torch.ones(2)
+        self.ready = False
+
+
+def test_lazy_stream_replay_keeps_current_tensor_through_aliases(tmp_path: Path):
+    """Keep the live tensor when a recorded leaf becomes a list under two input paths.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+    """
+
+    class InitializeStream(nn.Module):
+        """Create a stream and clear the temporary tensor."""
+
+        def forward(self, chunk, histories):
+            """Initialize the shared history through its first alias.
+
+            Args:
+                chunk: Features for the new stream.
+                histories: Two references to the same history.
+
+            Returns:
+                The tensor installed in the new stream.
+            """
+            history = histories[0]
+            history.streams = [chunk + 1]
+            history.pending = None
+            history.ready = True
+            return history.streams[0]
+
+    adapter = InputAdapter(
+        "example.lazy-history.v1",
+        describe=lambda path, history: (history.streams is not None, ()),
+        snapshot=lambda history: history.streams is None,
+        effect=lambda history, empty: True if empty and history.streams is not None else None,
+        replay=lambda history, effect: setattr(history, "streams", [None]),
+    )
+    Locator.register_user_type(
+        LazyHistory, only_tensors=True, mutation_fields=("streams", "ready"), input_adapter=adapter
+    )
+    try:
+        recorder = RecordingModule(InitializeStream(), "lazy-history", cache_dir_resolver=lambda: tmp_path)
+        recorded = LazyHistory()
+        recorder(torch.ones(2), [recorded, recorded])
+        (graph,) = recorder.graph_specs
+
+        current = LazyHistory()
+        chunk = torch.full((2,), 10.0)
+        live_tensor = chunk + 1
+        result = graph.restore_outputs((live_tensor,), {"chunk": chunk, "histories": [current, current]})
+        assert current.streams is not None
+        assert current.streams[0] is result is live_tensor
+        assert current.pending is None
+        assert current.ready is True
+    finally:
+        Locator.unregister_user_type(LazyHistory)
+
+
 @pytest.mark.usefixtures("feature_history_adapter")
 def test_structure_replay_uses_surviving_input_alias(tmp_path: Path):
     """Create new paths through a surviving alias when forward removes the last alias.

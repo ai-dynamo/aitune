@@ -83,9 +83,14 @@ Reconstruction copies ordinary containers to isolate calls and can preserve sele
 by identity. It does not itself detect or apply input mutations. Backend integration and
 mutation restoration build on these operations separately from export preparation.
 
-For container subclasses, `__getitem__` must return the stored object unchanged along each exported
-tensor path. Export reconstruction writes entries directly to storage. If a getter scales or copies
-a tensor, move that operation into `forward` so it runs once on the current input.
+For input container subclasses, indexed reads and public attribute reads along an exported tensor
+path must return the stored object unchanged. If a getter scales or copies a tensor, export raises
+`AITuneUserInputError`. Move the transformation into `forward` so it runs once on the current input.
+AITune records list entries by storage index even when `__iter__` changes the order.
+
+When `forward` assigns a value through a custom `__setitem__`, the compiled result already includes
+that transformation. AITune restores the resulting tensor or constant directly into the caller's
+list, dictionary, or `UserDict` backing dictionary. It does not rerun the setter or its side effects.
 
 The corresponding checks live in `tests/unit/torch/module/test_sample_metadata.py`
 (tensor order, identity, container isolation, and conversion timings) and
