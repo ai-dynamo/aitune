@@ -16,6 +16,7 @@ from torch.distributed.tensor.parallel import ColwiseParallel, parallelize_modul
 from torch.fx.experimental.symbolic_shapes import ConstraintViolationError
 from torch.utils import _pytree
 
+from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting import TorchExporter
 from tests.toy_models import ToyNestedInputModel
 from tests.utilities.helpers import make_graph_spec, update_input_spec
@@ -173,8 +174,8 @@ def test_export_supports_nested_dynamic_inputs(use_dynamic):
 
 
 @pytest.mark.skipif(
-    tuple(int(component) for component in torch.__version__.split(".")[:2]) < (2, 10),
-    reason="Requires PyTorch 2.10 or newer; PyTorch 2.9 generates invalid export guards referencing 'L'",
+    tuple(int(component) for component in torch.__version__.split(".")[:2]) < (2, 9),
+    reason="Requires PyTorch 2.9 or newer",
 )
 def test_export_supports_different_batch_axis_multipliers():
     model = BatchMultiplierModel().eval()
@@ -192,6 +193,27 @@ def test_export_supports_different_batch_axis_multipliers():
         expected = model(*args)
         actual = exported_module(*args)
         torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.skipif(
+    tuple(int(component) for component in torch.__version__.split(".")[:2]) != (2, 9),
+    reason="Regression in PyTorch 2.9 guard generation",
+)
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "non-strict"])
+def test_export_preserves_shared_spatial_dimension_guard(strict):
+    model = torch.nn.ReLU()
+    x = torch.randn(4, 4)
+    sample = ((x,), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(x))
+    spatial = DynamicDim("spatial", min=2, opt=4, max=8)
+    graph_spec.dynamic_shapes = {"input": (spatial, spatial)}
+
+    program = TorchExporter(use_dynamic=False, strict=strict).export(model, sample, graph_spec).exported_program
+    exported_module = program.run_decompositions().module()
+    value = torch.randn(6, 6)
+    torch.testing.assert_close(exported_module(value), (model(value),))
+    with pytest.raises((AssertionError, RuntimeError), match=r"Guard failed|shape"):
+        exported_module(torch.ones(6, 7))
 
 
 @pytest.mark.parametrize("strict", [False, True])
