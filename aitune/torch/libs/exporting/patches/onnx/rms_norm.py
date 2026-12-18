@@ -126,5 +126,6 @@ register_onnx_export_patch(
         name="rms_norm",
         symbolics={"aten::rms_norm": (rms_norm_symbolic, _RMS_NORM_SYMBOLIC_OPSET)},
         translations=get_rms_norm_translations,
+        skip_on_registration_error=True,
     )
 )
