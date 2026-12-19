@@ -20,10 +20,6 @@ from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample
 
 
-class MissingOutputKey(KeyError):
-    """A recorded output key was absent after the module returned successfully."""
-
-
 class TensorExportAdapter(nn.Module):
     """Adapt a structured module call to flat tensor inputs and outputs in recorded order.
 
@@ -104,6 +100,15 @@ class TensorExportAdapter(nn.Module):
 
         Extra results are read from reconstructed arguments after forward. They carry state changes
         to backend restoration even when the original module's return value omits that state.
+
+        Args:
+            *flat_inputs: Tensor inputs in recorded order.
+
+        Returns:
+            Recorded output tensors followed by any additional state tensors.
+
+        Raises:
+            AITuneUserInputError: Legacy ONNX tracing omitted a recorded mapping output.
         """
         arguments = self._reconstruct_arguments(flat_inputs)
         args, kwargs = self._call_layout.restore(arguments)
@@ -111,18 +116,24 @@ class TensorExportAdapter(nn.Module):
         try:
             user_outputs = self._output_spec.flatten_tensors(output)
         except KeyError as error:
-            # Only a missing top-level result can be recovered by a legacy export integration.
-            # Leave errors from the module itself and nested lookups untouched.
-            if (
-                torch.jit.is_tracing()
-                and torch.onnx.is_in_onnx_export()
-                and isinstance(output, dict)
-                and len(error.args) == 1
-                and isinstance(error.args[0], str)
-                and error.args[0] not in output
-            ):
-                raise MissingOutputKey(*error.args) from error
-            raise
+            # Only diagnose absent top-level outputs. Preserve errors from nested lookups.
+            if not (torch.jit.is_tracing() and torch.onnx.is_in_onnx_export() and isinstance(output, (dict, UserDict))):
+                raise
+            if len(error.args) != 1 or not isinstance(error.args[0], str):
+                raise
+            key = error.args[0]
+            if key in output or not any(locator.root_name == key for locator, _ in self._output_spec.tensor_data):
+                raise
+            message = (
+                f"Legacy ONNX tracing omitted recorded output {key!r}. "
+                "Use Dynamo export (use_dynamo=True) or make the module return the recorded outputs during tracing."
+            )
+            if key in ("past_key_values", "cache"):
+                message += (
+                    " If the model skips implicit cache creation during tracing, consider supplying a cache "
+                    "explicitly during recording and inference. Verify that this preserves eager behavior."
+                )
+            raise AITuneUserInputError(message) from error
         # These locators are recorded exclusively for tensor mutations.
         state_outputs: tuple[Any, ...] = tuple(locator.get_value(arguments) for locator in self._state_output_locators)
         return user_outputs + state_outputs
