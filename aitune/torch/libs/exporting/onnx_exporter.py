@@ -16,7 +16,6 @@ import torch.nn as nn
 from onnx_ir.passes.common import NameFixPass, TopologicalSortPass
 from packaging.version import Version
 
-from aitune.exceptions import AITuneUserInputError
 from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes, log_dynamic_shapes
 from aitune.torch.libs.exporting.patches.onnx import (
@@ -29,26 +28,11 @@ from aitune.torch.libs.exporting.preparation import (
     export_needs_named_inputs,
     prepare_tensor_export,
 )
-from aitune.torch.libs.exporting.tensor_export_adapter import MissingOutputKey
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
 from aitune.torch.utils.tensor import format_tensor_name
 
 logger = logging.getLogger(__name__)
-
-_LEGACY_INPUT_FACTORIES: dict[type, Callable[[GraphSpec, Sample, str], Sample | None]] = {}
-
-
-def register_legacy_onnx_input_factory(
-    output_type: type, factory: Callable[[GraphSpec, Sample, str], Sample | None]
-) -> None:
-    """Register an integration that can make an implicit input explicit for tracing.
-
-    Args:
-        output_type: Exact type of the missing value in the recorded output template.
-        factory: Return an equivalent sample with fresh state, or None for unsupported calls.
-    """
-    _LEGACY_INPUT_FACTORIES[output_type] = factory
 
 
 class ONNXExporter:
@@ -108,14 +92,14 @@ class ONNXExporter:
         logger.info("Exporting PyTorch module to ONNX: %s", self.output_path)
 
         try:
+            use_named_inputs = self.use_dynamo and export_needs_named_inputs()
+            preparation = prepare_tensor_export(
+                module, sample, graph_spec, device=device, use_named_inputs=use_named_inputs
+            )
             if self.use_dynamo:
-                use_named_inputs = export_needs_named_inputs()
-                preparation = prepare_tensor_export(
-                    module, sample, graph_spec, device=device, use_named_inputs=use_named_inputs
-                )
                 self._export_dynamo(preparation, graph_spec, verbose, use_named_inputs=use_named_inputs)
             else:
-                self._export_legacy(module, sample, graph_spec, verbose, device)
+                self._export_trace(preparation, graph_spec, verbose)
             self.verify_model(self.output_path)
         except Exception as error:
             logger.error("Failed to export model to ONNX: %s", error)
@@ -173,53 +157,6 @@ class ONNXExporter:
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.
         TopologicalSortPass()(onnx_program.model)
         onnx_program.save(self.output_path, external_data=True)
-
-    def _export_legacy(
-        self,
-        module: nn.Module,
-        sample: Sample,
-        graph_spec: GraphSpec,
-        verbose: bool,
-        device: torch.device | str | None,
-    ) -> None:
-        """Retry once when tracing omits an output that an integration can recreate.
-
-        Args:
-            module: Original module to trace.
-            sample: Recorded call before forward.
-            graph_spec: Recorded tensor interface and forward effects.
-            verbose: Whether to enable Torch exporter diagnostics.
-            device: Optional destination for sample tensors.
-
-        Raises:
-            MissingOutputKey: No integration can recover the omitted output safely.
-            AITuneUserInputError: The explicit input still cannot reproduce the recorded outputs.
-        """
-        preparation = prepare_tensor_export(module, sample, graph_spec, device=device)
-        try:
-            self._export_trace(preparation, graph_spec, verbose)
-            return
-        except MissingOutputKey as error:
-            (key,) = error.args
-            effects = graph_spec.forward_effects_spec
-            template = effects.output_template
-            # A second trace must not consume input state changed by the first call.
-            if not isinstance(template, dict) or effects.input_mutations or effects.structure_effects:
-                raise
-            factory = _LEGACY_INPUT_FACTORIES.get(type(template.get(key)))
-            retry = factory(graph_spec, sample, key) if factory is not None else None
-            if retry is None:
-                raise
-
-        # Leave the exception handler before tracing again to release the first forward's tensors.
-        preparation = prepare_tensor_export(module, retry, graph_spec, device=device)
-        try:
-            self._export_trace(preparation, graph_spec, verbose)
-        except MissingOutputKey as error:
-            raise AITuneUserInputError(
-                f"Legacy ONNX tracing still omitted recorded output {error} after supplying its input. "
-                "Use a module that returns the recorded outputs during tracing."
-            ) from error
 
     def _export_trace(
         self,

@@ -9,6 +9,7 @@ import pytest
 import torch
 from packaging.version import Version
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.dynamic_shapes import BatchDim, DynamicDim
 from aitune.torch.libs.exporting import ONNXExporter
 from aitune.torch.libs.exporting.patches.onnx.einsum import lower_bf16_einsum_permutations
@@ -26,6 +27,49 @@ class NestedModule(torch.nn.Module):
 class Add(torch.nn.Module):
     def forward(self, x, y):
         return x + y
+
+
+@pytest.mark.parametrize("model_error", [False, True], ids=["missing-output", "model-error"])
+def test_legacy_onnx_missing_output_diagnostic(tmp_path, model_error):
+    """Distinguish a missing recorded output from a lookup failure inside forward.
+
+    Args:
+        tmp_path: Destination for the attempted legacy export.
+        model_error: Raise a model error during tracing instead of omitting a result.
+    """
+
+    class Encoder(torch.nn.Module):
+        """Return an auxiliary tensor during recording only."""
+
+        def forward(self, value):
+            """Produce different results under the legacy tracer.
+
+            Args:
+                value: Input features.
+
+            Returns:
+                A mapping of output tensors.
+
+            Raises:
+                KeyError: The model cannot look up its auxiliary data while tracing.
+            """
+            if torch.jit.is_tracing():
+                if model_error:
+                    raise KeyError("auxiliary")
+                return {"hidden": value}
+            return {"hidden": value, "auxiliary": value + 1}
+
+    model = Encoder().eval()
+    sample = ((torch.ones(2),), {})
+    graph = make_recorded_graph_spec(model, sample)
+    exporter = ONNXExporter(tmp_path / "encoder.onnx", use_dynamo=False, opset_version=17)
+    if model_error:
+        with pytest.raises(KeyError, match="auxiliary"):
+            exporter.export(model, sample, graph)
+    else:
+        with pytest.raises(AITuneUserInputError, match="omitted recorded output 'auxiliary'") as error:
+            exporter.export(model, sample, graph)
+        assert "cache" not in str(error.value)
 
 
 @pytest.mark.parametrize("use_dynamo", [False, True], ids=["trace", "dynamo"])
