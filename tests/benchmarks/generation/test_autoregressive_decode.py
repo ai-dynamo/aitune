@@ -14,15 +14,12 @@ from transformers import DynamicCache, DynamicLayer
 import aitune.torch as ait
 from aitune.torch.backend import TorchInductorAotBackend, TorchInductorJitBackend
 from aitune.torch.module.tuned_module import TunedModule
-from aitune.torch.task.profiling import ProfilingConfig
+from tests.benchmarks.generation.inductor import PROMPT_LENGTH, REPEATS, WARMUP, inductor_strategy
 from tests.functional_ci.models import seeded
 from tests.toy_models.autoregressive import CausalDecoder, decode, generate
 
-PROMPT_LENGTH = 128
 LAYERS = 16
 HEADS = 16
-WARMUP = 3
-REPEATS = 10
 
 
 @pytest.mark.parametrize("decode_steps", [31, 63], ids=["32-tokens", "64-tokens"])
@@ -70,7 +67,7 @@ def test_autoregressive_decode(prefill, decode_mode, decode_steps, torch_device,
         _benchmark(reference, prompt, decode_steps, record_property)
         return
 
-    prefill_strategy, decode_strategy = _strategy(prefill), _strategy(decode_mode)
+    prefill_strategy, decode_strategy = inductor_strategy(prefill), inductor_strategy(decode_mode)
     tuned = ait.Module(deepcopy(reference), "decoder", strategies=[prefill_strategy, decode_strategy])
     try:
         ait.tune(
@@ -98,25 +95,6 @@ def test_autoregressive_decode(prefill, decode_mode, decode_steps, torch_device,
         _benchmark(tuned, prompt, decode_steps, record_property)
     finally:
         tuned.deactivate()
-
-
-def _strategy(choice: str) -> ait.MaxThroughputStrategy:
-    """Profile both Inductor candidates or force one while retaining its timing.
-
-    Args:
-        choice: Inductor build mode or automatic selection.
-
-    Returns:
-        A separate throughput strategy per graph, constrained to batch size one.
-    """
-    candidates = {"aot": TorchInductorAotBackend, "jit": TorchInductorJitBackend}
-    modes = ("aot", "jit") if choice == "auto" else (choice,)
-    strategy = ait.MaxThroughputStrategy(
-        [candidates[mode]() for mode in modes], profiling_config=ProfilingConfig(batch_sizes=[1])
-    )
-    strategy.enable_find_max_batch_size(False)
-    strategy.enable_performance_validation(choice == "auto")
-    return strategy
 
 
 def _check_generation(tuned, reference, prompt, decode_steps: int):

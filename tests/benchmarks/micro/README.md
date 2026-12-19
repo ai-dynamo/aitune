@@ -5,7 +5,8 @@
 # Microbenchmarks
 
 Measure CPU graph matching, tensor flattening, input preparation, output reconstruction, and restoration overhead.
-These measurements exclude model execution and do not measure end-to-end inference.
+The retention cases include a small CPU cache update. The other cases exclude model execution.
+Use the [generation benchmarks](../generation/README.md) to measure end-to-end inference.
 
 The shared-dimension benchmark measures repeated `GraphSpec.batch_size_range()` calls
 for 1, 8, and 32 cache layers. It excludes recording and the first lookup that builds
@@ -20,10 +21,43 @@ python -m pytest -q -s -n 0 tests/benchmarks/micro \
 ```
 
 Compare matching cases on the same idle machine and software environment, without
-coverage. Results include repeated samples, median microseconds per call, and
-environment details; no latency thresholds are enforced.
+coverage. Results include repeated samples, medians, and environment details.
+Timings use microseconds per call unless stated otherwise. There are no latency thresholds.
 
 CI runs the **Microbenchmarks** job and uploads the `microbenchmark-results` artifact.
+
+## Decode sample retention
+
+Run the [six retention cases](torch/module/test_decode_retention.py) with
+
+```bash
+python -m pytest -q -s -n 0 tests/benchmarks/micro/torch/module/test_decode_retention.py \
+    -o junit_family=legacy --junitxml=retention-results.xml
+```
+
+Each case starts with 128 cached tokens and records 31 or 63 single-token calls. All cases
+use a Transformers 5 `DynamicCache` with 16 layers, batch one, and two BF16 heads of width
+16 per layer. These reduced dimensions keep CPU CI small. Absolute storage and timing
+results depend on the cache dimensions and filesystem.
+
+| Policy | Saved calls | Maximum-length input for profiling |
+| --- | --- | --- |
+| `first` | First only, the default | Resized first call |
+| `first-last` | First and final | Recorded final call |
+| `all` | Every step | Recorded final call |
+
+The benchmark knows the request length and raises the recording limit from one to two
+only for the last step. This models saving two endpoints. It excludes the cost of replacing
+the latest snapshot after every call when the final length is unknown.
+
+Compare medians across five requests after one warmup, in milliseconds per request.
+
+- `recording` includes recording all calls, growing the cache, and writing retained snapshots.
+- `stored_bytes` reports the total serialized sample file sizes in bytes.
+- `preparation` includes loading and selecting both shape boundaries and any required resizing.
+- `eager_warmup` loads each retained sample once and runs the cache update through
+  `TorchEagerBackend`. This measures CPU replay with the filesystem cache available.
+  Backend construction, Inductor compilation, and GPU execution are excluded.
 
 ## Cache overhead
 
