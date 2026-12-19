@@ -100,11 +100,40 @@ class TensorExportAdapter(nn.Module):
 
         Extra results are read from reconstructed arguments after forward. They carry state changes
         to backend restoration even when the original module's return value omits that state.
+
+        Args:
+            *flat_inputs: Tensor inputs in recorded order.
+
+        Returns:
+            Recorded output tensors followed by any additional state tensors.
+
+        Raises:
+            AITuneUserInputError: Legacy ONNX tracing omitted a recorded mapping output.
         """
         arguments = self._reconstruct_arguments(flat_inputs)
         args, kwargs = self._call_layout.restore(arguments)
         output = self.module(*args, **kwargs)
-        user_outputs = self._output_spec.flatten_tensors(output)
+        try:
+            user_outputs = self._output_spec.flatten_tensors(output)
+        except KeyError as error:
+            # Only diagnose absent top-level outputs. Preserve errors from nested lookups.
+            if not (torch.jit.is_tracing() and torch.onnx.is_in_onnx_export() and isinstance(output, (dict, UserDict))):
+                raise
+            if len(error.args) != 1 or not isinstance(error.args[0], str):
+                raise
+            key = error.args[0]
+            if key in output or not any(locator.root_name == key for locator, _ in self._output_spec.tensor_data):
+                raise
+            message = (
+                f"Legacy ONNX tracing omitted recorded output {key!r}. "
+                "Use Dynamo export (use_dynamo=True) or make the module return the recorded outputs during tracing."
+            )
+            if key in ("past_key_values", "cache"):
+                message += (
+                    " If the model skips implicit cache creation during tracing, consider supplying a cache "
+                    "explicitly during recording and inference. Verify that this preserves eager behavior."
+                )
+            raise AITuneUserInputError(message) from error
         # These locators are recorded exclusively for tensor mutations.
         state_outputs: tuple[Any, ...] = tuple(locator.get_value(arguments) for locator in self._state_output_locators)
         return user_outputs + state_outputs
