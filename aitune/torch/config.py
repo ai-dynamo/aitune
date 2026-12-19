@@ -4,7 +4,7 @@
 
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import nvtx.nvtx as nvtx
 
@@ -17,7 +17,7 @@ from aitune.utils.env_vars import (
 )
 
 # Set either limit to float("inf") to retain all samples for that purpose.
-DEFAULT_MAX_NUM_SAMPLES_STORED = 1
+DEFAULT_MAX_NUM_SAMPLES_STORED: Literal["auto"] = "auto"
 DEFAULT_MAX_NUM_CALIBRATION_SAMPLES = 100
 
 DEFAULT_DEVICE_AFTER_TUNING = "meta"
@@ -53,7 +53,7 @@ class AITuneConfig:
         """Initialize AITuneConfig."""
         # ``None`` resolves to ``aitune_cache_dir()`` when read, until a cache directory is set explicitly.
         self._cache_dir: Path | None = None
-        self._max_num_samples_stored: int | float = DEFAULT_MAX_NUM_SAMPLES_STORED
+        self._max_num_samples_stored: int | float | Literal["auto"] = DEFAULT_MAX_NUM_SAMPLES_STORED
         self._max_num_calibration_samples: int | float = DEFAULT_MAX_NUM_CALIBRATION_SAMPLES
         self.device_after_tuning: str = DEFAULT_DEVICE_AFTER_TUNING
         # ``None`` preserves whether AITune selected the path. Explicit paths, including
@@ -64,17 +64,22 @@ class AITuneConfig:
         self.enable_transformers_integration: bool = AITUNE_TRANSFORMERS_INTEGRATION
 
     @property
-    def max_num_samples_stored(self) -> int | float:
+    def max_num_samples_stored(self) -> int | float | Literal["auto"]:
         """Limit samples per graph for correctness checks, warmup and backend checkpoints.
 
-        Set to ``float("inf")`` to keep every recorded call.
+        The default ``"auto"`` keeps one call for static inputs and up to two observed
+        shape boundaries for dynamic inputs. An explicit count keeps the first calls
+        in recording order. Set to ``float("inf")`` to keep every recorded call.
         """
         return self._max_num_samples_stored
 
     @max_num_samples_stored.setter
-    def max_num_samples_stored(self, value: int | float) -> None:
+    def max_num_samples_stored(self, value: int | float | Literal["auto"]) -> None:
         """Keep at least one regular sample even when calibration has a separate store."""
-        self._max_num_samples_stored = _validate_sample_limit("max_num_samples_stored", value)
+        if value == "auto":
+            self._max_num_samples_stored = "auto"
+        else:
+            self._max_num_samples_stored = _validate_sample_limit("max_num_samples_stored", value)
 
     @property
     def max_num_calibration_samples(self) -> int | float:

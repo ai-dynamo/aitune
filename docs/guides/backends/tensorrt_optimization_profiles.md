@@ -17,8 +17,10 @@ shape. Explicit dynamic shape definitions supply their declared bounds and prefe
 
 ### Set the number of samples to use for profile generation
 
-Set `max_num_samples_stored` in `aitune.torch.config` to control how many input samples AITune retains per
-graph specification. The default is one. AITune still updates the graph’s observed shape range on every call.
+For `SAMPLES_USED`, set `max_num_samples_stored` to at least two or `float("inf")` before constructing
+the backend. An explicit count keeps the first calls in recording order. The default `"auto"` policy
+can keep a single call, so it cannot be used with this profile mode. AITune still updates the graph’s
+observed shape range on every call.
 
 ```python
 from aitune.torch.config import config as global_config

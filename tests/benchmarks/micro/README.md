@@ -42,13 +42,13 @@ results depend on the cache dimensions and filesystem.
 
 | Policy | Saved calls | Maximum-length input for profiling |
 | --- | --- | --- |
-| `first` | First only, the default | Resized first call |
-| `first-last` | First and final | Recorded final call |
+| `first` | First only, explicit limit of one | Resized first call |
+| `auto` | First and final, the default | Recorded final call |
 | `all` | Every step | Recorded final call |
 
-The benchmark knows the request length and raises the recording limit from one to two
-only for the last step. This models saving two endpoints. It excludes the cost of replacing
-the latest snapshot after every call when the final length is unknown.
+The recorder receives no advance notice of the final step. For this growing cache, `auto`
+writes the first snapshot to disk and replaces the latest snapshot in memory. The recording
+time includes writing the final snapshot when the benchmark requests the samples.
 
 Compare medians across five requests after one warmup, in milliseconds per request.
 

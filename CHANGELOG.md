@@ -7,6 +7,7 @@ title: "Changelog"
 
 ## 0.8.0 (unreleased)
 
+- feat: change the default `max_num_samples_stored` from the integer `1` to the string `"auto"`. Recording keeps one call for static graphs and up to two observed shape boundaries for dynamic graphs. Set `1` to retain only the first call. Calibration limits are unchanged.
 - feat: restore recorded input mutations and output-to-input object identity across TorchInductor AOT, Torch-TensorRT AOT, ONNX Runtime, and TensorRT, including checkpoint save/load, so compiled modules can update caller-owned caches and state used by later calls
 - feat: support Transformers 4.x and 5.x `StaticCache` tensors and initialization metadata across compiled calls and checkpoint save/load, allowing supported generation workflows to retain cache updates and lazy initialization state
 - feat: support Transformers `EncoderDecoderCache` with static self-attention and cross-attention caches, restoring per-layer `is_updated` flags so later decode calls reuse initialized cross-attention state; dynamic caches remain unsupported

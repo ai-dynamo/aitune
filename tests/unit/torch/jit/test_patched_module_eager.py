@@ -715,6 +715,31 @@ def test_get_fully_qualified_name():
     assert second._get_fully_qualified_name() == "Linear.1"
 
 
+def test_jit_strategy_receives_recorded_shape_boundaries():
+    """Pass complete boundary calls to the strategy after the JIT recording window closes."""
+    observed = []
+
+    class CaptureSamples(DummyTuneStrategy):
+        def _tune(self, module, name, graph_spec, samples, device, cache_dir):
+            observed.extend((len(args[0]), args[0][0].item()) for args, _ in samples)
+            return DummyBackend()
+
+    config.mode = JITMode.TUNE_EAGER
+    config.device = torch.device("cpu")
+    config.min_parameters = -1
+    config.min_samples = 4
+    config.detect_graph_breaks = False
+    config.strategy = CaptureSamples()
+    with prepare_for_jit_tuning():
+        module = _SimpleJitModule().eval()
+
+    with torch.no_grad():
+        for step, size in enumerate((3, 5, 2, 4)):
+            module(torch.full((size,), float(step)))
+
+    assert sorted(observed) == [(2, 2.0), (5, 1.0)]
+
+
 def test_each_module_has_unique_cache_dir():
     config.min_samples = 2
     config.dry_run = False

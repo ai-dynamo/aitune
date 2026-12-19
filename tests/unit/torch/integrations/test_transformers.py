@@ -186,15 +186,13 @@ class _DecodeMeasurements(ModelExecutionTimeMeasuringStrategy):
 
 
 @pytest.mark.usefixtures("dynamic_cache_5")
-@pytest.mark.parametrize("tokens", [(7.0,), (7.0, 9.0)], ids=["repeat-same-history", "growing-history"])
-def test_decode_profiling_keeps_recorded_token_and_position_with_cache(monkeypatch, tokens):
+@pytest.mark.parametrize("tokens", [(7.0,), (7.0, 8.0, 9.0, 10.0)], ids=["repeat-same-history", "growing-history"])
+def test_decode_profiling_keeps_recorded_token_and_position_with_cache(tokens):
     """Check that timed calls start with the recorded token, position and matching cache length.
 
     Args:
-        monkeypatch: Retain every call so a real sample is available at each boundary.
-        tokens: One decode input or two consecutive inputs with different histories.
+        tokens: One decode input or a growing sequence longer than the default storage budget.
     """
-    monkeypatch.setattr(config, "max_num_samples_stored", len(tokens))
     measurements = _DecodeMeasurements()
     strategy = ait.MaxThroughputStrategy(
         [TorchEagerBackend()],
@@ -222,7 +220,8 @@ def test_decode_profiling_keeps_recorded_token_and_position_with_cache(monkeypat
 
     try:
         ait.tune(decode, [torch.ones(1, 2, 4)], batch_sizes=[1], device="cpu", ignore_failing_modules=False)
-        assert measurements.inputs == {(index, index, value) for index, value in enumerate(tokens, start=2)}
+        final_position = 2 + len(tokens) - 1
+        assert measurements.inputs == {(2, 2, tokens[0]), (final_position, final_position, tokens[-1])}
     finally:
         decoder.deactivate()
 

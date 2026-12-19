@@ -95,6 +95,26 @@ class SampleStore(Sequence[Sample]):
         normalized_index = range(len(self))[index]
         torch.save(sample, self._artifact.path / self._sample_filename(normalized_index))
 
+    def retain(self, indices: set[int]) -> None:
+        """Keep selected files in recording order without loading or rewriting their tensors.
+
+        Args:
+            indices: Nonnegative positions to keep in this store.
+
+        Raises:
+            IndexError: A requested sample does not exist.
+        """
+        if any(index not in range(len(self)) for index in indices):
+            raise IndexError(f"Cannot retain indices {indices} in a store of {len(self)} samples")
+        # Moving in ascending order only overwrites discarded or already moved files.
+        root = self._artifact.path
+        for target, source in enumerate(sorted(indices)):
+            if source != target:
+                (root / self._sample_filename(source)).replace(root / self._sample_filename(target))
+        for index in range(len(indices), len(self)):
+            (root / self._sample_filename(index)).unlink(missing_ok=True)
+        self._next_sample_index = len(indices)
+
     def to_dict(self) -> dict[str, Any]:
         """Return the sample metadata stored in a backend checkpoint."""
         return {"artifact": self._artifact}
