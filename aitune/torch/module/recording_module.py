@@ -147,8 +147,8 @@ class RecordingModule:
         return list(self._graph_specs.values())
 
     def samples_for_graph_spec(self, graph_spec: GraphSpec) -> SampleStore:
-        """Get the samples."""
-        return self._samples[graph_spec.input_spec].store
+        """Persist the last moving boundary before AOT or JIT tuning reads the store."""
+        return self._samples[graph_spec.input_spec].materialize(self._config.max_num_samples_stored)
 
     def validate_dynamic_shape_paths_recorded(self) -> None:
         """Check explicit shapes after all graphs have been recorded.
@@ -383,13 +383,16 @@ class RecordingModule:
 
 
 class _GraphSamples:
-    """Track the shapes of the two disk slots used for automatic retention."""
+    """Keep one moving boundary in memory per graph until tuning needs the samples."""
 
     def __init__(self, store: SampleStore, bounds: SampleMetadata) -> None:
-        self.store = store
+        self._store = store
         # The graph updates these bounds in place before offering each call.
         self._bounds = bounds
-        self._shapes: list[dict[Locator, tuple[int, ...]]] = []
+        # Track at most two endpoints by file index, even under an explicit limit.
+        # The pending entry reserves its index until the next sample store read.
+        self._shapes: dict[int, dict[Locator, tuple[int, ...]]] = {}
+        self._pending: tuple[int, Sample] | None = None
 
     def offer(self, inputs: SampleMetadata, sample: Sample, limit: int | float | Literal["auto"]) -> None:
         """Store whole calls at observed boundaries or in recording order for explicit limits.
@@ -399,34 +402,85 @@ class _GraphSamples:
             sample: Independent copy of the arguments for replay.
             limit: Current setting so callers can open additional slots during recording.
         """
-        if limit != "auto":
-            if len(self.store) < limit:
-                self.store.append(sample)
-                # The caller can switch back to automatic retention during recording.
-                if len(self._shapes) < 2:
-                    self._shapes.append(self._minimum_shapes(inputs))
-            return
+        if limit == "auto":
+            self._compact()
+        else:
+            self._flush()
+            if len(self._store) >= limit:
+                return
+            self._store.append(sample)
 
         shapes = self._minimum_shapes(inputs)
-        if shapes in self._shapes:
+        index = self._boundary_index(shapes)
+        if index is None:
             return
 
+        if limit != "auto":
+            self._shapes.pop(index, None)
+            index = len(self._store) - 1
+        elif not self._shapes:
+            self._store.append(sample)
+        else:
+            # Growing histories replace the pending copy without disk I/O. If the
+            # other endpoint moves, persist the one we still need before switching.
+            if self._pending is not None and self._pending[0] != index:
+                self._flush()
+            self._pending = (index, sample)
+        self._shapes[index] = shapes
+
+    def materialize(self, limit: int | float | Literal["auto"]) -> SampleStore:
+        """Return a complete disk-backed store and release the pending input copy.
+
+        Args:
+            limit: Current policy, which may have changed since the last call.
+
+        Returns:
+            The graph's regular samples with their separate calibration store.
+        """
+        if limit == "auto":
+            self._compact()
+        self._flush()
+        return self._store
+
+    def _compact(self) -> None:
+        """Drop extra explicit samples when switching to automatic retention."""
+        if len(self._store) > len(self._shapes):
+            self._store.retain(set(self._shapes))
+            self._shapes = {new: self._shapes[old] for new, old in enumerate(sorted(self._shapes))}
+
+    def _flush(self) -> None:
+        """Persist the pending snapshot once, including when recording resumes after a read."""
+        if self._pending is None:
+            return
+        index, sample = self._pending
+        if index == len(self._store):
+            self._store.append(sample)
+        else:
+            self._store.replace(index, sample)
+        self._pending = None
+
+    def _boundary_index(self, shapes: dict[Locator, tuple[int, ...]]) -> int | None:
+        """Select a free slot or the endpoint displaced by this call.
+
+        Args:
+            shapes: Tensor sizes before the call.
+
+        Returns:
+            The slot to update, or None for a duplicate or interior call.
+        """
+        if shapes in self._shapes.values():
+            return None
         minimum = self._minimum_shapes(self._bounds)
         maximum = {locator: tuple(spec.max_shape) for locator, spec in self._bounds.tensor_data}
         if shapes != minimum and shapes != maximum:
             # Different axes can reach their extrema in different calls.
-            return
+            return None
 
         if len(self._shapes) < 2:
-            self.store.append(sample)
-            self._shapes.append(shapes)
-            return
+            return len(self._shapes)
 
-        # Either end can move. Keep the opposite endpoint, or the first stored
-        # call as a fallback if neither slot still matches the updated bounds.
-        index = 0 if self._shapes[1] in (minimum, maximum) else 1
-        self.store.replace(index, sample)
-        self._shapes[index] = shapes
+        first, second = sorted(self._shapes)
+        return first if self._shapes[second] in (minimum, maximum) else second
 
     @staticmethod
     def _minimum_shapes(inputs: SampleMetadata) -> dict[Locator, tuple[int, ...]]:

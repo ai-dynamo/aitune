@@ -46,9 +46,9 @@ results depend on the cache dimensions and filesystem.
 | `auto` | First and final, the default | Recorded final call |
 | `all` | Every step | Recorded final call |
 
-The recorder receives no advance notice of the final step. The `auto` measurement includes
-replacing the maximum snapshot as the cache grows. The two retained files bound disk usage
-and replay work. Total bytes written during recording can still grow with every step.
+The recorder receives no advance notice of the final step. For this growing cache, `auto`
+writes the first snapshot to disk and replaces the latest snapshot in memory. The recording
+time includes writing the final snapshot when the benchmark requests the samples.
 
 Compare medians across five requests after one warmup, in milliseconds per request.
 

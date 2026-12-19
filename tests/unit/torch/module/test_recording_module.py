@@ -280,6 +280,54 @@ def test_default_recording_keeps_complete_boundary_calls(tmp_path, sizes, expect
     assert {args[0].shape[1]: args[0][0, 0].item() for args, _ in restored} == expected
 
 
+def test_auto_retention_writes_only_final_decode_boundaries(tmp_path, mocker):
+    """Count all serialized inputs, including overwritten files, during one growing decode.
+
+    Args:
+        tmp_path: Isolated sample directory.
+        mocker: Observe writes while preserving real serialization and replay.
+    """
+    recording = RecordingModule(torch.nn.Identity(), "decode", cache_dir_resolver=lambda: tmp_path)
+    writes = mocker.spy(torch, "save")
+    for length in range(1, 9):
+        history = torch.full((1, 2, length, 4), length)
+        recording(history)
+        history.zero_()
+
+    assert writes.call_count == 1
+    (graph,) = recording.graph_specs
+    store = recording.samples_for_graph_spec(graph)
+    restored = SampleStore.from_dict(store.to_dict())
+    assert {args[0].shape[2]: args[0][0, 0, 0, 0].item() for args, _ in restored} == {1: 1, 8: 8}
+    assert len(recording.samples_for_graph_spec(graph)) == 2
+    assert writes.call_count == 2
+
+
+@pytest.mark.parametrize(("lengths", "expected"), [((3, 3, 3, 3), {3: 0}), ((4, 2, 6, 3), {2: 1, 6: 2})])
+def test_switch_to_auto_compacts_existing_samples(calibration_recording, lengths, expected):
+    """Keep the original endpoints on disk even when the next call is a duplicate.
+
+    Args:
+        calibration_recording: Recorder with a separate calibration store.
+        lengths: Input lengths recorded under an explicit limit.
+        expected: Retained lengths and their original call indices.
+    """
+    config, recording = calibration_recording
+    config.max_num_samples_stored = len(lengths)
+    for step, length in enumerate(lengths):
+        recording(torch.full((1, length), step))
+    config.max_num_samples_stored = "auto"
+    recording(torch.full((1, lengths[0]), len(lengths)))
+
+    (graph,) = recording.graph_specs
+    store = recording.samples_for_graph_spec(graph)
+    restored = SampleStore.from_dict(store.to_dict())
+    assert len(restored) == len(expected)
+    assert {args[0].shape[1]: args[0][0, 0].item() for args, _ in restored} == expected
+    assert store.calibration is not None
+    assert len(store.calibration) == len(lengths) + 1
+
+
 def test_recording_matches_all_inputs_by_path_when_boundaries_arrive_late(tmp_path):
     """A minimum or maximum observed on one input alone does not establish a whole-call boundary."""
 

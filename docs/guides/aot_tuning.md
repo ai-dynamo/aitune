@@ -335,9 +335,14 @@ config.enable_transformers_integration = True
 config.enable_diffusers_integration = True
 ```
 
-The default `"auto"` policy stores the first call for static shapes. As input shapes vary,
-it keeps up to two calls that cover the observed minimum
-and maximum shapes. A growing cache therefore retains its first and latest decode calls.
+The default `"auto"` policy writes the first call to disk. For a growing cache, AITune
+keeps the latest decode input in memory on its original device and replaces it as the cache grows.
+It writes this input to disk when tuning requests the samples. If the opposite boundary moves,
+AITune saves the pending input before tracking the new boundary.
+
+Each dynamic graph holds at most one pending snapshot between calls. Copying the next input
+can temporarily require space for both snapshots. Switching from a larger limit to `"auto"`
+discards extra regular samples and keeps up to two observed boundaries.
 
 Set `max_num_samples_stored` to a positive integer to keep the first calls in recording order.
 Use `1` for the previous first-call behavior. Both limits accept `float("inf")` for all calls.
