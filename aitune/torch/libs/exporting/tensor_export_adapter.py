@@ -83,15 +83,16 @@ class TensorExportAdapter(nn.Module):
         arguments = forward_inputs.arguments
         arguments_template = graph_spec.input_spec.without_tensors(arguments)
         reconstruction = _prepare_argument_reconstruction(arguments, arguments_template, graph_spec.input_spec)
+        self._argument_tree_spec, self._argument_leaf_template, self._tensor_leaf_indices = reconstruction
 
         self._argument_copy = None
         self._num_tensor_inputs = len(graph_spec.input_spec.tensor_data)
-        if reconstruction[0] is None:
+        # Fall back to object reconstruction when PyTree cannot reproduce the recorded inputs.
+        if self._argument_tree_spec is None:
             self._argument_copy = _prepare_argument_copy_from_spec(arguments_template, graph_spec.input_spec)
         self._call_layout = graph_spec.forward_signature.capture_call_layout(*sample)
         self._output_spec = graph_spec.output_spec
         self._state_output_locators = tuple(mutation.locator for mutation in graph_spec.extra_tensor_mutations())
-        self._argument_tree_spec, self._argument_leaf_template, self._tensor_leaf_indices = reconstruction
 
     def forward(self, *flat_inputs: torch.Tensor) -> tuple[torch.Tensor, ...]:
         """Return user tensor outputs followed by the contract's extra mutation tensors.
