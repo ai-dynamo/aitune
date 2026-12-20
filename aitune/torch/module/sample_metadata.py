@@ -227,7 +227,7 @@ class SampleMetadata:
         if (
             self._llm_phase != __value._llm_phase
             or self.container_types != __value.container_types
-            or frozenset(self.input_structures) != frozenset(__value.input_structures)
+            or _input_structure_key(self.input_structures) != _input_structure_key(__value.input_structures)
         ):
             return False
 
@@ -249,7 +249,7 @@ class SampleMetadata:
                 hash((
                     frozenset(self._tensor_data),
                     self._llm_phase,
-                    frozenset(self.input_structures),
+                    _input_structure_key(self.input_structures),
                     self.container_types,
                 ))
                 ^ self._hash_other_data()
@@ -738,6 +738,22 @@ def batch_tensor(tensor: torch.Tensor, tensor_spec: TensorSpec, batch_size: int)
             repeat_indices[axis] = effective_batch_size
             tensor = tensor.repeat(repeat_indices)
     return tensor
+
+
+def _input_structure_key(
+    structures: InputStructures,
+) -> frozenset[tuple[Locator, str, StructureData, frozenset[TensorInputRule]]]:
+    """Compare adapter rules by path and content while preserving their recorded order for replay.
+
+    Args:
+        structures: Adapter descriptions in traversal order.
+
+    Returns:
+        An order-independent key that preserves each adapter's structure and complete rules.
+    """
+    if not structures:
+        return frozenset()
+    return frozenset((locator, name, structure, frozenset(rules)) for locator, name, structure, rules in structures)
 
 
 def _index_input_tensor_rules(structures: InputStructures) -> dict[Locator, tuple[TensorInputRule, int]]:
