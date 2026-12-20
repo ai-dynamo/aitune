@@ -20,7 +20,7 @@ from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
 from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.sample_metadata import SampleMetadata
-from tests.utilities.helpers import make_graph_spec
+from tests.utilities.helpers import make_graph_spec, update_input_spec
 
 
 class FeatureHistory:
@@ -344,6 +344,71 @@ def test_recording_rejects_unequal_shared_stream_lengths(tmp_path: Path, configu
     with pytest.raises(AITuneUserInputError, match="history_length.*must have the same size"):
         recorder(torch.ones(2, 1, 3, 4), history)
     assert [stream.shape[1] for stream in history.streams] == [2, 3]
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+def test_bounded_export_keeps_user_axis_independent_of_shared_history(tmp_path: Path):
+    """Keep the chunk length independent when its name matches a generated history dimension.
+
+    Args:
+        tmp_path: Directory for recorded samples.
+    """
+    model = AccumulateFeatures()
+    length = DynamicDim("aitune_shared_axis_0", min=2, max=6)
+    recorder = RecordingModule(
+        model, "history", dynamic_shapes={"chunk": (2, length, 4)}, cache_dir_resolver=lambda: tmp_path
+    )
+    for size in (4, 5):
+        history = FeatureHistory()
+        history.streams = [torch.ones(2, size, 4), torch.zeros(2, size, 4)]
+        recorder(torch.ones(2, 2, 4), history)
+
+    (graph,) = recorder.graph_specs
+    sample = recorder.samples_for_graph_spec(graph)[0]
+    result = TorchExporter(use_dynamic=False).export(model, sample, graph)
+    assert result.dynamic_shapes is not None
+    chunk, left, right = result.dynamic_shapes["flat_inputs"]
+    assert chunk[1].__name__ == length.name
+    assert left[1] is right[1]
+    assert left[1].__name__ != length.name
+
+    # Exercise an unseen chunk length with a different, valid history length.
+    tokens = torch.ones(2, 3, 4)
+    history = FeatureHistory()
+    history.streams = [torch.ones(2, 5, 4), torch.zeros(2, 5, 4)]
+    expected, _ = model(tokens, deepcopy(history))
+    arguments = {"chunk": tokens, "history": history}
+    outputs = result.exported_program.module()(*graph.prepare_inputs(arguments))
+    actual, _ = graph.restore_outputs(outputs, arguments)
+    torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.usefixtures("feature_history_adapter")
+@pytest.mark.parametrize("use_dynamic", [True, False], ids=["dynamic-hints", "bounded"])
+def test_shared_axes_reserve_names_declared_on_later_inputs(use_dynamic: bool):
+    """Keep independent histories separate when a later input reserves both generated names.
+
+    Args:
+        use_dynamic: Export inferred axes with dynamic hints or recorded bounds.
+    """
+    left, right = FeatureHistory(), FeatureHistory()
+    left.streams = [torch.ones(2, 3, 4)]
+    right.streams = [torch.ones(2, 3, 4)]
+    graph = make_graph_spec(lambda left, right, x: None, ((left, right, torch.ones(2, 3, 4)), {}))
+    left.streams = [torch.ones(2, 5, 4)]
+    right.streams = [torch.ones(2, 5, 4)]
+    update_input_spec(graph, ((left, right, torch.ones(2, 5, 4)), {}))
+    batch = BatchDim("aitune_shared_axis_0", min=1, max=4)
+    length = DynamicDim("aitune_shared_axis_1", min=2, max=6)
+    width = DynamicDim("aitune_shared_axis_0_1", min=3, max=8)
+    graph.dynamic_shapes = {"x": (batch, length, width)}
+
+    shapes = build_dynamic_shapes(graph, use_dynamic=use_dynamic)
+    assert shapes is not None
+    first, second, explicit = shapes["flat_inputs"]
+    assert explicit[0].__name__ == batch.name
+    assert first[1].__name__ != second[1].__name__
+    assert {first[1].__name__, second[1].__name__}.isdisjoint({batch.name, length.name, width.name})
 
 
 @pytest.mark.usefixtures("feature_history_adapter")

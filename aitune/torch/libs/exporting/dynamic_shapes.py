@@ -150,6 +150,36 @@ def axis_dims_for_shape_definition(
     return axis_dims
 
 
+def _shared_axis_names(graph_spec: GraphSpec) -> dict[int, str]:
+    """Reserve user dimension names before assigning one name per adapter group.
+
+    Torch Export identifies dimensions by name even when they come from separate
+    caches. A user definition on a later input can otherwise tie unrelated axes.
+
+    Args:
+        graph_spec: Recorded input groups and explicit shape definitions.
+
+    Returns:
+        A distinct export name for each graph-wide group.
+    """
+    reserved = {
+        dim.name for definition in graph_spec.dynamic_shapes.values() for dim in definition if not isinstance(dim, int)
+    }
+    names = {}
+    for _, group in graph_spec.input_spec.input_tensor_rules.values():
+        if group in names:
+            continue
+        base = f"aitune_shared_axis_{group}"
+        name = base
+        suffix = 1
+        while name in reserved:
+            name = f"{base}_{suffix}"
+            suffix += 1
+        names[group] = name
+        reserved.add(name)
+    return names
+
+
 def build_dynamic_shapes(
     graph_spec: GraphSpec,
     *,
@@ -188,6 +218,7 @@ def build_dynamic_shapes(
         if graph_spec.get_shape_definition(locator) is None
     ]
     batch_dim = make_batch_dim(inferred_tensor_specs)
+    shared_names = _shared_axis_names(graph_spec)
     dim_cache: dict[str | tuple[int, int], torch.export.Dim] = {}
     explicit_dim_cache: dict[str, Any] = {}
 
@@ -201,7 +232,7 @@ def build_dynamic_shapes(
             rule, group = entry
             rank = len(tensor_spec.shape)
             if not rule.infer_shape_only and rule.axis is not None and -rank <= rule.axis < rank:
-                shared_axes[rule.axis % rank] = f"aitune_shared_axis_{group}"
+                shared_axes[rule.axis % rank] = shared_names[group]
         if definition is not None:
             dims = axis_dims_for_shape_definition(
                 definition, explicit_dim_cache, use_dynamic=use_dynamic, shared_axes=shared_axes
