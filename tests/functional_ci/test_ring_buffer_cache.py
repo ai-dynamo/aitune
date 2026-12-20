@@ -19,7 +19,7 @@ from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.tuned_module import TunedModule
 from tests.functional_ci.backends import BackendCase, with_backends
-from tests.functional_ci.lifecycle import Tolerance, pinned_strategy, selected_backend
+from tests.functional_ci.lifecycle import Tolerance, assert_matches_eager, pinned_strategy, selected_backend
 from tests.functional_ci.models import seeded
 
 CAPACITY = 5
@@ -204,7 +204,6 @@ def _assert_backend(tuned: object, backend: Backend) -> None:
     assert selected.key() == backend.key()
 
 
-@torch.no_grad()
 def _check_streams(model: Callable, device: torch.device, tolerance: Tolerance) -> None:
     """Compare independent ring-buffer streams with eager inference.
 
@@ -214,15 +213,35 @@ def _check_streams(model: Callable, device: torch.device, tolerance: Tolerance) 
         tolerance: Allowed numerical difference from eager.
     """
     reference = StreamingConv(device).eval()
-    caches = [RingBuffer(device), RingBuffer(device)]
-    eager_caches = [RingBuffer(device), RingBuffer(device)]
+    assert_matches_eager(
+        partial(_run_streams, model),
+        partial(_run_streams, reference),
+        device,
+        tolerance,
+        batch_sizes=(2,),
+    )
+
+
+def _run_streams(model: Callable, value: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+    """Interleave two callers across a full cycle of the ring buffer.
+
+    Args:
+        model: Tuned or eager streaming model.
+        value: Seeded input with one row per stream.
+
+    Returns:
+        The output and both callers' buffer contents after each call.
+    """
+    caches = [RingBuffer(value.device), RingBuffer(value.device)]
+    # Each row supplies a distinct chunk per offset. The model still receives one stream per call.
+    samples = value[:, : len(OFFSETS) * CHANNELS * CHUNK_SIZE]
+    chunks = samples.reshape(len(caches), len(OFFSETS), 1, CHANNELS, CHUNK_SIZE)
+    snapshots = []
     for step, offset in enumerate(OFFSETS):
-        position = torch.tensor([offset], device=device)
+        position = torch.tensor([offset], device=value.device)
         for stream, cache in enumerate(caches):
-            chunk = _chunk(device, 1 + step * len(caches) + stream)
-            expected, _ = reference(chunk, position, eager_caches[stream])
-            result, returned = model(chunk, position, cache)
+            result, returned = model(chunks[stream, step].clone(), position, cache)
             assert returned is cache
-            tolerance.assert_close(result, expected)
-            for actual, eager in zip(caches, eager_caches, strict=True):
-                tolerance.assert_close(actual.frames, eager.frames)
+            # Preserve each step before the next write, including the inactive stream's history.
+            snapshots.append((result.clone(), caches[0].frames.clone(), caches[1].frames.clone()))
+    return snapshots
