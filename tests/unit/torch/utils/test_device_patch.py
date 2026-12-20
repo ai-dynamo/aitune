@@ -2,54 +2,33 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test device reporting for modules containing tuned submodules."""
 
-from unittest.mock import Mock
-
 import pytest
 import torch
 
-from aitune.torch.config import config as aitune_config
-from aitune.torch.integrations.device import get_tuned_execution_device, patch_device_property
 from aitune.torch.jit.config import JITMode, config
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
-from aitune.torch.module.wrapper_module import Module, ModuleState
 from aitune.torch.tune_strategy.tune_strategy import DummyTuneStrategy
-
-EXECUTION_DEVICE = torch.device("cuda:1")
-
-
-class Parent(torch.nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.encoder = torch.nn.Sequential(torch.nn.Linear(2, 2))
-        self.decoder = torch.nn.Linear(2, 2)
-
-
-def _wrap(parent: torch.nn.Module, name: str, tuned: bool = True) -> Module:
-    wrapper = Module(getattr(parent, name), name, strategy=DummyTuneStrategy())
-    setattr(parent, name, wrapper)
-    if tuned:
-        wrapper._self_state = ModuleState.TUNED
-        wrapper._self_wrapper = Mock(device=EXECUTION_DEVICE)
-    return wrapper
+from aitune.torch.utils.device_patch import get_tuned_execution_device, patch_device_property
+from tests.toy_models.device_reporting import EXECUTION_DEVICE, DeviceReportingModel, wrap_child
 
 
 def test_get_tuned_execution_device_returns_device_of_tuned_owner():
-    parent = Parent()
-    _wrap(parent, "encoder").to("meta")
+    parent = DeviceReportingModel()
+    wrap_child(parent, "encoder").to("meta")
 
     assert get_tuned_execution_device(parent) == EXECUTION_DEVICE
 
 
 def test_get_tuned_execution_device_ignores_untuned_owner():
-    parent = Parent()
-    _wrap(parent, "encoder", tuned=False)
+    parent = DeviceReportingModel()
+    wrap_child(parent, "encoder", tuned=False)
 
     assert get_tuned_execution_device(parent) is None
 
 
 def test_get_tuned_execution_device_ignores_tuned_module_not_owning_first_parameter():
-    parent = Parent()
-    _wrap(parent, "decoder").to("meta")
+    parent = DeviceReportingModel()
+    wrap_child(parent, "decoder").to("meta")
 
     assert get_tuned_execution_device(parent) is None
 
@@ -64,7 +43,7 @@ def test_get_tuned_execution_device_returns_none_without_registered_tensors():
 def test_get_tuned_execution_device_uses_buffers_without_parameters():
     parent = torch.nn.Module()
     parent.norm = torch.nn.BatchNorm1d(2, affine=False)
-    _wrap(parent, "norm").to("meta")
+    wrap_child(parent, "norm").to("meta")
 
     assert get_tuned_execution_device(parent) == EXECUTION_DEVICE
 
@@ -118,8 +97,8 @@ def test_jit_tuned_module_not_owning_first_parameter_is_ignored(jit_tuned_autoen
     assert jit_tuned_autoencoder.device == torch.device("meta")
 
 
-def _patched_model_class() -> type[Parent]:
-    class Model(Parent):
+def _patched_model_class() -> type[DeviceReportingModel]:
+    class Model(DeviceReportingModel):
         @property
         def device(self) -> torch.device:
             return next(self.parameters()).device
@@ -130,7 +109,7 @@ def _patched_model_class() -> type[Parent]:
 
 def test_patch_device_property_reports_execution_device_of_offloaded_tuned_module():
     parent = _patched_model_class()()
-    wrapper = _wrap(parent, "encoder")
+    wrapper = wrap_child(parent, "encoder")
 
     assert parent.device == torch.device("cpu")
 
@@ -139,35 +118,17 @@ def test_patch_device_property_reports_execution_device_of_offloaded_tuned_modul
 
 
 def test_patch_device_property_skips_class_without_device_property():
-    class Model(Parent):
+    class Model(DeviceReportingModel):
         device = torch.device("cpu")
 
     patch_device_property(Model)
-    patch_device_property(Parent)
+    patch_device_property(DeviceReportingModel)
 
     assert Model.__dict__["device"] == torch.device("cpu")
-    assert "device" not in Parent.__dict__
+    assert "device" not in DeviceReportingModel.__dict__
 
 
 def test_patch_device_property_keeps_meta_without_tuned_owner():
     parent = _patched_model_class()().to("meta")
 
     assert parent.device == torch.device("meta")
-
-
-@pytest.mark.skipif(not aitune_config.enable_diffusers_integration, reason="Diffusers integration is disabled")
-def test_diffusers_model_mixin_device_is_patched():
-    diffusers = pytest.importorskip("diffusers")
-    parent = Parent()
-    _wrap(parent, "encoder").to("meta")
-
-    assert diffusers.ModelMixin.device.fget(parent) == EXECUTION_DEVICE
-
-
-@pytest.mark.skipif(not aitune_config.enable_transformers_integration, reason="Transformers integration is disabled")
-def test_transformers_module_utils_mixin_device_is_patched():
-    modeling_utils = pytest.importorskip("transformers.modeling_utils")
-    parent = Parent()
-    _wrap(parent, "encoder").to("meta")
-
-    assert modeling_utils.ModuleUtilsMixin.device.fget(parent) == EXECUTION_DEVICE

@@ -7,12 +7,15 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
 import torch
 
+from aitune.torch.config import config
 from aitune.torch.distributed import has_distributed_placement, is_distributed_module
 from aitune.torch.integrations import is_integration_distributed_module
 from aitune.torch.utils.module import offload
 from tests.toy_backends import SleepBackend
+from tests.toy_models.device_reporting import EXECUTION_DEVICE, DeviceReportingModel, wrap_child
 
 _DIFFUSERS_INTEGRATION_PATH = Path(__file__).parents[4] / "aitune" / "torch" / "integrations" / "diffusers.py"
 
@@ -35,6 +38,16 @@ def _load_diffusers_integration():
     assert spec.loader is not None
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.skipif(not config.enable_diffusers_integration, reason="Diffusers integration is disabled")
+def test_diffusers_model_mixin_device_is_patched():
+    """Report the tuned encoder's device through the Diffusers mixin."""
+    diffusers = pytest.importorskip("diffusers")
+    parent = DeviceReportingModel()
+    wrap_child(parent, "encoder").to("meta")
+
+    assert diffusers.ModelMixin.device.fget(parent) == EXECUTION_DEVICE
 
 
 def test_diffusers_integration_keeps_native_rmsnorm(monkeypatch):
