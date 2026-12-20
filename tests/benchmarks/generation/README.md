@@ -68,9 +68,9 @@ All six cases use batch one, a 128-token prompt of ones, dynamic caching and JIT
 Compare forced JIT and AOT decode at the same generation length, then check the automatic
 Inductor choice in `decode_backend` and the candidate measurements in `decode_profiles`.
 The original workload also considered TensorRT candidates. This comparison isolates Inductor.
-Each case retains all 31 or 63 decode calls during tuning so both shape boundaries have real
-inputs. This uses more disk space and can increase warmup time compared with the default
-one sample per graph. The separate `resized_last` measurement still uses only the first call.
+Tuning uses the default recording policy, which keeps the first and last calls of the growing
+decode graph. The benchmark separately captures all 31 or 63 eager calls for replay.
+The `resized_last` measurement still uses only the first call.
 
 - `eager` and `tuned` measure complete greedy generation in ms per request. Check
   `matches_eager_tokens` before comparing timings because different predictions may route
@@ -84,5 +84,5 @@ one sample per graph. The separate `resized_last` measurement still uses only th
 
 The CPU check runs separately with
 `python -m pytest -q tests/unit/torch/integrations/test_transformers.py -k decode_profiling`.
-It retains both calls for the growing case and checks that profiling pairs the longer cache
-with the second token and position. Run the GPU benchmark to assess the effect on backend ranking.
+It checks that profiling a growing cache pairs the longest history with the final token and
+position after four decode calls. Run the GPU benchmark to assess the effect on backend ranking.

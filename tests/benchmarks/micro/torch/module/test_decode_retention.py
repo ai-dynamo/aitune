@@ -39,7 +39,7 @@ class _CacheUpdate(torch.nn.Module):
 
 
 @pytest.mark.parametrize("steps", [31, 63])
-@pytest.mark.parametrize("policy", ["first", "first-last", "all"])
+@pytest.mark.parametrize("policy", ["first", "auto", "all"])
 @torch.no_grad()
 def test_decode_retention(steps, policy, tmp_path, record_property):
     """Compare persisted bytes and total CPU time per request for three sample policies.
@@ -62,7 +62,7 @@ def test_decode_retention(steps, policy, tmp_path, record_property):
     ]
     timings = {"recording": [], "preparation": [], "eager_warmup": []}
     sizes = []
-    expected_count = {"first": 1, "first-last": 2, "all": steps}[policy]
+    expected_count = {"first": 1, "auto": 2, "all": steps}[policy]
     try:
         # Discard one full request so all stages see the same warmup policy.
         for _ in range(REPEATS + 1):
@@ -128,17 +128,17 @@ def _record(model, cache, tokens, policy, root):
     for layer in range(LAYERS):
         cache.update(history, history, layer)
     settings = AITuneConfig()
-    settings.max_num_samples_stored = len(tokens) if policy == "all" else 1
+    if policy == "first":
+        settings.max_num_samples_stored = 1
+    elif policy == "all":
+        settings.max_num_samples_stored = float("inf")
     recorder = RecordingModule(model, "decode", config=settings, cache_dir_resolver=lambda: root)
 
     start = perf_counter()
-    for index, token in enumerate(tokens):
-        # The request length is known here. Opening the second slot only at the
-        # last step avoids serializing every intermediate history.
-        if policy == "first-last" and index == len(tokens) - 1:
-            settings.max_num_samples_stored = 2
+    for token in tokens:
         recorder(token, cache)
+    (graph,) = recorder.graph_specs
+    samples = recorder.samples_for_graph_spec(graph)
     elapsed = (perf_counter() - start) * 1000
     assert cache.get_seq_length() == PROMPT_LENGTH + len(tokens)
-    (graph,) = recorder.graph_specs
-    return graph, recorder.samples_for_graph_spec(graph), elapsed
+    return graph, samples, elapsed

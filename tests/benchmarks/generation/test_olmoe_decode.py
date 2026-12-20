@@ -23,7 +23,7 @@ from tests.benchmarks.generation.inductor import PROMPT_LENGTH, REPEATS, WARMUP,
 @pytest.mark.parametrize("new_tokens", [32, 64])
 @pytest.mark.parametrize("decode_mode", ["jit", "aot", "auto"])
 @torch.no_grad()
-def test_olmoe_decode(new_tokens, decode_mode, torch_device, record_property, monkeypatch):
+def test_olmoe_decode(new_tokens, decode_mode, torch_device, record_property):
     """Hold JIT prefill fixed while comparing Inductor decode candidates with real expert routing.
 
     Args:
@@ -31,7 +31,6 @@ def test_olmoe_decode(new_tokens, decode_mode, torch_device, record_property, mo
         decode_mode: Inductor build mode or automatic selection between JIT and AOT.
         torch_device: Benchmark GPU.
         record_property: Pytest callback for JUnit measurements.
-        monkeypatch: Scope the recording limit to this benchmark case.
     """
     checkpoint = os.environ.get("AITUNE_OLMOE_CHECKPOINT")
     if not checkpoint:
@@ -49,15 +48,13 @@ def test_olmoe_decode(new_tokens, decode_mode, torch_device, record_property, mo
         "prompt_length": PROMPT_LENGTH,
         "new_tokens": new_tokens,
         "decode_mode": decode_mode,
+        "max_num_samples_stored": ait.config.max_num_samples_stored,
     }
     record_property("environment", environment)
     print(environment)
     expected, calls = _capture_decode(model, prompt, new_tokens)
     _time_generation(model, prompt, new_tokens, "eager", record_property)
 
-    # Prefill predicts the first token. Retain every decode call so the profiler
-    # can use the actual last token and its history at the maximum cache length.
-    monkeypatch.setattr(ait.config, "max_num_samples_stored", len(calls))
     prefill, decode = inductor_strategy("jit"), inductor_strategy(decode_mode)
     tuned = ait.Module(model, "OlmoeForCausalLM", strategies=[prefill, decode])
     try:

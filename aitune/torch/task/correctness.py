@@ -3,19 +3,22 @@
 """Correctness checking utilities."""
 
 import copy
+import logging
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-import numpy as np
 import torch
 
 from aitune.torch.distributed import coordinator
 from aitune.torch.module.forward_effects_spec import identity_mismatch_hint
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import Locator
+from aitune.torch.module.output_values import numeric_outputs
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.utils.shape_samples import resize_sample_to_shape
+
+logger = logging.getLogger(__name__)
 
 
 class CorrectnessValueError(ValueError):
@@ -83,6 +86,8 @@ def check_inference_output_correctness(
     graph_spec: GraphSpec,
     infer: Callable[..., Any],
     name: str,
+    *,
+    nonfinite_eager_outputs: Mapping[int, frozenset[str]] | None = None,
 ):
     """Check recorded-sample output and post-call input correctness.
 
@@ -91,21 +96,30 @@ def check_inference_output_correctness(
         graph_spec: Recorded output metadata and pre/post-call input contract.
         infer: Inference callable to validate.
         name: Name of the module or backend being checked.
-
-    Returns:
-        None.
+        nonfinite_eager_outputs: Output paths that were nonfinite at the automatically retained maximum,
+            keyed by recorded sample index. All other paths require finite values.
 
     Raises:
-        CorrectnessValueError: If any output value is NaN or infinite.
+        CorrectnessValueError: If a required finite output contains NaN or infinity.
         CorrectnessTensorShapeError: If inferred output tensor shapes do not match the expected metadata.
         CorrectnessInputMutationError: If post-call inputs do not match eager execution.
     """
+    eager_exclusions = nonfinite_eager_outputs or {}
     for sample_index, (args, kwargs) in enumerate(data):
         with coordinator.raise_if_any_rank_fails(f"Inference correctness check (sample {sample_index})"):
             call_args, call_kwargs = copy.deepcopy((args, kwargs))
             with torch.no_grad():
                 outputs = infer(*call_args, **call_kwargs)
-            _check_output_correctness(outputs, name=f"{name}.output")
+            excluded = eager_exclusions.get(sample_index, frozenset())
+            if excluded:
+                logger.warning(
+                    "Eager execution produced nonfinite values for %s at the recorded maximum (sample %d). "
+                    "Skipping finiteness checks for %s. Verify the original module inputs and outputs.",
+                    name,
+                    sample_index,
+                    sorted(excluded),
+                )
+            _check_output_correctness(outputs, name=f"{name} (sample {sample_index})", excluded=excluded)
             outputs_metadata = SampleMetadata.from_outputs(outputs)
             _check_output_tensor_shapes(graph_spec.output_spec, outputs_metadata)
 
@@ -140,52 +154,28 @@ def _dynamic_shape_boundary_samples(sample: tuple[tuple, dict], graph_spec: Grap
     ]
 
 
-def _check_output_correctness(output: Any, name: str = "output", depth: int = 0):  # noqa: C901
-    """Check if model outputs contain any NaN or infinity values.
+def _check_output_correctness(output: Any, name: str = "", *, excluded: frozenset[str] = frozenset()) -> None:
+    """Check numerical values independently for each output path.
 
     Args:
-        output: Model outputs. Dict, list, tensors or scalars. Strings are ignored.
-        name: Name of the output. If not provided, the name will be inferred from the output type.
-        depth: Depth of the output. Auxiliary variable for recursive calls.
-
-    Note:
-        Numpy arrays are converted to torch tensors.
-        Objects raise an error.
+        output: Candidate output.
+        name: Module and sample identifier for diagnostics.
+        excluded: Paths where the recorded eager call already produced nonfinite values.
 
     Raises:
-        CorrectnessCheckError: If any output contains NaN or infinity values
-        ValueError: If output does not contain tensors or scalars
+        CorrectnessValueError: If a checked value is NaN or infinite.
     """
-    if output is None:
-        return
-
-    if isinstance(output, int | float):
-        if not math.isfinite(output):
-            raise CorrectnessValueError(f"Output(int, float) {name} is not finite")
-        return
-
-    if isinstance(output, str):
-        return
-
-    if isinstance(output, Sequence):
-        for i, value in enumerate(output):
-            _check_output_correctness(value, f"{name}[{i}]", depth + 1)
-        return
-
-    if isinstance(output, dict):
-        for key, value in output.items():
-            _check_output_correctness(value, f"{name}['{key}']", depth + 1)
-        return
-
-    if isinstance(output, np.ndarray):
-        output = torch.from_numpy(output)
-
-    if isinstance(output, torch.Tensor):
-        if torch.isinf(output).any():
-            raise CorrectnessValueError(f"Output tensor {name} contains infinity values")
-
-        if torch.isnan(output).any():
-            raise CorrectnessValueError(f"Output tensor {name} contains NaN values")
+    for path, value in numeric_outputs(output):
+        if path in excluded:
+            continue
+        label = f"{name}.{path}" if name else path
+        if isinstance(value, torch.Tensor):
+            if torch.isinf(value).any():
+                raise CorrectnessValueError(f"Output tensor {label} contains infinity values")
+            if torch.isnan(value).any():
+                raise CorrectnessValueError(f"Output tensor {label} contains NaN values")
+        elif not math.isfinite(value):
+            raise CorrectnessValueError(f"Output(int, float) {label} is not finite")
 
 
 def _check_output_tensor_shapes(expected: SampleMetadata, actual: SampleMetadata):

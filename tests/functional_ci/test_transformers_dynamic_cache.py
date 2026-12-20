@@ -375,6 +375,13 @@ def _run_updates(model: Callable, value: torch.Tensor, cache_state: str) -> list
                 current = current.expand(-1, -1, 2, -1)
             previous_layer = cache.layers[0] if cache.layers else None
             assert previous_layer is None or isinstance(previous_layer, DynamicLayer)
+            # Interleave a strided caller with a contiguous one on the same decode graph.
+            if step and index == 1:
+                assert previous_layer is not None
+                assert previous_layer.keys is not None and previous_layer.values is not None
+                previous_layer.keys = previous_layer.keys.transpose(-2, -1).contiguous().transpose(-2, -1)
+                previous_layer.values = previous_layer.values.transpose(-2, -1).contiguous().transpose(-2, -1)
+                assert not previous_layer.keys.is_contiguous() and not previous_layer.values.is_contiguous()
             previous_keys = previous_layer.keys if previous_layer is not None else None
             keys, values, returned_cache = model(current, cache)
             assert returned_cache is cache

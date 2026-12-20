@@ -56,13 +56,13 @@ results depend on the cache dimensions and filesystem.
 
 | Policy | Saved calls | Maximum-length input for profiling |
 | --- | --- | --- |
-| `first` | First only, the default | Resized first call |
-| `first-last` | First and final | Recorded final call |
+| `first` | First only, explicit limit of one | Resized first call |
+| `auto` | First and final, the default | Recorded final call |
 | `all` | Every step | Recorded final call |
 
-The benchmark knows the request length and raises the recording limit from one to two
-only for the last step. This models saving two endpoints. It excludes the cost of replacing
-the latest snapshot after every call when the final length is unknown.
+The recorder receives no advance notice of the final step. For this growing cache, `auto`
+writes the first snapshot to disk and replaces the latest snapshot in memory. The recording
+time includes writing the final snapshot when the benchmark requests the samples.
 
 Compare medians across five requests after one warmup, in milliseconds per request.
 
@@ -94,7 +94,10 @@ Prefill starts with an empty cache. `new_cache_and_restore` creates a fresh cach
 replay always adds the same number of layers. `new_cache` measures construction alone.
 
 Decode starts with 32 tokens per layer. Compare contiguous and strided key/value tensors with
-identical shapes. `make_contiguous` measures direct layout conversion on the already flattened inputs.
+identical shapes. In `decode-aliased`, both fields in each layer reference the same strided view.
+`apply_input_layout` measures the graph's layout handling on already flattened inputs, including
+alias detection. `make_contiguous` calls PyTorch directly on every input, so it copies shared
+views twice. Compare `prepare_inputs` across revisions for the full cost including flattening.
 Restoration reuses fixed 33-token results, keeping the workload bounded across repetitions.
 
 Use `cache_metadata` to measure recording, which collects complete shape information.

@@ -4,12 +4,13 @@
 
 import itertools
 import logging
+import math
 import random
 from collections import OrderedDict
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 
@@ -20,7 +21,9 @@ from aitune.torch.dynamic_shapes import BatchDim, DynamicDim, DynamicShapes
 from aitune.torch.module.forward_effects_spec import ForwardEffectsCapture, ForwardEffectsSpec
 from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
+from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
+from aitune.torch.module.output_values import numeric_outputs
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample, SampleStore
 
@@ -66,7 +69,7 @@ class RecordingModule:
         self._cache_dir_resolver = cache_dir_resolver
         self._record_calibration_samples = record_calibration_samples
 
-        self._samples: dict[SampleMetadata, SampleStore] = {}
+        self._samples: dict[SampleMetadata, _GraphSamples] = {}
         self._calibration: dict[SampleMetadata, _CalibrationReservoir] = {}
         self._graph_specs: OrderedDict[SampleMetadata, GraphSpec] = OrderedDict()
         self._graphs_counter = itertools.count()
@@ -122,13 +125,11 @@ class RecordingModule:
             graph_spec.update_shapes_seen(inputs_metadata, outputs_metadata, post_inputs_metadata)
 
         # Graph metadata is updated for every sample; only persisted input payloads are capped.
-        samples = self._samples[inputs_metadata]
-        if len(samples) < self._config.max_num_samples_stored:
-            samples.append((sample_args, sample_kwargs))
-
+        sample = (sample_args, sample_kwargs)
+        self._samples[inputs_metadata].offer(inputs_metadata, sample, outputs, self._config.max_num_samples_stored)
         reservoir = self._calibration.get(inputs_metadata)
         if reservoir is not None:
-            reservoir.offer((sample_args, sample_kwargs))
+            reservoir.offer(sample)
 
         return outputs
 
@@ -148,8 +149,8 @@ class RecordingModule:
         return list(self._graph_specs.values())
 
     def samples_for_graph_spec(self, graph_spec: GraphSpec) -> SampleStore:
-        """Get the samples."""
-        return self._samples[graph_spec.input_spec]
+        """Persist the last moving boundary before AOT or JIT tuning reads the store."""
+        return self._samples[graph_spec.input_spec].materialize(self._config.max_num_samples_stored)
 
     def validate_dynamic_shape_paths_recorded(self) -> None:
         """Check explicit shapes after all graphs have been recorded.
@@ -221,7 +222,7 @@ class RecordingModule:
             calibration_store = SampleStore.create(graph_cache_dir, "calibration_samples")
             samples.calibration = calibration_store
             self._calibration[inputs_metadata] = _CalibrationReservoir(calibration_store, capacity)
-        self._samples[inputs_metadata] = samples
+        self._samples[inputs_metadata] = _GraphSamples(samples, inputs_metadata)
 
     def _resolve_and_validate_dynamic_shapes(self, inputs_metadata: SampleMetadata) -> DynamicShapes:
         """Match explicit shape definitions to tensors in a recorded sample.
@@ -381,6 +382,150 @@ class RecordingModule:
                 "Cannot copy model inputs. Model is not in no_grad mode. "
                 "Tip: you can use \n---\nwith torch.no_grad():\n    model()\n---\ncontext manager to fix this."
             ) from e
+
+
+class _GraphSamples:
+    """Keep one moving boundary in memory per graph until tuning needs the samples."""
+
+    def __init__(self, store: SampleStore, bounds: SampleMetadata) -> None:
+        self._store = store
+        # The graph updates these bounds in place before offering each call.
+        self._bounds = bounds
+        # Track at most two endpoints by file index, even under an explicit limit.
+        # The pending entry reserves its index until the next sample store read.
+        self._shapes: dict[int, dict[Locator, tuple[int, ...]]] = {}
+        self._pending: tuple[int, Sample] | None = None
+        self._maximum_finiteness: dict[str, torch.Tensor | bool] = {}
+
+    def offer(self, inputs: SampleMetadata, sample: Sample, outputs: Any, limit: int | float | Literal["auto"]) -> None:
+        """Store whole calls at observed boundaries or in recording order for explicit limits.
+
+        Args:
+            inputs: Input sizes captured before forward could mutate the arguments.
+            sample: Independent copy of the arguments for replay.
+            outputs: Original eager result, before the caller can reuse its storage.
+            limit: Current setting so callers can open additional slots during recording.
+        """
+        if limit == "auto":
+            self._compact()
+        else:
+            self._flush()
+            self._maximum_finiteness.clear()
+            if len(self._store) >= limit:
+                return
+            self._store.append(sample)
+
+        shapes = self._minimum_shapes(inputs)
+        index = self._boundary_index(shapes)
+        if index is None:
+            return
+
+        if limit != "auto":
+            self._shapes.pop(index, None)
+            index = len(self._store) - 1
+        elif not self._shapes:
+            self._store.append(sample)
+        else:
+            # Growing histories replace the pending copy without disk I/O. If the
+            # other endpoint moves, persist the one we still need before switching.
+            if self._pending is not None and self._pending[0] != index:
+                self._flush()
+            self._pending = (index, sample)
+            if index == 1:
+                self._record_maximum_finiteness(shapes, outputs)
+        self._shapes[index] = shapes
+
+    def materialize(self, limit: int | float | Literal["auto"]) -> SampleStore:
+        """Return a complete disk-backed store and release the pending input copy.
+
+        Args:
+            limit: Current policy, which may have changed since the last call.
+
+        Returns:
+            The graph's regular samples with their separate calibration store.
+        """
+        if limit == "auto":
+            self._compact()
+        self._flush()
+        self._store.nonfinite_eager_outputs.clear()
+        # Automatic retention has at most two slots. The first is always strict,
+        # even when the sequence shrinks and the first call is the maximum.
+        if self._maximum_finiteness:
+            # A recording may stay attached to the tuned module. Release device
+            # scalars now and keep the result available for repeated store reads.
+            paths = frozenset(path for path, finite in self._maximum_finiteness.items() if not finite)
+            self._maximum_finiteness = dict.fromkeys(paths, False)
+            if paths and limit == "auto" and self._shapes.get(1) == self._maximum_shapes():
+                self._store.nonfinite_eager_outputs[1] = paths
+        return self._store
+
+    def _record_maximum_finiteness(self, shapes: dict[Locator, tuple[int, ...]], outputs: Any) -> None:
+        """Capture eager finiteness without retaining outputs or rerunning a stochastic module.
+
+        Args:
+            shapes: Shapes replacing the second automatic sample.
+            outputs: Eager outputs from that call.
+        """
+        self._maximum_finiteness.clear()
+        if shapes != self._maximum_shapes():
+            return
+        # Keep scalar reductions on device until tuning reads the final boundary.
+        for path, value in numeric_outputs(outputs):
+            if isinstance(value, torch.Tensor):
+                if value.is_floating_point() or value.is_complex():
+                    self._maximum_finiteness[path] = torch.isfinite(value).all()
+            elif not math.isfinite(value):
+                self._maximum_finiteness[path] = False
+
+    def _compact(self) -> None:
+        """Drop extra explicit samples when switching to automatic retention."""
+        if len(self._store) > len(self._shapes):
+            self._store.retain(set(self._shapes))
+            self._shapes = {new: self._shapes[old] for new, old in enumerate(sorted(self._shapes))}
+
+    def _flush(self) -> None:
+        """Persist the pending snapshot once, including when recording resumes after a read."""
+        if self._pending is None:
+            return
+        index, sample = self._pending
+        if index == len(self._store):
+            self._store.append(sample)
+        else:
+            self._store.replace(index, sample)
+        self._pending = None
+
+    def _boundary_index(self, shapes: dict[Locator, tuple[int, ...]]) -> int | None:
+        """Select a free slot or the endpoint displaced by this call.
+
+        Args:
+            shapes: Tensor sizes before the call.
+
+        Returns:
+            The slot to update, or None for a duplicate or interior call.
+        """
+        if shapes in self._shapes.values():
+            return None
+        minimum = self._minimum_shapes(self._bounds)
+        maximum = self._maximum_shapes()
+        if shapes != minimum and shapes != maximum:
+            # Different axes can reach their extrema in different calls.
+            return None
+
+        if len(self._shapes) < 2:
+            return len(self._shapes)
+
+        first, second = sorted(self._shapes)
+        return first if self._shapes[second] in (minimum, maximum) else second
+
+    def _maximum_shapes(self) -> dict[Locator, tuple[int, ...]]:
+        """Return the largest observed size on each input axis."""
+        return {locator: tuple(spec.max_shape) for locator, spec in self._bounds.tensor_data}
+
+    @staticmethod
+    def _minimum_shapes(inputs: SampleMetadata) -> dict[Locator, tuple[int, ...]]:
+        # A fresh call's minimum is its actual size. The graph updates these lists
+        # in place, so copy sizes by locator independently of keyword or mapping order.
+        return {locator: tuple(spec.min_shape) for locator, spec in inputs.tensor_data}
 
 
 class _CalibrationReservoir:

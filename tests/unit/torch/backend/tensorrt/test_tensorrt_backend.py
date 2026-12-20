@@ -23,6 +23,7 @@ from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackend, Tens
 from aitune.torch.backend.tensorrt.tensorrt_profile import TensorRTProfile
 from aitune.torch.backend.tensorrt.torch_quantization import TorchQuantizationConfig
 from aitune.torch.checkpoint.storage_tasks import torch_load_with_custom_types
+from aitune.torch.config import config as global_config
 from aitune.torch.dynamic_shapes import BatchDim
 from aitune.torch.utils.tensor import format_tensor_name
 from tests.toy_models.torch_models import ToyTorchModel
@@ -1155,8 +1156,10 @@ def test_profiles_eq():
     assert profile1 != profile2
 
 
-def test_exception_when_max_num_samples_stored_is_set_to_1():
-    with pytest.raises(ValueError):
+@pytest.mark.parametrize("limit", ["auto", 1])
+def test_sample_profiles_require_explicit_multiple_samples(monkeypatch, limit):
+    monkeypatch.setattr(global_config, "max_num_samples_stored", limit)
+    with pytest.raises(ValueError, match="max_num_samples_stored"):
         TensorRTBackend(config=TensorRTBackendConfig(profiles=TensorRTProfileMode.SAMPLES_USED))
 
 

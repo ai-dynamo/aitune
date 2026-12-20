@@ -63,31 +63,53 @@ def _input_operations(graph, arguments):
     }
 
 
-def _populate_history(cache, layer_count, *, strided):
+def _populate_history(cache, layer_count, phase):
     """Prepare a fixed decode history outside the timed operations.
 
     Args:
         cache: Empty Transformers cache.
         layer_count: Number of layers to populate.
-        strided: Store sequence-major data as a view with the usual head-major shape.
+        phase: Decode layout to prepare, including shared key/value views for the alias case.
     """
     for index in range(layer_count):
         history = torch.full((1, 2, 32, 16), float(index))
         cache.update(history, history + 1, index)
-        if strided:
+        if phase != "decode":
             layer = cache.layers[index]
             layer.keys = layer.keys.transpose(1, 2).contiguous().transpose(1, 2)
-            layer.values = layer.values.transpose(1, 2).contiguous().transpose(1, 2)
+            if phase == "decode-aliased":
+                layer.values = layer.keys
+            else:
+                layer.values = layer.values.transpose(1, 2).contiguous().transpose(1, 2)
+
+
+def _check_prepared_inputs(flat, prepared, layer_count, phase):
+    """Check values, layout and repeated references outside the measured calls.
+
+    Args:
+        flat: Current token and recorded cache tensors.
+        prepared: Inputs after applying the graph's layout rules.
+        layer_count: Number of layers in the benchmark.
+        phase: Prefill or the requested decode layout.
+    """
+    assert len(prepared) == (1 if phase == "prefill" else 1 + 2 * layer_count)
+    for original, converted in zip(flat[1:], prepared[1:], strict=True):
+        assert original.is_contiguous() == (phase == "decode")
+        assert converted.is_contiguous()
+        torch.testing.assert_close(converted, original)
+    if phase == "decode-aliased":
+        for index in range(1, len(prepared), 2):
+            assert prepared[index] is prepared[index + 1]
 
 
 @pytest.mark.parametrize("gc_enabled", [False, True], ids=["gc-off", "gc-on"])
 @pytest.mark.parametrize("layer_count", [1, 32], ids=["1-layer", "32-layers"])
-@pytest.mark.parametrize("phase", ["prefill", "decode", "decode-strided"])
+@pytest.mark.parametrize("phase", ["prefill", "decode", "decode-strided", "decode-aliased"])
 def test_dynamic_cache_overhead(phase, layer_count, gc_enabled, record_property):
     """Measure layer creation, populated cache traversal, and contiguous conversion.
 
     Args:
-        phase: Bare prefill or decode with contiguous or strided key/value tensors.
+        phase: Bare prefill or decode with contiguous, strided, or shared strided tensors.
         layer_count: Number of layers updated by the recorded call.
         gc_enabled: Whether cyclic garbage collection runs during timing.
         record_property: Pytest timing report callback.
@@ -101,7 +123,7 @@ def test_dynamic_cache_overhead(phase, layer_count, gc_enabled, record_property)
     prefill = phase == "prefill"
     token = torch.ones(1, 2, 32 if prefill else 1, 16)
     if not prefill:
-        _populate_history(cache, layer_count, strided=phase == "decode-strided")
+        _populate_history(cache, layer_count, phase)
 
     def append(token, cache):
         """Append one key/value block to each layer.
@@ -122,11 +144,7 @@ def test_dynamic_cache_overhead(phase, layer_count, gc_enabled, record_property)
     operations = _input_operations(graph, arguments)
     flat = graph.input_spec.flatten_tensors(arguments)
     prepared = graph.prepare_inputs(arguments)
-    assert len(prepared) == (1 if prefill else 1 + 2 * layer_count)
-    for original, converted in zip(flat[1:], prepared[1:], strict=True):
-        assert original.is_contiguous() == (phase == "decode")
-        assert converted.is_contiguous()
-        torch.testing.assert_close(converted, original)
+    _check_prepared_inputs(flat, prepared, layer_count, phase)
 
     # Replaying prefill appends layers, so each call needs a fresh target. Report the
     # constructor separately. Decode replaces tensors with fixed results and cannot grow.
@@ -148,6 +166,7 @@ def test_dynamic_cache_overhead(phase, layer_count, gc_enabled, record_property)
         operations["new_cache_and_restore"] = new_cache_and_restore
         restore = new_cache_and_restore
     else:
+        operations["apply_input_layout"] = lambda: graph._apply_input_layout(flat)
         operations["make_contiguous"] = lambda: tuple(tensor.contiguous() for tensor in flat)
         operations["restore_outputs"] = lambda: graph.restore_outputs(results, target)
         restore = operations["restore_outputs"]

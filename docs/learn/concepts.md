@@ -41,11 +41,12 @@ a dynamic dimension, such as batch size, can be represented as a range within a 
 ### Check recorded samples and input shape limits
 
 Use your dataloader to cover the call patterns and shapes that matter to your application. With correctness checks
-enabled, AITune runs the candidate on recorded samples and checks that outputs have the expected shapes and that
-output values are finite. It also checks the state of inputs after the call, including tensor shapes and non-tensor
-values that the original module changed.
+enabled, AITune checks candidate output shapes and finiteness on recorded samples. For an automatically retained
+second sample at the maximum shape, it skips the finiteness check only for outputs that were already nonfinite
+during eager execution. AITune also checks the state of inputs after each call, including tensor shapes and
+non-tensor values that the original module changed.
 
-These built-in checks do not compare output values between the original eager module and the candidate backend.
+These built-in checks do not measure numerical agreement between the original eager module and the candidate backend.
 A candidate can therefore pass them even when its finite outputs differ substantially from the original module's outputs.
 
 For graphs with detected dynamic axes, AITune also runs the candidate at the recorded minimum and maximum input
