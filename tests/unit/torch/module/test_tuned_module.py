@@ -13,6 +13,7 @@ from aitune.torch.backend.torch_inductor_aot_backend import TorchInductorAotBack
 from aitune.torch.backend.torch_inductor_jit_backend import TorchInductorJitBackend
 from aitune.torch.config import AITuneConfig
 from aitune.torch.module.forward_signature import ForwardSignature
+from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, TensorInputRule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.module.tuned_module import TunedModule
@@ -77,6 +78,66 @@ def test_dispatch_explains_identity_comparison(ignored_at_tuning):
         module(x.unsqueeze(0), [object()])
     assert "Locator." not in str(error.value)
     backend.infer.assert_not_called()
+
+
+def test_dispatch_ignores_adapter_rule_order_after_key_reinsertion():
+    """Reuse the recorded graph when a mapping emits the same tensor rules in a different order."""
+
+    class Streams(dict):
+        """Store named tensors with a configurable rule for the left stream."""
+
+        _axis = 1
+        _group = 0
+
+    def describe(port: Locator, streams: Streams):
+        """Describe the same layout in the mapping's current iteration order.
+
+        Args:
+            port: Absolute path to the mapping.
+            streams: Named tensors in insertion order.
+
+        Returns:
+            A constant structure key and a rule for each tensor.
+        """
+        rules = []
+        for name in streams:
+            path = Locator((*port.path_iter(), (name, ObjectType.DICT)))
+            if name == "left":
+                rules.append(TensorInputRule(path, axis=streams._axis, group=streams._group))
+            else:
+                rules.append(TensorInputRule(path, axis=1))
+        return None, tuple(rules)
+
+    Locator.register_user_type(Streams, input_adapter=InputAdapter("example.streams.v1", describe=describe))
+    try:
+        streams = Streams(left=torch.ones(2, 3), right=torch.zeros(2, 3))
+        recorded = SampleMetadata.from_inputs({"streams": streams}, strict=True)
+        backend = Mock(spec=Backend)
+        module = TunedModule(
+            OrderedDict({recorded: backend}),
+            module_name="streams",
+            forward_signature=ForwardSignature.from_callable(lambda streams: streams),
+            check_graph=True,
+        )
+        streams["left"] = streams.pop("left")
+        current = SampleMetadata.from_inputs({"streams": streams}, strict=True)
+        assert module(streams) is backend.infer.return_value
+        assert current == recorded
+        assert hash(current) == hash(recorded)
+        ((_, _, _, recorded_rules),) = recorded.input_structures
+        ((_, _, _, current_rules),) = current.input_structures
+        assert current_rules == recorded_rules[::-1]
+        left, right = recorded.flatten_tensors({"streams": streams})
+        assert left is streams["left"]
+        assert right is streams["right"]
+
+        # A change to a rule at the same path must still select a different graph.
+        for axis, group in ((0, 0), (1, 1)):
+            streams._axis, streams._group = axis, group
+            with pytest.raises(RuntimeError, match="No backend found"):
+                module(streams)
+    finally:
+        Locator.unregister_user_type(Streams)
 
 
 def test_unique_backend():

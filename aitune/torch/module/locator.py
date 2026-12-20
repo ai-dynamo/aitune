@@ -33,6 +33,15 @@ class TensorInputRule:
     infer_shape_only: bool = False
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class AdapterDispatch:
+    """Tensor-free graph identity for a fully described input subtree."""
+
+    structure: StructureData
+    rules: frozenset[TensorInputRule]
+    ranks: frozenset[tuple["Locator", int]]
+
+
 @dataclasses.dataclass(frozen=True)
 class InputAdapter:
     """Describe changing input structure and replay structural changes in place.
@@ -46,7 +55,9 @@ class InputAdapter:
     adapted input, so matching numbers across adapters identify separate groups.
 
     For dispatch only, tensor_values may return every visible tensor in rule order
-    when the adapter describes the entire subtree. Return None for extra state,
+    when the adapter describes the entire subtree. An adapter that can collect
+    structure and ranks together may instead supply dispatch. Both shortcuts
+    must match full recording and return None for extra state,
     nested adapters or container subclasses that require ordinary traversal.
     """
 
@@ -56,6 +67,7 @@ class InputAdapter:
     effect: Callable[[Any, StructureData], StructureData] | None = None
     replay: Callable[[Any, StructureData], None] | None = None
     tensor_values: Callable[[Any], tuple[torch.Tensor, ...] | None] | None = None
+    dispatch: Callable[["Locator", Any], AdapterDispatch | None] | None = None
 
     def __post_init__(self) -> None:
         """Require a complete effect contract.
@@ -480,7 +492,7 @@ class Locator:
         include_mutation_fields: bool = False,
         *,
         containers: list[tuple["Locator", object]] | None = None,
-        adapter_tensors: dict["Locator", tuple[torch.Tensor, ...]] | None = None,
+        adapter_keys: dict["Locator", tuple[str, AdapterDispatch]] | None = None,
     ) -> Generator[tuple["Locator", object], None, None]:
         """Walks the object and yields locators and their leaf values.
 
@@ -497,8 +509,7 @@ class Locator:
                 a container field does not automatically include every non-tensor leaf below it.
             containers: Optional destination for container paths and objects in traversal order.
                 Metadata collection needs these even when a container has no leaves.
-            adapter_tensors: During dispatch, collect complete adapter tensor lists separately
-                so their recorded rules can supply paths without walking the subtree.
+            adapter_keys: Collect complete dispatch keys for adapters that can skip ordinary traversal.
 
         Yields:
             A tuple of (locator, value) where locator is the path to the leaf and value is the leaf value.
@@ -543,7 +554,7 @@ class Locator:
             return
 
         yield from Locator._container_leaves(
-            obj, iter_handler(obj), only_tensors, is_output, include_mutation_fields, containers, adapter_tensors
+            obj, iter_handler(obj), only_tensors, is_output, include_mutation_fields, containers, adapter_keys
         )
 
     @staticmethod
@@ -554,7 +565,7 @@ class Locator:
         is_output: bool,
         include_mutation_fields: bool,
         containers: list[tuple["Locator", object]] | None,
-        adapter_tensors: dict["Locator", tuple[torch.Tensor, ...]] | None,
+        adapter_keys: dict["Locator", tuple[str, AdapterDispatch]] | None,
     ) -> Generator[tuple["Locator", object], None, None]:
         """Walk a container depth first, excluding only cycles on the active path.
 
@@ -565,7 +576,7 @@ class Locator:
             is_output: Whether to use output access paths.
             include_mutation_fields: Include registered mutation fields under tensor-only filters.
             containers: Optional container paths and objects collected during this walk.
-            adapter_tensors: Optional dispatch tensors keyed by their adapter's path.
+            adapter_keys: Optional dispatch keys indexed by the adapter's path.
 
         Yields:
             The locator and value of each visible leaf.
@@ -598,9 +609,7 @@ class Locator:
                 if containers is not None:
                     locator = Locator(tuple(path), is_output)
                     containers.append((locator, value))
-                    if adapter_tensors is not None and Locator._collect_adapter_tensors(
-                        locator, value, adapter_tensors
-                    ):
+                    if adapter_keys is not None and Locator._collect_adapter_key(locator, value, adapter_keys):
                         path.pop()
                         continue
                 next_only_tensors = Locator._resolve_only_tensors(type(value), current_only_tensors)
@@ -616,26 +625,36 @@ class Locator:
             path.pop()
 
     @staticmethod
-    def _collect_adapter_tensors(
-        locator: "Locator", value: object, adapter_tensors: dict["Locator", tuple[torch.Tensor, ...]]
+    def _collect_adapter_key(
+        locator: "Locator", value: object, adapter_keys: dict["Locator", tuple[str, AdapterDispatch]]
     ) -> bool:
-        """Skip the subtree only when the adapter supplies all its tensor leaves.
+        """Skip the subtree only when the adapter accounts for every visible tensor.
 
         Args:
             locator: Absolute input path.
             value: Live container at that path.
-            adapter_tensors: Destination for values in rule order.
+            adapter_keys: Destination for adapter names and graph identities.
 
         Returns:
             True when the traversal can skip the children.
         """
         adapter = Locator.get_input_adapter(value)
-        if adapter is None or adapter.tensor_values is None:
+        if adapter is None:
             return False
-        tensors = adapter.tensor_values(value)
-        if tensors is None:
+        if adapter.dispatch is not None:
+            key = adapter.dispatch(locator, value)
+            if key is None:
+                return False
+        elif adapter.tensor_values is not None:
+            tensors = adapter.tensor_values(value)
+            if tensors is None:
+                return False
+            structure, rules = adapter.describe(locator, value)
+            ranks = frozenset((rule.locator, tensor.ndim) for rule, tensor in zip(rules, tensors, strict=True))
+            key = AdapterDispatch(structure, frozenset(rules), ranks)
+        else:
             return False
-        adapter_tensors[locator] = tensors
+        adapter_keys[locator] = (adapter.name, key)
         return True
 
     @staticmethod
