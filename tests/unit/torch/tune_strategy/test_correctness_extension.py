@@ -9,13 +9,16 @@ import torch
 import torch.nn as nn
 
 from aitune.torch.backend.torch_eager import TorchEagerBackend
+from aitune.torch.config import AITuneConfig
 from aitune.torch.module.forward_effects_spec import ForwardEffectsSpec
 from aitune.torch.module.forward_signature import ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
+from aitune.torch.module.recording_module import RecordingModule
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample, SampleStore
 from aitune.torch.task.correctness import (
     CorrectnessDynamicShapeError,
+    CorrectnessInputMutationError,
     CorrectnessTensorShapeError,
     CorrectnessValueError,
 )
@@ -308,6 +311,102 @@ def test_correctness_extension_torch_eager_backend_with_nan(torch_device, tmp_pa
     with pytest.raises(CorrectnessValueError, match="contains NaN values"):
         backend = strategy.tune(module, "test_model", graph_spec, samples, torch_device, cache_dir=tmp_path)
         backend.deactivate()
+
+
+class _HistoryStep(nn.Module):
+    """Return a prediction and a separate score while advancing a mutable cache."""
+
+    def __init__(self, *, corrupt: str | None = None, advance: bool = True):
+        """Configure the candidate's behavior on the longest history.
+
+        Args:
+            corrupt: Introduce a value or shape error in one output.
+            advance: Update the cache even when the prediction is nonfinite.
+        """
+        super().__init__()
+        self.corrupt = corrupt
+        self.advance = advance
+
+    def forward(self, history, cache):
+        """Use the last recorded frame to predict the next frame.
+
+        Args:
+            history: Generated frames so far.
+            cache: Mutable state for this step.
+
+        Returns:
+            The next prediction and its score.
+        """
+        if self.advance or history.size(1) < 3:
+            cache[0] = history[:, -1:]
+        frame = history[:, -1:].sqrt()
+        score = history.new_ones((1,))
+        if history.size(1) == 3:
+            if self.corrupt == "score":
+                score.fill_(float("inf"))
+            elif self.corrupt == "frame":
+                frame.fill_(float("nan"))
+            elif self.corrupt == "shape":
+                frame = frame.flatten()
+        return {"frame": frame, "score": score}
+
+
+@pytest.mark.parametrize(
+    ("values", "limit", "candidate", "error"),
+    [
+        pytest.param((1, 2, -1), "auto", _HistoryStep(), None, id="nonfinite-maximum"),
+        pytest.param((1, 2, float("inf")), "auto", _HistoryStep(), None, id="infinite-maximum"),
+        pytest.param((1, 2, -1), "auto", _HistoryStep(corrupt="score"), CorrectnessValueError, id="other-output"),
+        pytest.param((1, -1, 3), "auto", _HistoryStep(corrupt="frame"), CorrectnessValueError, id="new-maximum"),
+        pytest.param((1, 2, -1), "auto", _HistoryStep(corrupt="shape"), CorrectnessTensorShapeError, id="shape"),
+        pytest.param((1, 2, -1), "auto", _HistoryStep(advance=False), CorrectnessInputMutationError, id="cache"),
+        pytest.param((-1, 2, 3), "auto", _HistoryStep(), CorrectnessValueError, id="first-sample"),
+        pytest.param((1, 2, -1), 3, _HistoryStep(), CorrectnessValueError, id="explicit-samples"),
+    ],
+)
+def test_recorded_maximum_uses_eager_output_finiteness(tmp_path, values, limit, candidate, error):
+    """Validate the automatic maximum against its original eager call.
+
+    Args:
+        tmp_path: Isolated recording directory.
+        values: Final frame of each progressively longer call.
+        limit: Automatic boundaries or an explicit number of recorded calls.
+        candidate: Implementation to validate.
+        error: Expected failure, or None for a valid candidate.
+    """
+    config = AITuneConfig()
+    config.max_num_samples_stored = limit
+    recording = RecordingModule(_HistoryStep(), "step", config, cache_dir_resolver=lambda: tmp_path)
+    for length, value in enumerate(values, 1):
+        outputs = recording(torch.full((1, length), float(value)), [None])
+        # A caller may reuse output storage immediately after forward returns.
+        outputs["frame"].zero_()
+
+    (graph,) = recording.graph_specs
+    samples = recording.samples_for_graph_spec(graph)
+    backend = TorchEagerBackend().build(candidate, graph, samples, torch.device("cpu"), tmp_path)
+    strategy = TuneStrategyTestCorrectness()
+    if error is None:
+        strategy.check_correctness(backend, "step", graph, samples)
+    else:
+        with pytest.raises(error):
+            strategy.check_correctness(backend, "step", graph, samples)
+
+
+def test_second_sample_at_minimum_still_requires_finite_outputs(tmp_path):
+    """Keep the minimum strict when the largest call was recorded first.
+
+    Args:
+        tmp_path: Isolated recording directory.
+    """
+    recording = RecordingModule(_HistoryStep(), "step", cache_dir_resolver=lambda: tmp_path)
+    recording(torch.ones(1, 3), [None])
+    recording(torch.full((1, 1), -1.0), [None])
+    (graph,) = recording.graph_specs
+    samples = recording.samples_for_graph_spec(graph)
+    backend = TorchEagerBackend().build(_HistoryStep(), graph, samples, torch.device("cpu"), tmp_path)
+    with pytest.raises(CorrectnessValueError, match="sample 1.*frame.*NaN"):
+        TuneStrategyTestCorrectness().check_correctness(backend, "step", graph, samples)
 
 
 def test_correctness_extension_torch_eager_backend_with_inf(mocker, torch_device, tmp_path):

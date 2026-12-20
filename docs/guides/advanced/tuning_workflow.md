@@ -157,7 +157,7 @@ for module in MODULE_REGISTRY.modules.values():
 For each module, each graph is tuned separately, i.e., a strategy is called for data captured for the specific graph only and:
 
 - Strategy tries to build a backend or backends and select the best one
-- Each backend is validated against outputs, i.e., tensor shapes, values, NaNs (not a number)
+- AITune checks candidate output shapes, finiteness and input mutations as described in the validation phase.
 - Strategies also profile a Torch eager baseline and reject or fall back from correct backends that do not beat the
   baseline
 
@@ -344,11 +344,18 @@ The backend's state is governed by the strategy and the user must not change it.
 
 After building a backend, the strategy tries to validate it. This is enabled by default and can be turned off with `strategy.enable_correctness_check(False)`.
 
-The checks run the candidate on recorded samples. They verify that outputs are finite and have the expected
-tensor shapes, and that recorded input changes match the expected tensor shapes and non-tensor values after the call.
-For graphs with detected dynamic axes, AITune also runs inference at the recorded minimum and maximum shapes and
-checks the output shapes. Compare the tuned and original pipelines on representative requests to assess numerical
-agreement and application quality.
+AITune checks output shapes and input mutations on every recorded sample. It requires finite outputs on the first
+stored sample and on all samples kept under an explicit storage limit.
+
+With automatic retention, a growing sequence can supply a second sample at the maximum input shape. Earlier
+predictions may already have introduced NaNs or infinities. AITune records which outputs were finite during the
+original eager call. If an eager output was nonfinite, AITune logs a warning and skips the finiteness check for
+that output on that sample. Other outputs must still be finite. For example, a nonfinite prediction does not
+excuse a new NaN in a separate stop probability.
+
+For graphs with detected dynamic axes, AITune also checks output shapes at the minimum and maximum input shapes.
+Validate the full application separately to assess numerical agreement and quality. For autoregressive models,
+check generated lengths and outputs across consecutive steps with the same cache.
 
 ### 6. Backend Activation
 

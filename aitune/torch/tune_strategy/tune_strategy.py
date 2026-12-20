@@ -155,6 +155,7 @@ class TuneStrategy(ABC):
             graph_spec,
             infer=backend.infer,
             name=f"{name}.{graph_spec.name}.{backend.describe()}",
+            nonfinite_eager_outputs=samples.nonfinite_eager_outputs,
         )
         check_dynamic_shape_boundary_inference(
             next(samples.iter_samples(correctness_device)),

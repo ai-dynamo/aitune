@@ -58,6 +58,9 @@ class SampleStore(Sequence[Sample]):
         """
         self._artifact = artifact_path
         self.calibration: SampleStore | None = None
+        # Eager observations belong to the current recording only. Checkpoints
+        # restore inputs without carrying over exceptions to numerical checks.
+        self.nonfinite_eager_outputs: dict[int, frozenset[str]] = {}
         paths = list(self._artifact.path.iterdir())
         sample_count = len(paths)
         expected_filenames = {self._sample_filename(index) for index in range(sample_count)}
@@ -94,6 +97,7 @@ class SampleStore(Sequence[Sample]):
         """Overwrite an existing sample."""
         normalized_index = range(len(self))[index]
         torch.save(sample, self._artifact.path / self._sample_filename(normalized_index))
+        self.nonfinite_eager_outputs.pop(normalized_index, None)
 
     def retain(self, indices: set[int]) -> None:
         """Keep selected files in recording order without loading or rewriting their tensors.
@@ -114,6 +118,7 @@ class SampleStore(Sequence[Sample]):
         for index in range(len(indices), len(self)):
             (root / self._sample_filename(index)).unlink(missing_ok=True)
         self._next_sample_index = len(indices)
+        self.nonfinite_eager_outputs.clear()
 
     def to_dict(self) -> dict[str, Any]:
         """Return the sample metadata stored in a backend checkpoint."""

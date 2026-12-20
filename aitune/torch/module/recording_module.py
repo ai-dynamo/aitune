@@ -4,6 +4,7 @@
 
 import itertools
 import logging
+import math
 import random
 from collections import OrderedDict
 from collections.abc import Callable
@@ -22,6 +23,7 @@ from aitune.torch.module.forward_signature import ForwardInputPath, ForwardSigna
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
+from aitune.torch.module.output_values import numeric_outputs
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample, SampleStore
 
@@ -124,7 +126,7 @@ class RecordingModule:
 
         # Graph metadata is updated for every sample; only persisted input payloads are capped.
         sample = (sample_args, sample_kwargs)
-        self._samples[inputs_metadata].offer(inputs_metadata, sample, self._config.max_num_samples_stored)
+        self._samples[inputs_metadata].offer(inputs_metadata, sample, outputs, self._config.max_num_samples_stored)
         reservoir = self._calibration.get(inputs_metadata)
         if reservoir is not None:
             reservoir.offer(sample)
@@ -393,19 +395,22 @@ class _GraphSamples:
         # The pending entry reserves its index until the next sample store read.
         self._shapes: dict[int, dict[Locator, tuple[int, ...]]] = {}
         self._pending: tuple[int, Sample] | None = None
+        self._maximum_finiteness: dict[str, torch.Tensor | bool] = {}
 
-    def offer(self, inputs: SampleMetadata, sample: Sample, limit: int | float | Literal["auto"]) -> None:
+    def offer(self, inputs: SampleMetadata, sample: Sample, outputs: Any, limit: int | float | Literal["auto"]) -> None:
         """Store whole calls at observed boundaries or in recording order for explicit limits.
 
         Args:
             inputs: Input sizes captured before forward could mutate the arguments.
             sample: Independent copy of the arguments for replay.
+            outputs: Original eager result, before the caller can reuse its storage.
             limit: Current setting so callers can open additional slots during recording.
         """
         if limit == "auto":
             self._compact()
         else:
             self._flush()
+            self._maximum_finiteness.clear()
             if len(self._store) >= limit:
                 return
             self._store.append(sample)
@@ -426,6 +431,8 @@ class _GraphSamples:
             if self._pending is not None and self._pending[0] != index:
                 self._flush()
             self._pending = (index, sample)
+            if index == 1:
+                self._record_maximum_finiteness(shapes, outputs)
         self._shapes[index] = shapes
 
     def materialize(self, limit: int | float | Literal["auto"]) -> SampleStore:
@@ -440,7 +447,35 @@ class _GraphSamples:
         if limit == "auto":
             self._compact()
         self._flush()
+        self._store.nonfinite_eager_outputs.clear()
+        # Automatic retention has at most two slots. The first is always strict,
+        # even when the sequence shrinks and the first call is the maximum.
+        if self._maximum_finiteness:
+            # A recording may stay attached to the tuned module. Release device
+            # scalars now and keep the result available for repeated store reads.
+            paths = frozenset(path for path, finite in self._maximum_finiteness.items() if not finite)
+            self._maximum_finiteness = dict.fromkeys(paths, False)
+            if paths and limit == "auto" and self._shapes.get(1) == self._maximum_shapes():
+                self._store.nonfinite_eager_outputs[1] = paths
         return self._store
+
+    def _record_maximum_finiteness(self, shapes: dict[Locator, tuple[int, ...]], outputs: Any) -> None:
+        """Capture eager finiteness without retaining outputs or rerunning a stochastic module.
+
+        Args:
+            shapes: Shapes replacing the second automatic sample.
+            outputs: Eager outputs from that call.
+        """
+        self._maximum_finiteness.clear()
+        if shapes != self._maximum_shapes():
+            return
+        # Keep scalar reductions on device until tuning reads the final boundary.
+        for path, value in numeric_outputs(outputs):
+            if isinstance(value, torch.Tensor):
+                if value.is_floating_point() or value.is_complex():
+                    self._maximum_finiteness[path] = torch.isfinite(value).all()
+            elif not math.isfinite(value):
+                self._maximum_finiteness[path] = False
 
     def _compact(self) -> None:
         """Drop extra explicit samples when switching to automatic retention."""
@@ -471,7 +506,7 @@ class _GraphSamples:
         if shapes in self._shapes.values():
             return None
         minimum = self._minimum_shapes(self._bounds)
-        maximum = {locator: tuple(spec.max_shape) for locator, spec in self._bounds.tensor_data}
+        maximum = self._maximum_shapes()
         if shapes != minimum and shapes != maximum:
             # Different axes can reach their extrema in different calls.
             return None
@@ -481,6 +516,10 @@ class _GraphSamples:
 
         first, second = sorted(self._shapes)
         return first if self._shapes[second] in (minimum, maximum) else second
+
+    def _maximum_shapes(self) -> dict[Locator, tuple[int, ...]]:
+        """Return the largest observed size on each input axis."""
+        return {locator: tuple(spec.max_shape) for locator, spec in self._bounds.tensor_data}
 
     @staticmethod
     def _minimum_shapes(inputs: SampleMetadata) -> dict[Locator, tuple[int, ...]]:
