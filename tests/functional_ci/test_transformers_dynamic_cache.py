@@ -276,6 +276,7 @@ def _run_updates(model: Callable, value: torch.Tensor, cache_state: str) -> list
             if previous_layer is not None:
                 assert layer is previous_layer
             assert keys is layer.keys and values is layer.values
+            assert keys is not None and values is not None
             assert keys is not previous_keys
             # A backend may reuse output buffers on the next call.
             snapshots.append((keys.clone(), values.clone()))
@@ -283,5 +284,6 @@ def _run_updates(model: Callable, value: torch.Tensor, cache_state: str) -> list
         for cache in caches:
             layer = cache.layers[0]
             assert isinstance(layer, DynamicLayer)
+            assert layer.keys is not None and layer.values is not None
             snapshots.append((layer.keys.clone(), layer.values.clone()))
     return snapshots
