@@ -25,6 +25,20 @@ environment details; no latency thresholds are enforced.
 
 CI runs the **Microbenchmarks** job and uploads the `microbenchmark-results` artifact.
 
+## Forward and hook replacement
+
+Run the [wrapper benchmark](torch/module/test_forward_hook_replacement.py) separately with
+
+```bash
+python -m pytest -q -s -n 0 tests/benchmarks/micro/torch/module/test_forward_hook_replacement.py
+```
+
+`replace_forward_and_hooks` measures one round trip from the AITune proxy to the original
+forward method and back, including saving, clearing and restoring the hook dictionaries.
+The timer excludes hook callbacks, graph matching, model execution and backend dispatch.
+Use the no-hook case to measure the fixed cost. Compare it with one and eight pairs of
+pre-forward and forward hooks under the same garbage collection setting.
+
 ## Cache overhead
 
 Run just the [cache cases](torch/module/test_cache_overhead.py) with
@@ -35,7 +49,7 @@ Each case runs with cyclic garbage collection both enabled and disabled.
 | --- | --- |
 | `cache_metadata`, `flat_metadata` | Build strict input metadata from the cache or a tuple containing the same tensors. |
 | `graph_lookup` | Look up a previously hashed key in the recorded graph table. This excludes metadata construction. |
-| `graph_match` | Build fresh cache metadata and look up the graph, including the first hash and comparison. Use this to compare matching costs across revisions. |
+| `graph_match` | Build the dispatch key from live inputs and look up the graph, including the first hash and comparison. Use this to compare matching costs across revisions. |
 | `flatten_tensors`, `prepare_inputs` | Compare extracting tensor references with extraction plus layout handling. |
 | `restore_outputs` | Replay fixed tensor results into a separate caller-owned cache and reconstruct the output. |
 
@@ -48,6 +62,9 @@ replay always adds the same number of layers. `new_cache` measures construction 
 Decode starts with 32 tokens per layer. Compare contiguous and strided key/value tensors with
 identical shapes. `make_contiguous` measures direct layout conversion on the already flattened inputs.
 Restoration reuses fixed 33-token results, keeping the workload bounded across repetitions.
+
+Use `cache_metadata` to measure recording, which collects complete shape information.
+Dispatch reads tensor ranks and the current cache layout. Its cost is included in `graph_match`.
 
 ### Ring buffer
 

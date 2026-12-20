@@ -801,6 +801,25 @@ def test_backend_added_hooks():
     assert hook_calls == ["backend pre hook", "module pre hook", "backend hook", "module hook"]
 
 
+def test_compiled_caller_dispatches_to_tuned_module():
+    """A compiled caller can enter graph matching during checkpoint warmup."""
+    layer = torch.nn.ReLU()
+    module = Module(layer, TEST_MODULE_NAME)
+    value = torch.tensor([[-2.0, 1.0]])
+    module(value)
+    strategy = OneBackendStrategy(TorchEagerBackend())
+    strategy.enable_find_max_batch_size(False)
+    strategy.enable_performance_validation(False)
+    module.tune(device=torch.device("cpu"), strategy=strategy)
+
+    @torch.compile(backend="eager")
+    def caller(x):
+        return layer(x) + 1
+
+    torch.testing.assert_close(caller(value), value.relu() + 1)
+    torch.testing.assert_close(caller(-value), (-value).relu() + 1)
+
+
 def test_serialization_persists_kept_on_device_names(torch_device):
     """to_dict stores kept names; from_dict re-registers them before offloading (meta keeps them)."""
     from aitune.torch.config import config

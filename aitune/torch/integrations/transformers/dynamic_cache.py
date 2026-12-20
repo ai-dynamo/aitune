@@ -5,7 +5,19 @@
 from functools import lru_cache
 from typing import Any
 
-from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
+import torch
+
+from aitune.torch.module.locator import (
+    AdapterDispatch,
+    InputAdapter,
+    Locator,
+    ObjectType,
+    StructureData,
+    TensorInputRule,
+)
+
+_CACHE_FIELDS = {"layers", "layer_class_to_replicate", "offloading"}
+_LAYER_FIELDS = {"keys", "values", "device", "dtype", "is_initialized"}
 
 
 def register_dynamic_cache(cache_type: type, layer_type: type) -> None:
@@ -42,9 +54,85 @@ def register_dynamic_cache(cache_type: type, layer_type: type) -> None:
             snapshot=lambda cache: len(cache.layers),
             effect=_capture_appends,
             replay=_append_layers,
+            dispatch=_decode_dispatch,
         ),
     )
     Locator.register_user_type(layer_type, only_tensors=True, mutation_fields=("device", "dtype", "is_initialized"))
+
+
+def _decode_dispatch(locator: Locator, cache: Any) -> AdapterDispatch | None:
+    """Check plain initialized layers and read their live layout and ranks in one pass.
+
+    The registration predicate has already checked layer types and offloading.
+    Defer to ordinary traversal for lazy layers, extra fields or custom containers
+    so graph selection sees every additional tensor and nested adapter.
+
+    Args:
+        locator: Absolute path to the cache input.
+        cache: A plain Transformers dynamic cache.
+
+    Returns:
+        The complete graph identity for this cache, or None to request full traversal.
+    """
+    if type(cache.layers) is not list or vars(cache).keys() != _CACHE_FIELDS or cache.offloading is not False:
+        return None
+    if Locator.is_ignored(cache.layers) or Locator.get_input_adapter(cache.layers) is not None:
+        return None
+
+    groups: dict[int, int] = {}
+    layout = []
+    ranks = []
+    for layer in cache.layers:
+        if Locator.is_ignored(layer) or Locator.get_input_adapter(layer) is not None:
+            return None
+        if layer.is_initialized is not True or not _LAYER_FIELDS.issuperset(vars(layer)):
+            return None
+        if type(layer.keys) is not torch.Tensor or type(layer.values) is not torch.Tensor:
+            return None
+        if not isinstance(getattr(layer, "device", None), torch.device):
+            return None
+        dtype = getattr(layer, "dtype", None)
+        if dtype is not None and not isinstance(dtype, torch.dtype):
+            return None
+        layout.append(_layer_group(layer, groups))
+        ranks.extend((layer.keys.ndim, layer.values.ndim))
+    return _dispatch_key(locator, cache.layer_class_to_replicate is not None, tuple(layout), tuple(ranks))
+
+
+@lru_cache(maxsize=128)
+def _dispatch_key(
+    locator: Locator, has_factory: bool, layout: tuple[str | int, ...], ranks: tuple[int, ...]
+) -> AdapterDispatch:
+    """Reuse the unordered rules and ranked paths across compatible decode steps.
+
+    Args:
+        locator: Absolute path to the cache input.
+        has_factory: Whether the cache can create more layers.
+        layout: Layer states and shared length groups, independent of concrete lengths.
+        ranks: Live key and value ranks in layer order.
+
+    Returns:
+        Immutable matching data without references to live tensors or cache objects.
+    """
+    rules = _tensor_rules(locator, layout)
+    paths = frozenset((rule.locator, rank) for rule, rank in zip(rules, ranks, strict=True))
+    return AdapterDispatch((has_factory, layout), frozenset(rules), paths)
+
+
+def _layer_group(layer: Any, groups: dict[int, int]) -> str | int:
+    """Classify a layer identically for recording and dispatch.
+
+    Args:
+        layer: Dynamic cache layer to inspect.
+        groups: Length groups in order of first appearance.
+
+    Returns:
+        A shared sequence group or the layer's initialization state.
+    """
+    length = layer.get_seq_length()
+    if length:
+        return groups.setdefault(length, len(groups))
+    return "empty" if layer.is_initialized else "lazy"
 
 
 def _describe(locator: Locator, cache: Any) -> tuple[StructureData, tuple[TensorInputRule, ...]]:
@@ -58,12 +146,7 @@ def _describe(locator: Locator, cache: Any) -> tuple[StructureData, tuple[Tensor
         The cache structure key and tensor layout rules for initialized layers.
     """
     group_by_length: dict[int, int] = {}
-    layers: list[str | int] = []
-    for layer in cache.layers:
-        length = layer.get_seq_length()
-        group = group_by_length.setdefault(length, len(group_by_length)) if length else None
-        layers.append(group if group is not None else ("empty" if layer.is_initialized else "lazy"))
-    layout = tuple(layers)
+    layout = tuple(_layer_group(layer, group_by_length) for layer in cache.layers)
     return (cache.layer_class_to_replicate is not None, layout), _tensor_rules(locator, layout)
 
 
