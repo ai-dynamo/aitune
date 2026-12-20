@@ -64,7 +64,7 @@ class GraphKey:
 
     phase: InputPhase | None
     container_types: frozenset[tuple[Locator, type]]
-    structures: frozenset[InputStructure]
+    structures: frozenset[tuple[Locator, str, StructureData, frozenset[TensorInputRule]]]
     tensor_ranks: frozenset[tuple[Locator, int]]
     other_data: dict[Locator, Any]
 
@@ -107,7 +107,7 @@ class GraphKey:
         return cls(
             phase,
             frozenset(container_types),
-            frozenset(structures),
+            _input_structure_key(structures),
             frozenset(ranks) if phase is None or structures else frozenset(),
             other,
         )
@@ -334,7 +334,7 @@ class SampleMetadata:
         """
         if self._cached_graph_key is not None:
             return self._cached_graph_key
-        structures = frozenset(self.input_structures)
+        structures = _input_structure_key(self.input_structures)
         ranks = ((locator, len(spec.shape)) for locator, spec in self._tensor_data)
         key = GraphKey(
             self._llm_phase,
@@ -849,6 +849,22 @@ def batch_tensor(tensor: torch.Tensor, tensor_spec: TensorSpec, batch_size: int)
             repeat_indices[axis] = effective_batch_size
             tensor = tensor.repeat(repeat_indices)
     return tensor
+
+
+def _input_structure_key(
+    structures: InputStructures,
+) -> frozenset[tuple[Locator, str, StructureData, frozenset[TensorInputRule]]]:
+    """Compare adapter rules by path and content while preserving their recorded order for replay.
+
+    Args:
+        structures: Adapter descriptions in traversal order.
+
+    Returns:
+        An order-independent key that preserves each adapter's structure and complete rules.
+    """
+    if not structures:
+        return frozenset()
+    return frozenset((locator, name, structure, frozenset(rules)) for locator, name, structure, rules in structures)
 
 
 def _index_input_tensor_rules(structures: InputStructures) -> dict[Locator, tuple[TensorInputRule, int]]:
