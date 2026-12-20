@@ -344,6 +344,17 @@ profiling uses a logical batch size of 1. Strategies that profile shape boundari
 across their recorded bounds. Maximum-batch discovery, when enabled, is a separate step that can extend
 the upper bound before profiling. Torch Export selects its example batch from the same shared range, so a scaled
 input stays within its physical bounds during both export and profiling.
+
+For each shape boundary, the three profiling strategies prefer a stored call that matches all
+input shapes. They ignore batch axes when a separate batch sweep handles them. This keeps a
+decode token and its position paired with the corresponding cache history. If no stored call
+matches a boundary, AITune resizes the first call to that shape.
+
+By default, AITune stores one call per graph. To retain both ends of a growing cache, set
+[`config.max_num_samples_stored`](../aot_tuning.md#global-configuration) before recording to cover the
+decode calls. For example, generating 32 tokens with one prefill prediction takes 31 decode
+calls. Retaining more calls increases disk use and can lengthen backend warmup.
+
 `OneBackendStrategy` and `FirstWinsStrategy` use the upper bound of that same range for their eager and candidate
 performance-validation measurements. Without detected batch axes, validation uses the recorded sample unchanged.
 

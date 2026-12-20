@@ -50,3 +50,39 @@ The smaller functional test compares logits and each layer's keys and values wit
 incremental decoding. It also checks each greedy prediction against eager attention over
 the complete prefix. Run it independently with
 `python -m pytest -q tests/functional_ci/test_transformers_dynamic_cache.py -k autoregressive_decode`.
+
+## OLMoE on a local GPU worker
+
+To investigate the ranking difference in [pipeline 92030154](https://gitlab-master.nvidia.com/dl/JoC/bermuda/aitune-workloads/-/pipelines/92030154),
+mount an `allenai/OLMoE-1B-7B-0924` snapshot on a BF16 CUDA worker. Use Transformers 5.15.1
+and the same GPU and PyTorch build as the workload when comparing absolute timings.
+The test skips without the environment variable and never downloads weights.
+
+```bash
+export AITUNE_OLMOE_CHECKPOINT=/path/to/local/snapshot
+python -m pytest -q -s -n 0 tests/benchmarks/generation/test_olmoe_decode.py \
+    -o junit_family=legacy --junitxml=olmoe-results.xml
+```
+
+All six cases use batch one, a 128-token prompt of ones, dynamic caching and JIT prefill.
+Compare forced JIT and AOT decode at the same generation length, then check the automatic
+Inductor choice in `decode_backend` and the candidate measurements in `decode_profiles`.
+The original workload also considered TensorRT candidates. This comparison isolates Inductor.
+Each case retains all 31 or 63 decode calls during tuning so both shape boundaries have real
+inputs. This uses more disk space and can increase warmup time compared with the default
+one sample per graph. The separate `resized_last` measurement still uses only the first call.
+
+- `eager` and `tuned` measure complete greedy generation in ms per request. Check
+  `matches_eager_tokens` before comparing timings because different predictions may route
+  tokens to different experts.
+- `first`, `resized_last` and `recorded_last` measure single calls through the wrapper.
+  Compare the last two to check how much replacing a real history with resized inputs matters.
+- `independent` and `shared` replay the same 31 or 63 eager tokens in order, measured in ms
+  per step. The first uses a separate recorded cache per call. The second grows one cache.
+  Compare each with its `_synchronized` counterpart to isolate per-step CUDA waits.
+  Input copies happen outside the timer. Replay excludes greedy token selection.
+
+The CPU check runs separately with
+`python -m pytest -q tests/unit/torch/integrations/test_transformers.py -k decode_profiling`.
+It retains both calls for the growing case and checks that profiling pairs the longer cache
+with the second token and position. Run the GPU benchmark to assess the effect on backend ranking.
