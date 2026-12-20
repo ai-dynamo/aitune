@@ -455,6 +455,18 @@ All calls matched to one graph must have the same structural effect.
 The [Transformers DynamicCache adapter](../../../aitune/torch/integrations/transformers/dynamic_cache.py) uses the same API.
 It records layer readiness, groups populated tensors by shared length, and creates missing layers on replay.
 
+Some Transformers text encoders create a `DynamicCache` during eager execution and skip creation
+during legacy ONNX tracing. If tracing omits a recorded `past_key_values` or `cache` output,
+AITune raises `AITuneUserInputError`. AITune leaves the original call unchanged because an encoder
+can behave differently when the caller supplies an empty cache.
+
+Try Dynamo export (`use_dynamo=True`). If you need legacy tracing and your model accepts a
+caller-owned cache, compare the hidden states and cache contents of both calls in eager mode
+before tuning. If they agree, supply the cache explicitly during both recording and inference.
+For example, start each independent sequence with `cache = DynamicCache(config=model.config)`,
+call `model(input_ids, past_key_values=cache, use_cache=True)`, and reuse that cache for later
+tokens in the same sequence.
+
 For plain initialized layers, the DynamicCache adapter checks the current layer layout and
 key and value ranks together. It reuses the matching rules while these stay compatible as
 the sequence grows. The optional `dispatch` callback must produce the same structure, rules

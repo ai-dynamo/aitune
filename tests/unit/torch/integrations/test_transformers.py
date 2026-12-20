@@ -7,14 +7,16 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock
 
+import onnxruntime as ort
 import pytest
 import torch
 import torch.nn as nn
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.backend.backend import Backend
 from aitune.torch.config import AITuneConfig, config
 from aitune.torch.dynamic_shapes import DynamicDim
-from aitune.torch.libs.exporting import TorchExporter
+from aitune.torch.libs.exporting import ONNXExporter, TorchExporter
 from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
 from aitune.torch.module.forward_effects_spec import InputMutationKind
 from aitune.torch.module.forward_signature import ForwardSignature
@@ -29,6 +31,8 @@ transformers = pytest.importorskip("transformers")
 from transformers import DynamicCache, DynamicLayer, EncoderDecoderCache, StaticCache, StaticLayer  # noqa: E402
 from transformers.models.llama import LlamaConfig  # noqa: E402
 from transformers.models.whisper import WhisperConfig  # noqa: E402
+
+from tests.toy_models.cache_encoder import CacheEncoder  # noqa: E402
 
 
 @pytest.mark.skipif(not config.enable_transformers_integration, reason="Transformers integration is disabled")
@@ -62,6 +66,90 @@ def dynamic_cache_5():
     """Require the Transformers 5 cache integration for these tests."""
     if not transformers.__version__.startswith("5.") or not config.enable_transformers_integration:
         pytest.skip("Requires the Transformers 5 dynamic cache integration")
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
+@pytest.mark.parametrize("explicit_none", [False, True], ids=["omitted", "explicit-none"])
+def test_legacy_onnx_rejects_missing_implicit_cache(tmp_path: Path, explicit_none: bool):
+    """Report the missing cache without changing how the application calls the encoder.
+
+    Args:
+        tmp_path: Destination for the attempted legacy export.
+        explicit_none: Pass None positionally instead of omitting the cache argument.
+    """
+    model = CacheEncoder().eval()
+    value = torch.ones(1, 3, 4)
+    args = (value, None) if explicit_none else (value,)
+    sample = (args, {})
+    graph = make_recorded_graph_spec(model, sample)
+    path = tmp_path / "encoder.onnx"
+
+    with pytest.raises(AITuneUserInputError, match="omitted recorded output '(past_key_values|cache)'") as error:
+        ONNXExporter(path, use_dynamo=False, opset_version=17).export(model, sample, graph)
+    assert "use_dynamo=True" in str(error.value)
+    assert "explicit" in str(error.value)
+    assert not path.exists()
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
+@pytest.mark.parametrize(
+    ("cache_mode", "use_dynamo"),
+    [
+        pytest.param("implicit", True, id="implicit-dynamo"),
+        pytest.param("supplied", False, id="supplied"),
+        pytest.param("disabled", False, id="disabled"),
+    ],
+)
+def test_onnx_cache_outputs(tmp_path: Path, cache_mode: str, use_dynamo: bool):
+    """Run the exported encoder on fresh tokens and consume its reconstructed cache.
+
+    Args:
+        tmp_path: Destination for the ONNX model.
+        cache_mode: Omit the cache, supply one explicitly, or disable caching.
+        use_dynamo: Select Dynamo or legacy ONNX tracing.
+    """
+    model = CacheEncoder().eval()
+    value = torch.ones(1, 3, 4)
+    kwargs: dict[str, DynamicCache | bool] = {}
+    if cache_mode == "supplied":
+        kwargs["past_key_values"] = DynamicCache()
+    elif cache_mode == "disabled":
+        kwargs["use_cache"] = False
+    recorder = RecordingModule(model, "encoder", cache_dir_resolver=lambda: tmp_path)
+    recorder(value, **deepcopy(kwargs))
+    (recorded,) = recorder.graph_specs
+    (sample,) = recorder.samples_for_graph_spec(recorded)
+    graph = GraphSpec.from_dict(recorded.to_dict())
+    exporter = ONNXExporter(tmp_path / "encoder.onnx", use_dynamo=use_dynamo, opset_version=None if use_dynamo else 17)
+    path = exporter.export(model, sample, graph)
+
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    tokens = torch.arange(value.numel(), dtype=value.dtype).reshape_as(value)
+    (input_name,) = graph.export_input_names.values()
+    outputs = session.run(list(graph.output_names()), {input_name: tokens.numpy()})
+    arguments = graph.forward_signature.normalize((tokens,), deepcopy(kwargs)).arguments
+    actual = graph.restore_outputs(tuple(torch.from_numpy(output) for output in outputs), arguments)
+    expected = model(tokens, **deepcopy(kwargs))
+    assert tuple(actual.keys()) == tuple(expected.keys())
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    if cache_mode == "disabled":
+        assert actual.past_key_values is None
+        return
+
+    cache = actual.past_key_values
+    assert isinstance(cache, DynamicCache)
+    if cache_mode == "supplied":
+        assert cache is arguments["past_key_values"]
+    reference = expected.past_key_values
+    assert isinstance(reference, DynamicCache)
+    next_token = torch.full((1, 1, 4), 5.0)
+    model(next_token, cache)
+    model(next_token, reference)
+    assert cache.get_seq_length() == 4
+    layer, eager_layer = cache.layers[0], reference.layers[0]
+    assert isinstance(layer, DynamicLayer) and isinstance(eager_layer, DynamicLayer)
+    torch.testing.assert_close(layer.keys, eager_layer.keys)
+    torch.testing.assert_close(layer.values, eager_layer.values)
 
 
 @pytest.mark.usefixtures("dynamic_cache_5")
