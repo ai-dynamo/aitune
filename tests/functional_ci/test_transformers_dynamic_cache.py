@@ -201,6 +201,7 @@ def test_legacy_onnx_explicit_cache_outputs(device: torch.device) -> None:
         assert output.past_key_values is cache
         layer = cache.layers[0]
         assert isinstance(layer, DynamicLayer)
+        assert layer.keys is not None and layer.values is not None
         return output.last_hidden_state, layer.keys, layer.values
 
     try:
@@ -334,7 +335,6 @@ def _assert_pinned_backends(tuned: object, backend: Backend) -> None:
             assert_onnx_provider_active(selected)
 
 
-@torch.no_grad()
 def _check_updates(model: Callable, device: torch.device, tolerance: Tolerance, cache_state: str) -> None:
     """Compare interleaved caller caches with eager inference.
 
@@ -345,19 +345,38 @@ def _check_updates(model: Callable, device: torch.device, tolerance: Tolerance, 
         cache_state: Initial cache state for each caller.
     """
     reference = DynamicCacheModel(device).eval()
-    caches = [_make_cache(device, cache_state) for _ in range(2)]
-    reference_caches = [_make_cache(device, cache_state) for _ in caches]
-    token = _input(device)
+    assert_matches_eager(
+        lambda value: _run_updates(model, value, cache_state),
+        lambda value: _run_updates(reference, value, cache_state),
+        device,
+        tolerance,
+        batch_sizes=(1,),
+    )
+
+
+def _run_updates(model: Callable, value: torch.Tensor, cache_state: str) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    """Run interleaved prefill and decode calls with independent caches.
+
+    Args:
+        model: Tuned or eager model.
+        value: Seeded input batch from the shared eager comparison.
+        cache_state: Initial cache state for each caller.
+
+    Returns:
+        Key and value snapshots after each call and after both callers finish each step.
+    """
+    caches = [_make_cache(value.device, cache_state) for _ in range(2)]
+    token = value[:, None, None, :HEAD_DIM]
+    snapshots = []
     for step in range(DECODE_STEPS + 1):
-        for index, (cache, reference_cache) in enumerate(zip(caches, reference_caches, strict=True)):
-            value = token * (index + step + 1)
+        for index, cache in enumerate(caches):
+            current = token * (index + step + 1)
             if step == 0:
-                value = value.expand(-1, -1, 2, -1)
+                current = current.expand(-1, -1, 2, -1)
             previous_layer = cache.layers[0] if cache.layers else None
             assert previous_layer is None or isinstance(previous_layer, DynamicLayer)
             previous_keys = previous_layer.keys if previous_layer is not None else None
-            expected_keys, expected_values, _ = reference(value, reference_cache)
-            keys, values, returned_cache = model(value, cache)
+            keys, values, returned_cache = model(current, cache)
             assert returned_cache is cache
             assert cache.get_seq_length() == step + 2
             layer = cache.layers[0]
@@ -365,11 +384,14 @@ def _check_updates(model: Callable, device: torch.device, tolerance: Tolerance, 
             if previous_layer is not None:
                 assert layer is previous_layer
             assert keys is layer.keys and values is layer.values
+            assert keys is not None and values is not None
             assert keys is not previous_keys
-            tolerance.assert_close(keys, expected_keys)
-            tolerance.assert_close(values, expected_values)
-        for cache, reference_cache in zip(caches, reference_caches, strict=True):
-            actual_layer, reference_layer = cache.layers[0], reference_cache.layers[0]
-            assert isinstance(actual_layer, DynamicLayer)
-            assert isinstance(reference_layer, DynamicLayer)
-            tolerance.assert_close(actual_layer.keys, reference_layer.keys)
+            # A backend may reuse output buffers on the next call.
+            snapshots.append((keys.clone(), values.clone()))
+        # Re-read both caches to catch one caller overwriting the other's state.
+        for cache in caches:
+            layer = cache.layers[0]
+            assert isinstance(layer, DynamicLayer)
+            assert layer.keys is not None and layer.values is not None
+            snapshots.append((layer.keys.clone(), layer.values.clone()))
+    return snapshots

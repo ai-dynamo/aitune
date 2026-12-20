@@ -10,7 +10,7 @@ fills prepared leaf positions and asks PyTree to rebuild the containers around t
 
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import torch
 from torch.utils import _pytree
@@ -198,8 +198,9 @@ class OutputReconstruction:
         output = _pytree.tree_unflatten(leaves, self._tree_spec)
         for locator, mapping in self._ordered_mappings:
             values = locator.get_value(output)
-            if not isinstance(values, dict):
-                raise TypeError(f"Prepared ordered mapping at {locator} requires a dictionary.")
+            if TYPE_CHECKING:
+                # Preparation replaces every ordered mapping with a plain dict in the PyTree.
+                assert isinstance(values, dict)  # noqa: S101
             output = locator.set_value(output, mapping.rebuild(values))
         return output
 
