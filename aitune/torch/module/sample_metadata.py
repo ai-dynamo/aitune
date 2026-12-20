@@ -16,7 +16,7 @@ from tabulate import tabulate
 
 from aitune.exceptions import AITuneUserInputError
 from aitune.global_context import BATCH_SIZE_KEY, global_context
-from aitune.torch.module.locator import Locator, ObjectType, StructureData, TensorInputRule
+from aitune.torch.module.locator import AdapterDispatch, Locator, ObjectType, StructureData, TensorInputRule
 from aitune.torch.module.tensor_spec import InfoLevel, TensorSpec
 from aitune.utils.serialization import json_serialize
 
@@ -64,7 +64,7 @@ class GraphKey:
 
     phase: InputPhase | None
     container_types: frozenset[tuple[Locator, type]]
-    structures: frozenset[InputStructure]
+    structures: frozenset[tuple[Locator, str, StructureData, frozenset[TensorInputRule]]]
     tensor_ranks: frozenset[tuple[Locator, int]]
     other_data: dict[Locator, Any]
 
@@ -88,9 +88,9 @@ class GraphKey:
         Returns:
             The same key as full recording, without creating shape specifications.
         """
-        adapter_tensors: dict[Locator, tuple[torch.Tensor, ...]] = {}
+        adapter_keys: dict[Locator, tuple[str, AdapterDispatch]] = {}
         containers: list[tuple[Locator, object]] = []
-        leaves = Locator.find_leaves(inputs, containers=containers, adapter_tensors=adapter_tensors)
+        leaves = Locator.find_leaves(inputs, containers=containers, adapter_keys=adapter_keys)
         ranks = []
         other = {}
         for locator, value in leaves:
@@ -98,28 +98,27 @@ class GraphKey:
                 ranks.append((locator, value.ndim))
             elif strict:
                 other[locator] = value
-        structures, container_types = _input_structure(containers)
-        for locator, _, _, rules in structures:
-            tensors = adapter_tensors.get(locator)
-            if tensors is not None:
-                ranks.extend((rule.locator, tensor.ndim) for rule, tensor in zip(rules, tensors, strict=True))
+        descriptions, container_types = _input_structure(containers, adapter_keys)
+        structures = _input_structure_key(descriptions)
         phase = SampleMetadata.detect_phase(inputs)
-        return cls(
-            phase,
-            frozenset(container_types),
-            frozenset(structures),
-            frozenset(ranks) if phase is None or structures else frozenset(),
-            other,
-        )
+        tensor_ranks = frozenset(ranks) if phase is None or structures or adapter_keys else frozenset()
+        if adapter_keys:
+            structures = structures.union(
+                (locator, name, key.structure, key.rules) for locator, (name, key) in adapter_keys.items()
+            )
+            tensor_ranks = tensor_ranks.union(*(key.ranks for _, key in adapter_keys.values()))
+        return cls(phase, frozenset(container_types), structures, tensor_ranks, other)
 
 
 def _input_structure(
     containers: list[tuple[Locator, object]],
+    adapter_keys: dict[Locator, tuple[str, AdapterDispatch]] | None = None,
 ) -> tuple[InputStructures, tuple[tuple[Locator, type], ...]]:
     """Identify adapter layouts and container subclasses in traversal order.
 
     Args:
         containers: Container paths and live values visited by the leaf walk.
+        adapter_keys: Skip adapters that already supplied their complete dispatch keys.
 
     Returns:
         Adapter descriptions and concrete container types for graph selection.
@@ -130,7 +129,7 @@ def _input_structure(
         if isinstance(value, (list, dict, UserDict)) and type(value) not in (list, dict, UserDict):
             container_types.append((locator, type(value)))
         adapter = Locator.get_input_adapter(value)
-        if adapter is not None:
+        if adapter is not None and (not adapter_keys or locator not in adapter_keys):
             structure, rules = adapter.describe(locator, value)
             structures.append((locator, adapter.name, structure, rules))
     return tuple(structures), tuple(container_types)
@@ -334,7 +333,7 @@ class SampleMetadata:
         """
         if self._cached_graph_key is not None:
             return self._cached_graph_key
-        structures = frozenset(self.input_structures)
+        structures = _input_structure_key(self.input_structures)
         ranks = ((locator, len(spec.shape)) for locator, spec in self._tensor_data)
         key = GraphKey(
             self._llm_phase,
@@ -849,6 +848,22 @@ def batch_tensor(tensor: torch.Tensor, tensor_spec: TensorSpec, batch_size: int)
             repeat_indices[axis] = effective_batch_size
             tensor = tensor.repeat(repeat_indices)
     return tensor
+
+
+def _input_structure_key(
+    structures: InputStructures,
+) -> frozenset[tuple[Locator, str, StructureData, frozenset[TensorInputRule]]]:
+    """Compare adapter rules by path and content while preserving their recorded order for replay.
+
+    Args:
+        structures: Adapter descriptions in traversal order.
+
+    Returns:
+        An order-independent key that preserves each adapter's structure and complete rules.
+    """
+    if not structures:
+        return frozenset()
+    return frozenset((locator, name, structure, frozenset(rules)) for locator, name, structure, rules in structures)
 
 
 def _index_input_tensor_rules(structures: InputStructures) -> dict[Locator, tuple[TensorInputRule, int]]:

@@ -367,6 +367,33 @@ def test_dispatch_checks_live_cache_ranks_and_unexpected_tensor_fields():
 
 
 @pytest.mark.usefixtures("dynamic_cache_5")
+def test_dispatch_distinguishes_rank_changes_at_the_same_cache_length():
+    """Select the recorded graph for each key and value rank after checkpoint reload."""
+    cache = DynamicCache()
+    value = torch.ones(1, 2, 3, 4)
+    for index in range(2):
+        cache.update(value, value, index)
+    layer = cache.layers[1]
+    assert isinstance(layer, DynamicLayer)
+    backends: OrderedDict[SampleMetadata, Backend] = OrderedDict()
+    for field in ("keys", "values"):
+        setattr(layer, field, value.unsqueeze(0))
+        metadata = SampleMetadata.from_inputs({"cache": cache}, strict=True)
+        backend = Mock(spec=Backend)
+        backend.infer.return_value = field
+        backends[SampleMetadata.from_dict(metadata.to_dict())] = backend
+        setattr(layer, field, value)
+
+    tuned = TunedModule(backends, "decoder", ForwardSignature.from_callable(lambda cache: None))
+    for field in ("keys", "values", "keys"):
+        setattr(layer, field, value.unsqueeze(0))
+        assert tuned(cache) == field
+        setattr(layer, field, value)
+    with pytest.raises(RuntimeError, match="No backend found"):
+        tuned(cache)
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
 def test_dynamic_cache_recording_applies_explicit_bounds_to_both_kv_inputs(tmp_path: Path):
     """Verify explicit sequence bounds apply to both key and value tensors.
 

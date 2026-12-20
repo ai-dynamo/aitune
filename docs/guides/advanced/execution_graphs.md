@@ -467,9 +467,12 @@ For example, start each independent sequence with `cache = DynamicCache(config=m
 call `model(input_ids, past_key_values=cache, use_cache=True)`, and reuse that cache for later
 tokens in the same sequence.
 
-For plain initialized layers, the adapter's optional `tensor_values` callback reads keys and values
-directly during graph matching. It must return every visible tensor in the same order as the rules
-from `describe`. Return `None` if additional state or nested containers require ordinary traversal.
+For plain initialized layers, the DynamicCache adapter checks the current layer layout and
+key and value ranks together. It reuses the matching rules while these stay compatible as
+the sequence grows. The optional `dispatch` callback must produce the same structure, rules
+and tensor ranks as full recording. Custom adapters can also supply `tensor_values` to return
+all visible tensors in the same order as the rules from `describe`. Either callback should
+return `None` if additional state or nested containers require ordinary traversal.
 Recording still inspects the full input structure to capture shapes and mutations.
 
 See [`test_input_adapter.py`](../../../tests/unit/torch/module/test_input_adapter.py) for a `FeatureHistory`

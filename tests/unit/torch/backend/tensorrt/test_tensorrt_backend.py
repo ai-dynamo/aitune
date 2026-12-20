@@ -582,20 +582,20 @@ def test_tensorrt_backend_prepare_inputs(mocker):
     args, kwargs = (test_tensor,), {}
     sample = (args, kwargs)
     backend._engine_info.input_names = [x_name]
-    backend._graph_spec = make_graph_spec(_single_input, sample, sample)
+    graph_spec = make_graph_spec(_single_input, sample, sample)
 
-    arguments = backend._graph_spec.forward_signature.normalize((test_tensor,), {}).arguments
-    prepared_inputs = backend._prepare_inputs(arguments)
+    arguments = graph_spec.forward_signature.normalize((test_tensor,), {}).arguments
+    prepared_inputs = backend._prepare_inputs(arguments, graph_spec)
     assert torch.equal(prepared_inputs[x_name], test_tensor)
 
     # case 2: single kwarg only
     args, kwargs = (), {"x": test_tensor}
     sample = (args, kwargs)
     backend._engine_info.input_names = [x_name]
-    backend._graph_spec = make_graph_spec(_single_input, sample, sample)
+    graph_spec = make_graph_spec(_single_input, sample, sample)
 
-    arguments = backend._graph_spec.forward_signature.normalize((), {"x": test_tensor}).arguments
-    prepared_inputs = backend._prepare_inputs(arguments)
+    arguments = graph_spec.forward_signature.normalize((), {"x": test_tensor}).arguments
+    prepared_inputs = backend._prepare_inputs(arguments, graph_spec)
     assert torch.equal(prepared_inputs[x_name], test_tensor)
 
     # case 3: single arg and single kwarg
@@ -603,10 +603,10 @@ def test_tensorrt_backend_prepare_inputs(mocker):
     sample = (args, kwargs)
     arg_name = format_tensor_name("arg", "input")
     backend._engine_info.input_names = [arg_name, x_name]
-    backend._graph_spec = make_graph_spec(_two_inputs, sample, sample)
+    graph_spec = make_graph_spec(_two_inputs, sample, sample)
 
-    arguments = backend._graph_spec.forward_signature.normalize((test_tensor,), {"x": test_tensor}).arguments
-    prepared_inputs = backend._prepare_inputs(arguments)
+    arguments = graph_spec.forward_signature.normalize((test_tensor,), {"x": test_tensor}).arguments
+    prepared_inputs = backend._prepare_inputs(arguments, graph_spec)
     assert torch.equal(prepared_inputs[arg_name], test_tensor)
     assert torch.equal(prepared_inputs[x_name], test_tensor)
 
