@@ -25,6 +25,20 @@ environment details; no latency thresholds are enforced.
 
 CI runs the **Microbenchmarks** job and uploads the `microbenchmark-results` artifact.
 
+## Forward and hook replacement
+
+Run the [wrapper benchmark](torch/module/test_forward_hook_replacement.py) separately with
+
+```bash
+python -m pytest -q -s -n 0 tests/benchmarks/micro/torch/module/test_forward_hook_replacement.py
+```
+
+`replace_forward_and_hooks` measures one round trip from the AITune proxy to the original
+forward method and back, including saving, clearing and restoring the hook dictionaries.
+The timer excludes hook callbacks, graph matching, model execution and backend dispatch.
+Use the no-hook case to measure the fixed cost. Compare it with one and eight pairs of
+pre-forward and forward hooks under the same garbage collection setting.
+
 ## Cache overhead
 
 Run just the [cache cases](torch/module/test_cache_overhead.py) with
