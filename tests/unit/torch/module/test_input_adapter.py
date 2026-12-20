@@ -20,7 +20,7 @@ from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
 from aitune.torch.module.recording_module import RecordingModule
-from aitune.torch.module.sample_metadata import SampleMetadata
+from aitune.torch.module.sample_metadata import GraphKey, SampleMetadata
 from tests.utilities.helpers import make_graph_spec, update_input_spec
 
 
@@ -118,6 +118,22 @@ def feature_history_adapter():
     )
     try:
         yield
+    finally:
+        Locator.unregister_user_type(FeatureHistory)
+
+
+def test_tensor_values_dispatch_matches_recording_with_nested_inputs():
+    """Combine a custom tensor shortcut with ordinary traversal and strict arguments."""
+    history = FeatureHistory()
+    history.streams = [torch.ones(1, 2, 4), torch.ones(1, 2, 4)]
+    adapter = InputAdapter("example.feature-history.v1", _describe, tensor_values=lambda item: tuple(item.streams))
+    Locator.register_user_type(FeatureHistory, only_tensors=True, input_adapter=adapter)
+    try:
+        inputs = {"payload": {"history": history, "token": torch.ones(1)}, "mode": "decode"}
+        recorded = SampleMetadata.from_inputs(inputs, strict=True)
+        assert GraphKey.from_inputs(inputs, strict=True) == recorded.graph_key
+        history.streams[1] = torch.ones(1, 2, 4, 1)
+        assert GraphKey.from_inputs(inputs, strict=True) != recorded.graph_key
     finally:
         Locator.unregister_user_type(FeatureHistory)
 
