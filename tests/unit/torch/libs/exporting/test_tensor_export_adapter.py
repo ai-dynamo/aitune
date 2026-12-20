@@ -5,8 +5,10 @@
 import copy
 import functools
 from abc import ABC, abstractmethod
+from collections import OrderedDict, UserDict, namedtuple
 from dataclasses import dataclass
 
+import numpy as np
 import pytest
 import torch
 
@@ -51,6 +53,29 @@ class ExportState:
 
     bias: torch.Tensor
     counts: list[int]
+
+
+@dataclass
+class PayloadState:
+    """Input wrapper for a nested payload."""
+
+    payload: object
+
+
+class MappingStateModule(torch.nn.Module):
+    """Read a tensor from a nested mapping."""
+
+    def forward(self, x, state):
+        """Run the toy model with the recorded input structure.
+
+        Args:
+            x: Input tensor for the recorded call.
+            state: Caller-owned state updated in place.
+
+        Returns:
+            Model output for the current inputs.
+        """
+        return x + state.payload["bias"]
 
 
 class AbstractExportState(ABC):
@@ -298,8 +323,18 @@ def test_adapter_appends_mutated_tensor_state_to_graph_outputs():
     )
 
 
-def test_adapter_restores_dataclass_inherited_slot_values():
-    """Keep inherited non-field slots when rebuilding a dataclass input."""
+def test_adapter_reconstructs_ordered_mapping_nested_in_dataclass():
+    """Rebuild an ordered mapping inside a dataclass."""
+    x = torch.ones(2)
+    state = PayloadState(OrderedDict(bias=torch.full((2,), 3.0)))
+    adapter, _ = make_adapter(MappingStateModule(), ((x, state), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
+
+
+def test_adapter_preserves_slots_inherited_by_dataclass():
+    """Preserve slots inherited by a dataclass input."""
 
     class SlottedState:
         __slots__ = ("scale",)
@@ -309,23 +344,306 @@ def test_adapter_restores_dataclass_inherited_slot_values():
         bias: torch.Tensor
 
         def __post_init__(self):
-            """Initialize state stored outside the dataclass fields."""
+            """Initialize tensor state stored by the base class."""
             self.scale = 2
 
     class ReadState(torch.nn.Module):
         def forward(self, x, state):
-            """Read both dataclass fields and inherited slots.
+            """Run the toy model with the recorded input structure.
 
             Args:
-                x: Input tensor.
-                state: Structured input containing bias and scale.
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
 
             Returns:
-                The scaled input plus the current bias.
+                Model output for the current inputs.
             """
             return x * state.scale + state.bias
 
     x = torch.ones(2)
     adapter, _ = make_adapter(ReadState(), ((x, State(torch.zeros(2))), {}))
-    replacement = torch.full((2,), 5.0)
-    torch.testing.assert_close(adapter(x, replacement), (x * 2 + replacement,))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x * 2 + replacement_bias,))
+
+
+class StatelessScale(float):
+    """A scale with no storage for instance attributes."""
+
+    __slots__ = ()
+
+
+@pytest.mark.parametrize("scale", [np.float64(2.5), StatelessScale(2.5)], ids=["numpy", "empty-slots"])
+def test_adapter_preserves_stateless_scalar_subclasses(scale):
+    """Keep the recorded scalar type and value when rebuilding a dataclass.
+
+    Args:
+        scale: Scalar stored in the recorded state.
+    """
+
+    class ScaleInput(torch.nn.Module):
+        """Read a scalar from the reconstructed state."""
+
+        def forward(self, x, state):
+            """Apply the recorded scale to the current tensor.
+
+            Args:
+                x: Current input tensor.
+                state: Dataclass containing the scale.
+
+            Returns:
+                Scaled input tensor.
+            """
+            assert type(state.payload) is type(scale)
+            return x * float(state.payload)
+
+    adapter, _ = make_adapter(ScaleInput(), ((torch.ones(2), PayloadState(scale)), {}))
+    current = torch.tensor([2.0, 4.0])
+    torch.testing.assert_close(adapter(current), (current * 2.5,))
+
+
+@pytest.mark.parametrize("use_slots", [False, True], ids=["instance-dict", "inherited-slot"])
+def test_adapter_rejects_scalar_subclass_with_mutable_attributes_during_preparation(use_slots):
+    """Reject a scalar subclass with mutable instance state.
+
+    Args:
+        use_slots: Store the mutable history in an inherited slot or the instance dictionary.
+    """
+
+    class Count(int):
+        history: list[int]
+
+    class SlottedCount(float):
+        __slots__ = ("history",)
+        history: list[int]
+
+    class InheritedCount(SlottedCount):
+        __slots__ = ()
+
+    class ReadHistory(torch.nn.Module):
+        def forward(self, x, state):
+            """Run the toy model with the recorded input structure.
+
+            Args:
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            state.payload.history.append(1)
+            return x * len(state.payload.history)
+
+    count = InheritedCount(2) if use_slots else Count(2)
+    count.history = []
+    x = torch.ones(2)
+    with pytest.raises(AITuneUserInputError, match=r"Cannot reconstruct export input.*Count"):
+        make_adapter(ReadHistory(), ((x, PayloadState(count)), {}))
+    assert count.history == []
+
+
+def parse_decimal(value):
+    # A Python function exercises a different allocation path from the supported int class.
+    """Parse a decimal value through a standalone callable.
+
+    Args:
+        value: String containing decimal digits.
+
+    Returns:
+        The supplied value converted to an integer.
+    """
+    return int(value)
+
+
+@pytest.mark.parametrize("callback", [parse_decimal, functools.partial(int, base=10)], ids=["function", "partial"])
+def test_adapter_rejects_unsupported_callable_allocation_during_preparation(callback):
+    """Reject a callable that cannot be rebuilt before tracing.
+
+    Args:
+        callback: Callable stored in the recorded input.
+    """
+
+    class ReadCallback(torch.nn.Module):
+        def forward(self, x, state):
+            """Apply the callable stored on the input state.
+
+            Args:
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            return x * state.payload("2")
+
+    with pytest.raises(AITuneUserInputError, match=r"Cannot reconstruct export input"):
+        make_adapter(ReadCallback(), ((torch.ones(2), PayloadState(callback)), {}))
+
+
+def test_adapter_replaces_tensor_through_public_alias_of_private_container():
+    """Replace a tensor through an alias to a private container."""
+
+    class State:
+        def __init__(self, bias):
+            """Store the caller-provided bias tensor.
+
+            Args:
+                bias: Tensor used as the projected input bias.
+            """
+            self._cache = [bias]
+            self.cache = self._cache
+
+    class ReadCache(torch.nn.Module):
+        def forward(self, x, state):
+            """Read the tensor exposed through the cache alias.
+
+            Args:
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            if state._cache is not state.cache:
+                raise RuntimeError("Cache aliases must refer to the same list")
+            return x + state.cache[0]
+
+    Locator.register_user_type(State)
+    try:
+        x = torch.ones(2)
+        adapter, _ = make_adapter(ReadCache(), ((x, State(torch.zeros(2))), {}))
+        replacement_bias = torch.full((2,), 5.0)
+
+        torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
+    finally:
+        Locator.unregister_user_type(State)
+
+
+def test_adapter_preserves_additional_attributes_on_namedtuple_subclass():
+    """Restore extra attributes on a named tuple subclass."""
+
+    class Payload(namedtuple("Payload", "bias")):  # noqa: SLOT002 - Extra attributes require an instance dictionary.
+        scale: int
+
+    class ReadPayload(torch.nn.Module):
+        def forward(self, x, state):
+            """Run the toy model with the recorded input structure.
+
+            Args:
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            return x * state.payload.scale + state.payload.bias
+
+    payload = Payload(torch.zeros(2))
+    payload.scale = 2
+    x = torch.ones(2)
+    adapter, _ = make_adapter(ReadPayload(), ((x, PayloadState(payload)), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x * 2 + replacement_bias,))
+
+
+def test_adapter_replaces_tensor_in_user_dict_nested_in_dataclass():
+    """Replace a tensor in a UserDict nested in a dataclass."""
+    x = torch.ones(2)
+    state = PayloadState(UserDict(bias=torch.zeros(2)))
+    adapter, _ = make_adapter(MappingStateModule(), ((x, state), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
+
+
+def test_adapter_replaces_recorded_class_level_tensor_attribute():
+    """Replace a recorded tensor stored on the class."""
+
+    class State:
+        bias = torch.zeros(2)
+
+        def __init__(self):
+            """Store the caller-provided bias tensor."""
+            self.counts = [0]
+
+    Locator.register_user_type(State)
+    try:
+        x = torch.ones(2)
+        adapter, _ = make_adapter(StructuredStateModule(), ((x, State()), {}))
+        replacement_bias = torch.full((2,), 5.0)
+
+        torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias,))
+        torch.testing.assert_close(State.bias, torch.zeros(2))
+    finally:
+        Locator.unregister_user_type(State)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_adapter_distinguishes_user_dict_tensor_key_from_scalar_attribute(strict):
+    """Keep a tensor entry separate from an attribute with the same name.
+
+    Args:
+        strict: Whether to include non-tensor values in graph matching.
+    """
+
+    class ReadBias(torch.nn.Module):
+        def forward(self, x, state):
+            """Run the toy model with the recorded input structure.
+
+            Args:
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            return x + state.payload["bias"] * state.payload.bias
+
+    payload = UserDict(bias=torch.zeros(2))
+    vars(payload)["bias"] = 2
+    x = torch.ones(2)
+    adapter, _ = make_adapter(ReadBias(), ((x, PayloadState(payload)), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    torch.testing.assert_close(adapter(x, replacement_bias), (x + replacement_bias * 2,))
+    exported = torch.export.export(adapter, (x, replacement_bias), strict=strict).module()
+    torch.testing.assert_close(exported(x, replacement_bias), (x + replacement_bias * 2,))
+    assert vars(payload)["bias"] == 2
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_adapter_preserves_alias_to_user_dict_backing_dictionary(strict):
+    """Preserve identity of an alias to the UserDict backing dictionary.
+
+    Args:
+        strict: Whether to include non-tensor values in graph matching.
+    """
+
+    class UpdateBias(torch.nn.Module):
+        def forward(self, x, state):
+            """Replace the mapping tensor and read it through its alias.
+
+            Args:
+                x: Input tensor for the recorded call.
+                state: Caller-owned state updated in place.
+
+            Returns:
+                Model output for the current inputs.
+            """
+            state.payload["bias"] = state.payload["bias"] + x
+            return state.payload.alias["bias"]
+
+    payload = UserDict(bias=torch.zeros(2))
+    vars(payload)["alias"] = payload.data
+    x = torch.ones(2)
+    adapter, _ = make_adapter(UpdateBias(), ((x, PayloadState(payload)), {}))
+    replacement_bias = torch.full((2,), 5.0)
+
+    for _ in range(2):
+        torch.testing.assert_close(adapter(x, replacement_bias), (replacement_bias + x,))
+    exported = torch.export.export(adapter, (x, replacement_bias), strict=strict).module()
+    for _ in range(2):
+        torch.testing.assert_close(exported(x, replacement_bias), (replacement_bias + x,))
+    assert vars(payload)["alias"] is payload.data
+    torch.testing.assert_close(payload["bias"], torch.zeros(2))
