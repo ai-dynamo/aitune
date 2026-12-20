@@ -184,8 +184,12 @@ class ONNXExporter:
     @staticmethod
     def _create_dynamic_axes(graph_spec: GraphSpec) -> dict[str, list[int] | dict[int, str]]:
         """Create dynamic-axis rules for the legacy ONNX tracer."""
-        # Inferred axes use index lists; explicit definitions use axis-name dictionaries.
+        # Use index lists for fully inferred inputs and dictionaries for named dimensions.
         dynamic_axes: defaultdict[str, list[int] | dict[int, str]] = defaultdict(list)
+        # ONNX treats equal names as equal dimensions, even across different inputs.
+        reserved_names: set[str] = set()
+        for definition in graph_spec.dynamic_shapes.values():
+            reserved_names.update(dim.name for dim in definition if isinstance(dim, DynamicDim))
 
         for locator, tensor_spec in graph_spec.input_spec.tensor_data:
             input_name = graph_spec.export_input_names[locator]
@@ -200,11 +204,21 @@ class ONNXExporter:
                     dynamic_axes[input_name] = axes
                 continue
 
-            for axis, (min_size, max_size) in enumerate(
-                zip(tensor_spec.min_shape, tensor_spec.max_shape, strict=False)
-            ):
-                if min_size != max_size:
-                    cast(list[int], dynamic_axes[input_name]).append(axis)
+            bounds = zip(tensor_spec.min_shape, tensor_spec.max_shape, strict=False)
+            inferred_axes = [axis for axis, (minimum, maximum) in enumerate(bounds) if minimum != maximum]
+            shared = graph_spec.get_shared_input_dimension(locator)
+            if shared is not None:
+                # The tracer needs names for every dynamic axis on an input with a named shared axis.
+                shared_axis, dimension = shared
+                axes = {
+                    axis: _reserve_dimension_name(f"{input_name}_dim_{axis}", reserved_names)
+                    for axis in inferred_axes
+                    if axis != shared_axis
+                }
+                axes[shared_axis] = dimension.name
+                dynamic_axes[input_name] = axes
+            elif inferred_axes:
+                dynamic_axes[input_name] = inferred_axes
 
         for locator, tensor_spec in graph_spec.output_spec.tensor_data:
             for axis, (min_size, max_size) in enumerate(
@@ -239,6 +253,25 @@ class ONNXExporter:
             ):
                 if min_size != max_size:
                     dynamic_axes[state_name].append(axis)
+
+
+def _reserve_dimension_name(base: str, reserved: set[str]) -> str:
+    """Reserve a distinct ONNX symbol for an independently inferred axis.
+
+    Args:
+        base: Preferred name derived from the input name and axis.
+        reserved: Configured and previously generated names, updated in place.
+
+    Returns:
+        The base name with a numeric suffix only when needed.
+    """
+    name = base
+    suffix = 2
+    while name in reserved:
+        name = f"{base}_{suffix}"
+        suffix += 1
+    reserved.add(name)
+    return name
 
 
 def _name_optimized_graph_interface(model: ir.Model, input_names: list[str], output_names: list[str]) -> None:
