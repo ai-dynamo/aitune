@@ -184,10 +184,13 @@ def test_tensorrt_profiles_and_bindings_use_original_names(named_source, layout,
     backend._engine_info = SimpleNamespace(input_names=["input.1", "kwargs"])
     args, kwargs = _sample(layout, 2)
     arguments = graph.forward_signature.normalize(args, kwargs).arguments
-    inputs = backend._prepare_inputs(arguments)
-    torch.testing.assert_close(inputs["input.1"], torch.full((2, 3), 5.0))
-    torch.testing.assert_close(inputs["kwargs"], torch.ones(2, 3))
-    backend._output_allocator = SimpleNamespace(outputs={"output.1": inputs["input.1"] - inputs["kwargs"]})
+    inputs = backend._prepare_inputs(arguments, graph)
+    first, second = inputs["input.1"], inputs["kwargs"]
+    assert isinstance(first, torch.Tensor)
+    assert isinstance(second, torch.Tensor)
+    torch.testing.assert_close(first, torch.full((2, 3), 5.0))
+    torch.testing.assert_close(second, torch.ones(2, 3))
+    backend._output_allocator = SimpleNamespace(outputs={"output.1": first - second})
     torch.testing.assert_close(backend._prepare_outputs_for_return(arguments)["output.1"], torch.full((2, 3), 4.0))
 
 
