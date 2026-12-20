@@ -3,11 +3,13 @@
 """Locator for an object in a nested structure."""
 
 import dataclasses
+import inspect
 import itertools
-from collections import UserDict
+from collections import OrderedDict, UserDict
 from collections.abc import Generator, Iterable
 from enum import IntEnum
 from functools import cache, cached_property
+from types import MemberDescriptorType
 from typing import Any, ClassVar, cast
 
 import torch
@@ -169,6 +171,8 @@ class Locator:
                 parent_locator = Locator(self._access_path[:i], self._is_output)
                 return parent_locator.set_value(root, obj)
             return obj
+        elif not self._is_output and isinstance(obj, (dict, list, UserDict)):
+            self._store_input_item(obj, accessor, value)
         else:
             obj[accessor] = value  # type: ignore
         return root
@@ -181,6 +185,24 @@ class Locator:
         repeatedly rebuilding large or nested tuples, but adds Python overhead for small mutable containers.
         """
         return Locator._set_values_at_depth(obj, tuple(replacements), 0)
+
+    @staticmethod
+    def _store_input_item(container: dict | list | UserDict, key: int | str, value: object) -> None:
+        """Restore the stored value without running the module's assignment transformation twice.
+
+        Args:
+            container: Caller-owned input container.
+            key: Recorded item key or storage index.
+            value: Value after the original assignment.
+        """
+        storage = container.data if isinstance(container, UserDict) else container
+        if isinstance(storage, list):
+            list.__setitem__(storage, cast(int, key), value)
+        elif isinstance(storage, OrderedDict):
+            # OrderedDict also maintains a linked list of keys when forward adds an entry.
+            OrderedDict.__setitem__(storage, key, value)
+        else:
+            dict.__setitem__(storage, key, value)
 
     @staticmethod
     def _set_values_at_depth(
@@ -239,7 +261,7 @@ class Locator:
             yield idx, value, ObjectType.SEQUENCE
 
     @staticmethod
-    def _iter_dict(current: dict):
+    def _iter_dict(current: dict | UserDict):
         """Iterate over a dictionary.
 
         Args:
@@ -280,22 +302,77 @@ class Locator:
             yield field, value, ObjectType.USER_TYPE
 
     @staticmethod
+    def _iter_input_sequence(current: list | tuple):
+        """Visit input sequence entries and independently named instance attributes.
+
+        Args:
+            current: Input sequence.
+
+        Yields:
+            Entry and attribute access paths.
+        """
+        # Flattening reads by index. A list subclass may iterate in a different order.
+        items = list.__iter__(current) if isinstance(current, list) else current
+        for index, value in enumerate(items):
+            yield index, value, ObjectType.SEQUENCE
+        yield from Locator._iter_container_attributes(current)
+
+    @staticmethod
+    def _iter_input_mapping(current: dict | UserDict):
+        """Visit input mapping entries and independently named instance attributes.
+
+        Args:
+            current: Input mapping.
+
+        Yields:
+            Entry and attribute access paths.
+        """
+        yield from Locator._iter_dict(current)
+        yield from Locator._iter_container_attributes(current)
+
+    @staticmethod
+    def _iter_container_attributes(current: object):
+        """Visit public container state while retaining UserDict backing ownership.
+
+        Args:
+            current: Input container whose instance fields may affect forward.
+
+        Yields:
+            Public instance attributes using attribute access paths.
+        """
+        attributes = getattr(current, "__dict__", {})
+        slot_names = get_slot_names(type(current))
+        if slot_names:
+            attributes = dict(attributes)
+            for name in slot_names:
+                if not name.startswith("_") and hasattr(current, name):
+                    attributes[name] = getattr(current, name)
+        for name, value in attributes.items():
+            if name.startswith("_"):
+                continue
+            # Entries already expose the backing dictionary; aliases must not duplicate tensor inputs.
+            if isinstance(current, UserDict) and (name == "data" or value is current.data):
+                continue
+            yield name, value, ObjectType.USER_TYPE
+
+    @staticmethod
     @cache
-    def _get_iter_handler(obj_type):
+    def _get_iter_handler(obj_type, is_output: bool = False):
         """Get the iter handler for the given object type.
 
         The purpose of this is to cache lookups and speed up the find leaves operation.
 
         Args:
             obj_type: The object type to get the iter handler for.
+            is_output: Whether to retain output container traversal without input attributes.
 
         Returns:
             The iter handler for the given object type.
         """
         if issubclass(obj_type, list | tuple):
-            return Locator._iter_sequence
+            return Locator._iter_sequence if is_output else Locator._iter_input_sequence
         if issubclass(obj_type, dict | UserDict):
-            return Locator._iter_dict
+            return Locator._iter_dict if is_output else Locator._iter_input_mapping
         if dataclasses.is_dataclass(obj_type):
             return Locator._iter_dataclass
         if obj_type in Locator._user_types:
@@ -383,7 +460,7 @@ class Locator:
         if type(obj) in Locator._ignored_types:
             return
 
-        iter_handler = Locator._get_iter_handler(type(obj))
+        iter_handler = Locator._get_iter_handler(type(obj), is_output)
         if not iter_handler:
             # there is only a simple type that is not a container
             if not only_tensors or isinstance(obj, torch.Tensor):
@@ -393,28 +470,31 @@ class Locator:
         child_only_tensors = Locator._resolve_only_tensors(type(obj), only_tensors)
 
         mutation_fields = Locator._resolve_mutation_fields(type(obj)) if include_mutation_fields else frozenset()
-        stack = [(iter_handler(obj), child_only_tensors, mutation_fields)]
+        # Track only the active path. A sibling may legitimately reference the same container.
+        ancestors = {id(obj)}
+        stack = [(iter_handler(obj), child_only_tensors, mutation_fields, id(obj))]
         path = []
 
         while stack:
-            parent_iter, current_only_tensors, current_mutation_fields = stack[-1]
+            parent_iter, current_only_tensors, current_mutation_fields, parent_id = stack[-1]
             try:
                 # Get next child
                 accessor, value, obj_type = next(parent_iter)
 
-                if type(value) in Locator._ignored_types:
+                if type(value) in Locator._ignored_types or id(value) in ancestors:
                     continue
 
                 path.append((accessor, obj_type))
 
-                child_iter_handler = Locator._get_iter_handler(type(value))
+                child_iter_handler = Locator._get_iter_handler(type(value), is_output)
                 if child_iter_handler:
                     # It is a container, push to stack
                     next_only_tensors = Locator._resolve_only_tensors(type(value), current_only_tensors)
                     next_mutation_fields = (
                         Locator._resolve_mutation_fields(type(value)) if include_mutation_fields else frozenset()
                     )
-                    stack.append((child_iter_handler(value), next_only_tensors, next_mutation_fields))
+                    ancestors.add(id(value))
+                    stack.append((child_iter_handler(value), next_only_tensors, next_mutation_fields, id(value)))
                 else:
                     # It is a leaf
                     if (
@@ -427,6 +507,7 @@ class Locator:
 
             except StopIteration:
                 stack.pop()
+                ancestors.remove(parent_id)
                 if stack:
                     path.pop()
 
@@ -439,18 +520,27 @@ class Locator:
         Ignored objects are normally excluded. include_ignored yields their paths so mutation capture
         can record validation exclusions, but never traverses their contents.
         """
-        stack = [(Locator((), is_output), obj)]
+        ancestors: set[int] = set()
+        stack: list[tuple[Locator | None, object]] = [(Locator((), is_output), obj)]
         while stack:
             locator, value = stack.pop()
+            if locator is None:
+                ancestors.remove(id(value))
+                continue
+            if id(value) in ancestors:
+                continue
             if Locator.is_ignored(value):
                 if include_ignored:
                     yield locator, value
                 continue
             yield locator, value
 
-            iter_handler = Locator._get_iter_handler(type(value))
+            iter_handler = Locator._get_iter_handler(type(value), is_output)
             if iter_handler is None:
                 continue
+            # Exit this container after its children, before visiting any sibling aliases.
+            ancestors.add(id(value))
+            stack.append((None, value))
             for accessor, child, obj_type in reversed(list(iter_handler(value))):
                 stack.append((Locator((*locator._access_path, (accessor, obj_type)), is_output), child))
 
@@ -508,6 +598,27 @@ class Locator:
         """Unignore a type."""
         Locator._ignored_types.discard(cls)
         Locator._get_iter_handler.cache_clear()
+
+
+@cache
+def get_slot_names(cls: type) -> tuple[str, ...]:
+    """Find slots shared by input traversal and export reconstruction.
+
+    Inspect descriptors without invoking properties that shadow inherited slots.
+    Only names are cached because each instance can initialize different slots.
+
+    Args:
+        cls: Concrete input type.
+
+    Returns:
+        Visible slot names, including those inherited from base classes.
+    """
+    return tuple(
+        name
+        for base in cls.__mro__
+        for name, descriptor in vars(base).items()
+        if isinstance(descriptor, MemberDescriptorType) and inspect.getattr_static(cls, name) is descriptor
+    )
 
 
 @cache

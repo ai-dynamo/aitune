@@ -480,3 +480,108 @@ def test_to_json_dict_is_json_serializable():
     result = metadata.to_json_dict()
     serialized = json.dumps(result)  # should not raise
     assert isinstance(serialized, str)
+
+
+class MetadataList(list):
+    """List subclass with a scalar used by forward."""
+
+    scale: int
+
+
+class MetadataDict(dict):
+    """Dictionary subclass with a scalar used by forward."""
+
+    scale: int
+
+
+@pytest.mark.parametrize("container_type, subclass", [(list, MetadataList), (dict, MetadataDict)])
+@pytest.mark.parametrize("strict", [False, True])
+def test_input_metadata_distinguishes_container_subclasses(container_type, subclass, strict):
+    """Keep concrete input container types in graph identity in both matching modes.
+
+    Args:
+        container_type: Built-in container to compare.
+        subclass: Concrete container subclass.
+        strict: Whether scalar values participate in graph matching.
+    """
+    value = torch.ones(2)
+    entries = [value] if container_type is list else {"value": value}
+    ordinary = SampleMetadata.from_inputs({"state": container_type(entries)}, strict=strict)
+    specialized = SampleMetadata.from_inputs({"state": subclass(entries)}, strict=strict)
+    assert ordinary != specialized
+    assert len({ordinary, specialized}) == 2
+
+
+@pytest.mark.parametrize("subclass", [MetadataList, MetadataDict])
+def test_strict_input_metadata_includes_container_attributes(subclass):
+    """Distinguish same-named mapping entries and independent instance attributes.
+
+    Args:
+        subclass: Concrete container subclass carrying scalar state.
+    """
+    entries = [torch.ones(2)] if subclass is MetadataList else {"scale": torch.ones(2)}
+    first, second = subclass(entries), subclass(entries)
+    first.scale, second.scale = 2, 3
+    left = SampleMetadata.from_inputs({"state": first}, strict=True)
+    right = SampleMetadata.from_inputs({"state": second}, strict=True)
+    assert left != right
+    assert len(left.tensor_data) == len(right.tensor_data) == 1
+    assert {locator.leaf_name: value for locator, value in left.other_data} == {"scale": 2}
+
+
+def test_list_input_shapes_follow_storage_indices_with_reversed_iteration():
+    """Keep recorded shapes aligned with the tensors supplied to the backend."""
+
+    class ReverseList(list):
+        """Present the most recent entry first when iterating."""
+
+        def __iter__(self):
+            """Iterate from the last storage index to the first.
+
+            Returns:
+                A reverse iterator over the stored values.
+            """
+            return reversed(self)
+
+    state = ReverseList([torch.ones(2, 3), torch.ones(2, 5, 7)])
+    inputs = {"state": state}
+    metadata = SampleMetadata.from_inputs(inputs)
+    flat = metadata.flatten_tensors(inputs)
+    assert len(flat) == len(metadata.tensor_data) == 2
+    for index, (locator, spec) in enumerate(metadata.tensor_data):
+        assert locator.path == ("state", index)
+        assert flat[index] is state[index]
+        assert tuple(spec.shape) == state[index].shape
+
+
+def test_container_metadata_includes_initialized_public_slots():
+    """Record inherited slots alongside ordinary attributes, skipping private and unset slots."""
+
+    class SlottedDict(dict):
+        """Store tensor and scalar inputs separately from mapping entries."""
+
+        __slots__ = ("_internal", "bias", "scale", "unset")
+        _internal: int
+        bias: torch.Tensor
+        scale: int
+
+    class DerivedDict(SlottedDict):
+        """Add an instance dictionary to the inherited slots."""
+
+        offset: int
+
+    state = DerivedDict()
+    state.scale = 2
+    state.bias = torch.ones(2)
+    state.offset = 3
+    state._internal = 4
+    inputs = {"state": state}
+
+    strict = SampleMetadata.from_inputs(inputs, strict=True)
+    assert {locator.path: value for locator, value in strict.other_data} == {
+        ("state", "scale"): 2,
+        ("state", "offset"): 3,
+    }
+    for metadata in (strict, SampleMetadata.from_inputs(inputs, strict=False)):
+        (bias,) = metadata.flatten_tensors(inputs)
+        assert bias is state.bias

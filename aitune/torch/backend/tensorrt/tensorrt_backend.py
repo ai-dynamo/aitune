@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, ClassVar, Self, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 import torch
 import torch.nn as nn
@@ -742,7 +742,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
                 # Prepare inputs
                 arguments = graph_spec.forward_signature.normalize(args, kwargs).arguments
-                inputs = self._prepare_inputs(arguments)
+                inputs = self._prepare_inputs(arguments, graph_spec)
                 if not inputs:
                     raise ValueError("No input tensors provided for inference")
 
@@ -1060,7 +1060,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         outputs.update(self._aliased_outputs)
         # Cached graphs reuse output storage, including outputs that replace input state.
         user_output_names = tuple(
-            GraphSpec.tensor_name(locator, spec, "output") for locator, spec in graph_spec.output_spec.tensor_data
+            graph_spec.tensor_name(locator, spec, "output") for locator, spec in graph_spec.output_spec.tensor_data
         )
         state_output_names = graph_spec.output_names()[len(user_output_names) :]
         flat_outputs = tuple(
@@ -1085,25 +1085,29 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         return result
 
-    def _prepare_inputs(self, arguments: dict[str, Any]):
+    def _prepare_inputs(self, arguments: dict[str, Any], graph_spec: GraphSpec) -> dict[str, torch.Tensor]:
         """Prepare input tensors from normalized arguments.
 
         Args:
             arguments: Inputs keyed by normalized forward parameter name.
+            graph_spec: Graph used to normalize the current call.
 
         Returns:
-            dict: Dictionary mapping input names to tensors
-
-        Raises:
-            ValueError: If inputs are missing or incorrect
+            Recorded tensors keyed by engine input name.
         """
-        # Use input_names property directly from engine_info
+        if TYPE_CHECKING:
+            # Activation installs engine information together with the execution context.
+            assert self._engine_info is not None  # noqa: S101
         engine_input_names = set(self._engine_info.input_names)
         inputs = {}
-        for locator, tensor_spec in self._graph_spec.input_spec.tensor_data:
-            name = GraphSpec.tensor_name(locator, tensor_spec, "input")
+        for locator, tensor_spec in graph_spec.input_spec.tensor_data:
+            name = graph_spec.tensor_name(locator, tensor_spec, "input")
             if name in engine_input_names:
-                inputs[name] = locator.get_value(arguments)
+                tensor = locator.get_value(arguments)
+                if TYPE_CHECKING:
+                    # The graph's tensor_data contains only locators for tensor inputs.
+                    assert isinstance(tensor, torch.Tensor)  # noqa: S101
+                inputs[name] = tensor
             else:
                 logger.debug("Input: %s not found in inputs", name)
 
@@ -1292,7 +1296,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             forward_inputs = graph_spec.forward_signature.normalize(args, kwargs)
             for locator, tensor_spec in graph_spec.input_spec.tensor_data:
                 shape = locator.get_value(forward_inputs.arguments).shape
-                profile.profile.add(GraphSpec.tensor_name(locator, tensor_spec, "input"), shape, shape, shape)
+                profile.profile.add(graph_spec.tensor_name(locator, tensor_spec, "input"), shape, shape, shape)
 
             logger.debug("Created profile %d: %s", idx, profile)
             profiles[profile] = True
@@ -1305,10 +1309,11 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
     def _get_user_profiles(self, graph_spec: GraphSpec, user_profiles: list[TensorRTProfile]) -> list[Profile]:
         """Resolve public profile paths to graph tensor names and validate the bindings."""
-        bindings = {
-            format_tensor_name(locator.path, "input"): GraphSpec.tensor_name(locator, spec, "input")
-            for locator, spec in graph_spec.input_spec.tensor_data
-        }
+        # A profile path such as ("payload", "bias") applies to both the key and the attribute.
+        bindings: dict[str, list[str]] = {}
+        for locator, spec in graph_spec.input_spec.tensor_data:
+            path_name = format_tensor_name(locator.path, "input")
+            bindings.setdefault(path_name, []).append(graph_spec.tensor_name(locator, spec, "input"))
         input_names = set(bindings)
         for profile in user_profiles:
             profile_names = cast(set[str], set(profile.profile))
@@ -1323,7 +1328,8 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         for user_config in user_profiles:
             resolved = Profile()
             for name, (minimum, optimal, maximum) in user_config.profile.items():
-                resolved.add(bindings[name], minimum, optimal, maximum)
+                for binding in bindings[name]:
+                    resolved.add(binding, minimum, optimal, maximum)
             profiles.append(resolved)
         return profiles
 
@@ -1365,7 +1371,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         opt_shapes = {}
         max_shapes = {}
         for locator, tensor_spec in graph_spec.input_spec.tensor_data:
-            input_name = GraphSpec.tensor_name(locator, tensor_spec, "input")
+            input_name = graph_spec.tensor_name(locator, tensor_spec, "input")
             min_shape, opt_shape, max_shape = graph_spec.get_effective_input_shapes(locator, tensor_spec)
             min_shapes[input_name] = tuple(min_shape)
             opt_shapes[input_name] = tuple(opt_shape)
