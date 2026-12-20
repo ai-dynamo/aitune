@@ -83,13 +83,8 @@ class TensorExportAdapter(nn.Module):
         arguments = forward_inputs.arguments
         arguments_template = graph_spec.input_spec.without_tensors(arguments)
         reconstruction = _prepare_argument_reconstruction(arguments, arguments_template, graph_spec.input_spec)
-        self._argument_tree_spec, self._argument_leaf_template, self._tensor_leaf_indices = reconstruction
-
-        self._argument_copy = None
+        self._argument_recipe, self._argument_leaf_template, self._tensor_leaf_indices = reconstruction
         self._num_tensor_inputs = len(graph_spec.input_spec.tensor_data)
-        # Fall back to object reconstruction when PyTree cannot reproduce the recorded inputs.
-        if self._argument_tree_spec is None:
-            self._argument_copy = _prepare_argument_copy_from_spec(arguments_template, graph_spec.input_spec)
         self._call_layout = graph_spec.forward_signature.capture_call_layout(*sample)
         self._output_spec = graph_spec.output_spec
         self._state_output_locators = tuple(mutation.locator for mutation in graph_spec.extra_tensor_mutations())
@@ -122,20 +117,17 @@ class TensorExportAdapter(nn.Module):
             Normalized forward arguments containing the current tensors.
 
         Raises:
-            RuntimeError: The fallback reconstruction was not prepared.
             ValueError: The number of flat tensors does not match the recorded inputs.
         """
-        if self._argument_tree_spec is None:
-            if self._argument_copy is None:
-                raise RuntimeError("Export argument reconstruction was not prepared")
+        if isinstance(self._argument_recipe, _ArgumentCopy):
             if len(flat_inputs) != self._num_tensor_inputs:
                 raise ValueError(f"Expected {self._num_tensor_inputs} tensors, got {len(flat_inputs)}.")
-            return self._argument_copy.rebuild(flat_inputs, {})
+            return self._argument_recipe.rebuild(flat_inputs, {})
 
         argument_leaves = list(self._argument_leaf_template)
         for index, tensor in zip(self._tensor_leaf_indices, flat_inputs, strict=True):
             argument_leaves[index] = tensor
-        return _pytree.tree_unflatten(argument_leaves, self._argument_tree_spec)
+        return _pytree.tree_unflatten(argument_leaves, self._argument_recipe)
 
 
 @dataclasses.dataclass(eq=False)
@@ -311,15 +303,15 @@ def _prepare_argument_reconstruction(
     arguments: dict[str, Any],
     template: dict[str, Any],
     input_spec: SampleMetadata,
-) -> tuple[_pytree.TreeSpec | None, tuple[Any, ...], tuple[int, ...]]:
+) -> tuple[_pytree.TreeSpec | _ArgumentCopy, tuple[Any, ...], tuple[int, ...]]:
     """Prepare a PyTree recipe when it agrees with the recorded tensor paths.
 
     Tensor order and identity must match, and the template must have the same tree structure,
     with tensors replaced by None and non-tensor leaves retaining their identity. This lets forward
     rebuild arguments without discovering their structure or deep-copying the template while tracing.
 
-    Return a None TreeSpec on mismatch so the adapter prepares object reconstruction instead.
-    For example, Locator may traverse a custom object that PyTree treats as an opaque leaf.
+    A mismatch requires object reconstruction. For example, Locator may traverse a custom
+    object that PyTree treats as an opaque leaf.
 
     Args:
         arguments: Normalized arguments from the recorded call.
@@ -327,7 +319,10 @@ def _prepare_argument_reconstruction(
         input_spec: Recorded input metadata and tensor order.
 
     Returns:
-        The PyTree recipe, or a None tree and empty tuples if it cannot be used.
+        The PyTree specification, leaf template and tensor indices, or an object recipe and empty tuples.
+
+    Raises:
+        AITuneUserInputError: The recorded input contains unsupported state.
     """
     leaves, tree_spec = _pytree.tree_flatten(arguments)
     template_leaves, template_tree_spec = _pytree.tree_flatten(template)
@@ -346,7 +341,8 @@ def _prepare_argument_reconstruction(
         )
     )
     if not tensors_match or not template_matches:
-        return None, (), ()
+        # Fall back to object reconstruction when PyTree cannot reproduce the recorded inputs.
+        return _prepare_argument_copy_from_spec(template, input_spec), (), ()
 
     tensor_leaf_indices = tuple(index for index, leaf in enumerate(leaves) if isinstance(leaf, torch.Tensor))
     return tree_spec, tuple(template_leaves), tensor_leaf_indices
