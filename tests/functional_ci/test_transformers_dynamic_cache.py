@@ -201,6 +201,7 @@ def test_legacy_onnx_explicit_cache_outputs(device: torch.device) -> None:
         assert output.past_key_values is cache
         layer = cache.layers[0]
         assert isinstance(layer, DynamicLayer)
+        assert layer.keys is not None and layer.values is not None
         return output.last_hidden_state, layer.keys, layer.values
 
     try:
