@@ -82,7 +82,7 @@ class RecordingModule:
 
         For a new graph, capture its forward effects specification around this same call. Live inputs preserve
         identity and version information; the sample copy supplies original tensor values when version
-        counters are unavailable. Later calls update shape observations without recapturing the specification.
+        counters are unavailable. Later calls validate recorded structural effects and update shape observations.
         """
         logger.debug("Calling recording %s module.", self._name)
         forward_inputs = self._forward_signature.normalize(args, kwargs)
@@ -97,7 +97,7 @@ class RecordingModule:
         sample_args, sample_kwargs = self._copy_inputs(args, kwargs)
         graph_spec = self._graph_specs.get(inputs_metadata)
         # One specification is captured per input graph. Subsequent samples extend shape
-        # observations without checking or replacing its mutation and alias rules.
+        # observations without replacing its mutation and alias rules.
         # Calls grouped into the same graph must therefore share those rules.
         if graph_spec is None:
             snapshot_inputs = self._forward_signature.normalize(sample_args, sample_kwargs)
@@ -121,6 +121,9 @@ class RecordingModule:
                 post_inputs_metadata,
             )
         else:
+            if graph_spec.forward_effects_spec.structure_effects:
+                before = self._forward_signature.normalize(sample_args, sample_kwargs)
+                graph_spec.forward_effects_spec.validate_structure_effects(before.arguments, forward_inputs.arguments)
             # Matching graphs can have different minimum and maximum observed shapes.
             graph_spec.update_shapes_seen(inputs_metadata, outputs_metadata, post_inputs_metadata)
 

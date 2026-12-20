@@ -38,6 +38,7 @@ from tests.utilities.helpers import make_graph_spec, make_recorded_graph_spec, u
 transformers = pytest.importorskip("transformers")
 from transformers import DynamicCache, DynamicLayer, EncoderDecoderCache, StaticCache, StaticLayer  # noqa: E402
 from transformers.models.llama import LlamaConfig  # noqa: E402
+from transformers.models.mistral import MistralConfig  # noqa: E402
 from transformers.models.whisper import WhisperConfig  # noqa: E402
 
 from tests.toy_models.cache_encoder import CacheEncoder  # noqa: E402
@@ -257,6 +258,108 @@ def test_dynamic_cache_exports_layer_append_and_preserves_identity():
 
 
 @pytest.mark.usefixtures("dynamic_cache_5")
+@pytest.mark.parametrize("history", [0, 2, 5], ids=["lazy", "growing", "saturated"])
+def test_sliding_window_cache_export_restores_live_history(history: int):
+    """Compare visible attention states and retained history after a sliding-window update.
+
+    Args:
+        history: Number of tokens processed before recording the call.
+    """
+    model = _AppendDynamicCache().eval()
+    window = 4
+    cache = DynamicCache(config=MistralConfig(num_hidden_layers=1, sliding_window=window))
+    if history:
+        prefix = torch.arange(history * 4, dtype=torch.float32).reshape(1, 1, history, 4)
+        model(prefix, cache)
+
+    value = torch.ones(1, 1, 1, 4)
+    sample = ((value, deepcopy(cache)), {})
+    graph = make_recorded_graph_spec(model, sample)
+    exported = TorchExporter().export(model, sample, graph).exported_program.module()
+    graph = GraphSpec.from_dict(graph.to_dict())
+
+    # Dispatch distinguishes absolute positions after eviction. This update-only
+    # model can also exercise relative replay directly at a later position.
+    if history >= window:
+        model(value * 3, cache)
+        assert GraphKey.from_inputs({"value": value, "cache": cache}) != graph.input_spec.graph_key
+    reference = deepcopy(cache)
+    token = value * 7
+    expected_keys, expected_values, _ = model(token, reference)
+    arguments = {"value": token, "cache": cache}
+    outputs = exported(*graph.prepare_inputs(arguments))
+    keys, values, returned = graph.restore_outputs(outputs, arguments)
+
+    assert returned is cache
+    assert cache.get_seq_length() == reference.get_seq_length()
+    torch.testing.assert_close(keys, expected_keys)
+    torch.testing.assert_close(values, expected_values)
+    layer, expected = cache.layers[0], reference.layers[0]
+    assert isinstance(layer, DynamicLayer) and isinstance(expected, DynamicLayer)
+    assert layer.keys is not None
+    assert layer.keys.shape[-2] == min(reference.get_seq_length(), window - 1)
+    torch.testing.assert_close(layer.keys, expected.keys)
+    torch.testing.assert_close(layer.values, expected.values)
+
+
+class _PositionedWindow(nn.Module):
+    """Use the logical position in the attention computation as well as in cache state."""
+
+    def forward(self, token: torch.Tensor, cache: DynamicCache) -> torch.Tensor:
+        """Append position-dependent features and expose the attention context.
+
+        Args:
+            token: New token features.
+            cache: Caller-owned attention state.
+
+        Returns:
+            All keys visible during the current update.
+        """
+        keys, _ = cache.update(token + cache.get_seq_length(), token, 0)
+        return keys
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
+def test_sliding_window_uses_live_position_during_export_and_replay():
+    """Use one growing graph for multiple positions and separate incompatible windows."""
+    model = _PositionedWindow().eval()
+    config = MistralConfig(num_hidden_layers=1, sliding_window=8)
+    token = torch.ones(1, 1, 1, 4)
+    cache = DynamicCache(config=config)
+    model(token.expand(1, 1, 2, 4), cache)
+    sample = ((token, deepcopy(cache)), {})
+    graph = make_recorded_graph_spec(model, sample)
+    model(token.expand(1, 1, 2, 4), cache)
+    arguments = {"token": token, "cache": cache}
+    assert GraphKey.from_inputs(arguments) == graph.input_spec.graph_key
+    update_input_spec(graph, ((token, cache), {}))
+    exported = TorchExporter(use_dynamic=False).export(model, sample, graph).exported_program.module()
+    reference = deepcopy(cache)
+    expected = model(token, reference)
+    actual = graph.restore_outputs(exported(*graph.prepare_inputs(arguments)), arguments)
+    torch.testing.assert_close(actual, expected)
+    assert cache.get_seq_length() == reference.get_seq_length() == 5
+
+    other = DynamicCache(config=MistralConfig(num_hidden_layers=1, sliding_window=10))
+    model(token.expand(1, 1, 5, 4), other)
+    assert GraphKey.from_inputs({"token": token, "cache": other}) != graph.input_spec.graph_key
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
+def test_sliding_window_rejects_different_eviction_increments(tmp_path: Path):
+    """Reject variable chunk sizes when keys alone cannot recover the new logical position.
+
+    Args:
+        tmp_path: Storage for recorded calls.
+    """
+    recorder = RecordingModule(_AppendDynamicCache(), "window", cache_dir_resolver=lambda: tmp_path)
+    config = MistralConfig(num_hidden_layers=1, sliding_window=4)
+    recorder(torch.ones(1, 1, 5, 4), DynamicCache(config=config))
+    with pytest.raises(AITuneUserInputError, match="different structural effects"):
+        recorder(torch.ones(1, 1, 6, 4), DynamicCache(config=config))
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
 def test_dynamic_cache_layout_handles_same_phase_and_shared_sequence():
     """Verify that phase matching retains cache layout and ties the key and value axes."""
     llama = LlamaConfig(num_hidden_layers=1)
@@ -358,7 +461,7 @@ def test_dispatch_respects_instance_filters_on_later_layers():
         assert filtered != original
         assert GraphKey.from_inputs(inputs, strict=True) == filtered.graph_key
     finally:
-        register_dynamic_cache(DynamicCache, DynamicLayer)
+        register_dynamic_cache(DynamicCache, DynamicLayer, transformers.cache_utils.DynamicSlidingWindowLayer)
     assert GraphKey.from_inputs(inputs, strict=True) == original.graph_key
 
 
