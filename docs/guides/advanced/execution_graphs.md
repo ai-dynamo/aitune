@@ -120,7 +120,7 @@ or similar non-tensor values outside the compiled module.
 
 An autoregressive language model uses a similar pattern: its KV cache stores attention keys and values from earlier
 tokens and is updated as generation proceeds. For Transformers, AITune tracks tensors and selected initialization
-fields in `StaticCache`. Plain Transformers 5 `DynamicCache` uses the input adapter described below.
+fields in `StaticCache`. Transformers 5 `DynamicCache` uses the input adapters described below.
 The LLM recipe still uses Torch eager for its dynamic-cache configuration. See the [LLM recipe](../../../examples/LLM/README.md)
 for cache configurations and [Known Issues](../../known_issues.md) for backend-specific limitations.
 
@@ -454,6 +454,18 @@ All calls matched to one graph must have the same structural effect.
 
 The [Transformers DynamicCache adapter](../../../aitune/torch/integrations/transformers/dynamic_cache.py) uses the same API.
 It records layer readiness, groups populated tensors by shared length, and creates missing layers on replay.
+
+For a Transformers 5 `DynamicSlidingWindowLayer`, the tensors returned for attention include the current
+tokens. The cache keeps only the last `sliding_window - 1` tokens for the next call. AITune tracks the
+window tensor and derives the logical position from the keys while they hold the full history.
+Once the retained history reaches capacity, Python attention-mask calculations can depend on the
+absolute position. Record every position you intend to use from that point onward. Each can require
+a separate graph. Keep the number of tokens appended per call consistent within a graph that evicts
+tokens. Offloading and speculative decoding with past-state recording are outside this adapter's scope.
+
+For Voxtral Realtime on Transformers 5.15.1, leave `cache_implementation` unset to let the model create
+its default sliding layers. The model rejects the explicit value `"dynamic"`. Verify which layer type
+the first forward call receives when comparing against a run with `cache_implementation="static"`.
 
 Some Transformers text encoders create a `DynamicCache` during eager execution and skip creation
 during legacy ONNX tracing. If tracing omits a recorded `past_key_values` or `cache` output,

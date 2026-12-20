@@ -15,7 +15,7 @@ from torch.utils import _pytree
 
 from aitune.exceptions import AITuneUserInputError
 from aitune.torch.module.graph_spec import GraphSpec
-from aitune.torch.module.locator import ObjectType, get_slot_names
+from aitune.torch.module.locator import Locator, ObjectType, get_slot_names
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import Sample
 
@@ -86,6 +86,14 @@ class TensorExportAdapter(nn.Module):
         arguments_template = graph_spec.input_spec.without_tensors(arguments)
         reconstruction = _prepare_argument_reconstruction(arguments, arguments_template, graph_spec.input_spec)
         self._argument_recipe, self._argument_leaf_template, self._tensor_leaf_indices = reconstruction
+        # Resolve callbacks once, outside tracing. Recompute shape-dependent
+        # metadata on the reconstructed objects, never on the caller's cache.
+        self._refresh_inputs = tuple(
+            (locator, adapter.refresh)
+            for locator, _, _, _ in graph_spec.input_spec.input_structures
+            if (adapter := Locator.get_input_adapter(locator.get_value(arguments))) is not None
+            and adapter.refresh is not None
+        )
         self._num_tensor_inputs = len(graph_spec.input_spec.tensor_data)
         self._call_layout = graph_spec.forward_signature.capture_call_layout(*sample)
         self._output_spec = graph_spec.output_spec
@@ -107,6 +115,8 @@ class TensorExportAdapter(nn.Module):
             AITuneUserInputError: Legacy ONNX tracing omitted a recorded mapping output.
         """
         arguments = self._reconstruct_arguments(flat_inputs)
+        for locator, refresh in self._refresh_inputs:
+            refresh(locator.get_value(arguments))
         args, kwargs = self._call_layout.restore(arguments)
         output = self.module(*args, **kwargs)
         try:

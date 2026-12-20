@@ -98,7 +98,9 @@ try:
     from aitune.torch.integrations.transformers.dynamic_cache import register_dynamic_cache
 
     if __version__.split(".", 1)[0] == "5":
-        register_dynamic_cache(DynamicCache, DynamicLayer)
+        from transformers import cache_utils
+
+        register_dynamic_cache(DynamicCache, DynamicLayer, getattr(cache_utils, "DynamicSlidingWindowLayer", None))
 except ImportError:
     # Transformers is optional, and older versions may not expose the dynamic layer API.
     pass

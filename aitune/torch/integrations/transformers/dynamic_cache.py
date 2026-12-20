@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Inspect plain Transformers dynamic caches without importing the optional dependency."""
+"""Inspect Transformers dynamic caches without importing the optional dependency."""
 
 from functools import lru_cache
 from typing import Any
@@ -20,12 +20,13 @@ _CACHE_FIELDS = {"layers", "layer_class_to_replicate", "offloading"}
 _LAYER_FIELDS = {"keys", "values", "device", "dtype", "is_initialized"}
 
 
-def register_dynamic_cache(cache_type: type, layer_type: type) -> None:
-    """Register plain Transformers dynamic cache inputs.
+def register_dynamic_cache(cache_type: type, layer_type: type, sliding_layer_type: type | None = None) -> None:
+    """Register Transformers dynamic cache inputs.
 
     Args:
         cache_type: DynamicCache class to register.
         layer_type: DynamicLayer class allowed in the cache.
+        sliding_layer_type: Concrete DynamicSlidingWindowLayer class when available.
     """
 
     def is_unsupported(cache: Any) -> bool:
@@ -41,7 +42,11 @@ def register_dynamic_cache(cache_type: type, layer_type: type) -> None:
         return (
             cache.offloading
             or (factory is not None and factory is not layer_type)
-            or any(type(layer) is not layer_type for layer in cache.layers)
+            or any(
+                type(layer) is not layer_type
+                and (type(layer) is not sliding_layer_type or getattr(layer, "record_past", False))
+                for layer in cache.layers
+            )
         )
 
     Locator.register_user_type(
@@ -57,7 +62,97 @@ def register_dynamic_cache(cache_type: type, layer_type: type) -> None:
             dispatch=_decode_dispatch,
         ),
     )
-    Locator.register_user_type(layer_type, only_tensors=True, mutation_fields=("device", "dtype", "is_initialized"))
+    initialization_fields = ("device", "dtype", "is_initialized")
+    Locator.register_user_type(layer_type, only_tensors=True, mutation_fields=initialization_fields)
+    if sliding_layer_type is not None:
+        Locator.register_user_type(
+            sliding_layer_type,
+            only_tensors=True,
+            mutation_fields=initialization_fields,
+            input_adapter=InputAdapter(
+                "transformers.dynamic_sliding_window.v1",
+                describe=_describe_window,
+                private_tensor_fields=("_sliding_window_tensor",),
+                snapshot=lambda layer: layer.cumulative_length,
+                effect=_window_advance,
+                replay=_advance_window,
+                refresh=_refresh_window,
+            ),
+        )
+
+
+def _describe_window(locator: Locator, layer: Any) -> tuple[StructureData, tuple[TensorInputRule, ...]]:
+    """Distinguish window settings and absolute positions after eviction.
+
+    Args:
+        locator: Layer path. The parent cache owns the key and value rules.
+        layer: A sliding layer whose Python position can affect attention masks.
+
+    Returns:
+        Window size and any position that cannot be inferred from live keys.
+    """
+    window = layer.sliding_window
+    # At capacity the next update evicts tokens. Keep that branch separate
+    # from growing histories, even when both calls append a single token.
+    position = layer.cumulative_length if layer.cumulative_length >= window - 1 else None
+    return (window, position), ()
+
+
+def _window_advance(layer: Any, before: StructureData) -> str | int | None:
+    """Capture a relative position update for a sliding layer.
+
+    Args:
+        layer: Updated layer.
+        before: Number of tokens processed before the call.
+
+    Returns:
+        A request to use live keys, a fixed increment after eviction, or None for an unchanged layer.
+
+    Raises:
+        ValueError: The saved position is invalid.
+    """
+    if not isinstance(before, int):
+        raise ValueError("Expected the previous sliding-window position.")
+    if layer.cumulative_length == before:
+        return None
+    if layer.cumulative_length < layer.sliding_window:
+        return "from_keys"
+    return layer.cumulative_length - before
+
+
+def _advance_window(layer: Any, advance: StructureData) -> None:
+    """Advance the caller's position even after the retained history stops growing.
+
+    Args:
+        layer: Caller-owned sliding layer.
+        advance: Recorded increment or a request to derive the position from the new keys.
+
+    Raises:
+        ValueError: The recorded effect is invalid.
+    """
+    if advance == "from_keys":
+        return
+    if not isinstance(advance, int):
+        raise ValueError("Expected the sliding-window position increment.")
+    layer.cumulative_length += advance
+
+
+def _refresh_window(layer: Any) -> None:
+    """Derive the logical position from live keys while they hold the full history.
+
+    Args:
+        layer: Reconstructed or restored layer. After eviction the retained size
+            no longer represents the position, so keep the absolute counter.
+    """
+    if layer.keys is None or layer.keys.ndim < 2:
+        return
+    if layer.cumulative_length < layer.sliding_window:
+        layer.cumulative_length = layer.keys.shape[-2]
+    # Lazy initialization moves the CPU window scalar to the keys' device.
+    # An exporter can fold that move away when its sample already lives there.
+    window = getattr(layer, "_sliding_window_tensor", None)
+    if window is not None and window.device != layer.keys.device:
+        layer._sliding_window_tensor = window.to(layer.keys.device)
 
 
 def _decode_dispatch(locator: Locator, cache: Any) -> AdapterDispatch | None:
@@ -78,8 +173,8 @@ def _decode_dispatch(locator: Locator, cache: Any) -> AdapterDispatch | None:
         return None
     if Locator.is_ignored(cache.layers) or Locator.get_input_adapter(cache.layers) is not None:
         return None
-    # is_unsupported already established a single concrete layer type. Read its
-    # current registration once per call because applications can replace it.
+    # Sliding layers have their own adapter. A mixed cache also falls back
+    # below because a sliding layer has additional instance fields.
     if cache.layers and not Locator.is_plain_tensor_container(type(cache.layers[0])):
         return None
 
@@ -132,7 +227,7 @@ def _layer_group(layer: Any, groups: dict[int, int]) -> str | int:
     Returns:
         A shared sequence group or the layer's initialization state.
     """
-    length = layer.get_seq_length()
+    length = layer.keys.shape[-2] if layer.is_initialized and layer.keys.numel() else 0
     if length:
         return groups.setdefault(length, len(groups))
     return "empty" if layer.is_initialized else "lazy"
@@ -149,6 +244,8 @@ def _describe(locator: Locator, cache: Any) -> tuple[StructureData, tuple[Tensor
         The cache structure key and tensor layout rules for initialized layers.
     """
     group_by_length: dict[int, int] = {}
+    # Logical lengths can keep growing after eviction. Group only physical
+    # KV extents so a sliding layer never constrains a longer full-attention layer.
     layout = tuple(_layer_group(layer, group_by_length) for layer in cache.layers)
     return (cache.layer_class_to_replicate is not None, layout), _tensor_rules(locator, layout)
 

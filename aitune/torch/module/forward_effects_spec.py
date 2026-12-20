@@ -19,7 +19,7 @@ It describes observed leaf changes, not arbitrary Python code.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
@@ -27,6 +27,7 @@ from typing import Any
 
 import torch
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.torch.module.locator import InputAdapter, Locator, StructureData
 from aitune.torch.module.output_reconstruction import OutputReconstruction
 from aitune.torch.module.sample_metadata import SampleMetadata
@@ -191,6 +192,28 @@ class ForwardEffectsSpec:
             if mutation.output_index is not None and mutation.output_index >= user_output_count
         )
 
+    def validate_structure_effects(self, before: dict[str, Any], after: dict[str, Any]) -> None:
+        """Check that the same replay instructions work for subsequent samples.
+
+        Args:
+            before: Independent copy of the arguments taken before the call.
+            after: Live arguments after the call.
+
+        Raises:
+            AITuneUserInputError: A later call needs a different structural update.
+        """
+        for locator, name, expected in self.structure_effects:
+            value = locator.get_value(after)
+            adapter = Locator.get_input_adapter(value)
+            if adapter is None or adapter.name != name or adapter.snapshot is None or adapter.effect is None:
+                raise AITuneUserInputError(f"Cannot validate recorded adapter {name!r} at {locator}.")
+            actual = adapter.effect(value, adapter.snapshot(locator.get_value(before)))
+            if actual != expected:
+                raise AITuneUserInputError(
+                    f"Calls matching one graph have different structural effects for {name!r} at {locator}: "
+                    f"{expected!r} and {actual!r}. Record calls with consistent updates to this input."
+                )
+
     def restore_outputs(
         self,
         flat_outputs: Any,
@@ -228,8 +251,35 @@ class ForwardEffectsSpec:
         if len(flat_outputs) != expected_output_count:
             raise ValueError(f"Expected {expected_output_count} flat outputs, got {len(flat_outputs)}.")
 
-        self._restore_structure(arguments)
+        refresh_inputs = self._restore_structure(arguments) if self.structure_effects else ()
+        self._restore_mutations(flat_outputs, arguments, tensor_mutation_policies)
+        for value, refresh in refresh_inputs:
+            refresh(value)
 
+        if output_reconstruction is not None and not self.output_input_aliases:
+            return output_reconstruction.unflatten_tensors(flat_outputs[:user_output_count])
+
+        return output_spec.unflatten_tensors(
+            flat_outputs[:user_output_count],
+            self.output_template,
+            tuple(
+                (alias.output_locator, alias.input_locator.get_value(arguments)) for alias in self.output_input_aliases
+            ),
+        )
+
+    def _restore_mutations(
+        self,
+        flat_outputs: tuple[Any, ...],
+        arguments: dict[str, Any],
+        tensor_mutation_policies: Mapping[int, TensorMutationPolicy] | None,
+    ) -> None:
+        """Install recorded leaf updates before adapters refresh derived metadata.
+
+        Args:
+            flat_outputs: Results returned by the compiled runner.
+            arguments: Live caller inputs with any missing structure already created.
+            tensor_mutation_policies: Backend ownership rules for in-place writes.
+        """
         for mutation in self.input_mutations:
             # Mutation paths are below the normalized argument dictionary, whose identity stays unchanged.
             if mutation.kind == InputMutationKind.REPLACE_CONSTANT:
@@ -259,32 +309,28 @@ class ForwardEffectsSpec:
             else:
                 mutation.locator.set_value(arguments, value)
 
-        if output_reconstruction is not None and not self.output_input_aliases:
-            return output_reconstruction.unflatten_tensors(flat_outputs[:user_output_count])
-
-        return output_spec.unflatten_tensors(
-            flat_outputs[:user_output_count],
-            self.output_template,
-            tuple(
-                (alias.output_locator, alias.input_locator.get_value(arguments)) for alias in self.output_input_aliases
-            ),
-        )
-
-    def _restore_structure(self, arguments: dict[str, Any]) -> None:
+    def _restore_structure(self, arguments: dict[str, Any]) -> list[tuple[Any, Callable[[Any], None]]]:
         """Create recorded input paths before restoring their leaf values.
 
         Args:
             arguments: Normalized forward arguments to update in place.
 
+        Returns:
+            Objects whose derived metadata needs refreshing once their live tensors are installed.
+
         Raises:
             ValueError: A recorded adapter is unavailable for replay.
         """
+        refresh_inputs = []
         for locator, name, effect in self.structure_effects:
             value = locator.get_value(arguments)
             adapter = Locator.get_input_adapter(value)
             if adapter is None or adapter.name != name or adapter.replay is None:
                 raise ValueError(f"Register input adapter {name!r} to restore structure at {locator}.")
             adapter.replay(value, effect)
+            if adapter.refresh is not None:
+                refresh_inputs.append((value, adapter.refresh))
+        return refresh_inputs
 
 
 @dataclass(frozen=True)

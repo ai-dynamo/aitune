@@ -59,6 +59,10 @@ class InputAdapter:
     structure and ranks together may instead supply dispatch. Both shortcuts
     must match full recording and return None for extra state,
     nested adapters or container subclasses that require ordinary traversal.
+
+    private_tensor_fields opts specific tensor attributes into traversal for
+    this concrete type. refresh derives Python metadata from current tensors
+    after export reconstruction and after replaying a recorded effect.
     """
 
     name: str
@@ -68,6 +72,8 @@ class InputAdapter:
     replay: Callable[[Any, StructureData], None] | None = None
     tensor_values: Callable[[Any], tuple[torch.Tensor, ...] | None] | None = None
     dispatch: Callable[["Locator", Any], AdapterDispatch | None] | None = None
+    private_tensor_fields: tuple[str, ...] = ()
+    refresh: Callable[[Any], None] | None = None
 
     def __post_init__(self) -> None:
         """Require a complete effect contract.
@@ -371,6 +377,12 @@ class Locator:
         for field in get_object_fields(current):
             value = getattr(current, field)
             yield field, value, ObjectType.USER_TYPE
+        adapter = Locator.get_input_adapter(current)
+        if adapter is not None:
+            for field in adapter.private_tensor_fields:
+                value = getattr(current, field, None)
+                if isinstance(value, torch.Tensor):
+                    yield field, value, ObjectType.USER_TYPE
 
     @staticmethod
     def _iter_input_sequence(current: list | tuple):
