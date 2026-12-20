@@ -83,6 +83,21 @@ def test_prepared_reconstruction_uses_recorded_paths_instead_of_template_leaf_or
     assert restored["second"] is second
 
 
+def test_ordered_output_restoration_preserves_attribute_shadowing_values_method():
+    """Restore an attribute named values on an ordered mapping."""
+    value = OrderedDict(result=torch.ones(2))
+    vars(value)["values"] = 0
+    graph = _graph(value)
+    replacement = torch.full((2,), 5.0)
+
+    restored = graph.restore_outputs((replacement,), {})
+
+    assert type(restored) is OrderedDict
+    assert tuple(restored) == ("result",)
+    assert restored["result"] is replacement
+    assert restored.values == 0
+
+
 @pytest.mark.parametrize("nested", [False, True])
 def test_ordered_outputs_restore_without_copying_the_template(nested, monkeypatch):
     """Restore ordered outputs without copying the recorded template.
