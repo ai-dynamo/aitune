@@ -208,9 +208,7 @@ class _ArgumentCopy:
             tensors: Current tensors in recorded input order.
             memo: Objects already rebuilt during the current call, keyed by recipe identity.
         """
-        if self.kind == "user_dict":
-            if self.backing is None:
-                raise RuntimeError("Export UserDict reconstruction has no backing dictionary recipe")
+        if self.backing is not None:
             result.data = self.backing.rebuild(tensors, memo)
             return
         for key, child in self.children:
@@ -243,9 +241,7 @@ def _prepare_argument_copy_from_spec(template: dict[str, Any], input_spec: Sampl
     for path, index in tensor_indices.items():
         parent = result
         for depth, (accessor, access_kind) in enumerate(path):
-            if parent.kind == "user_dict" and access_kind == ObjectType.DICT:
-                if parent.backing is None:
-                    raise RuntimeError("Export UserDict reconstruction has no backing dictionary recipe")
+            if parent.backing is not None and access_kind == ObjectType.DICT:
                 parent = parent.backing
             field_name = "attributes" if access_kind in (ObjectType.DATACLASS, ObjectType.USER_TYPE) else "children"
             entries = dict(getattr(parent, field_name))
