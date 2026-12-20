@@ -174,12 +174,23 @@ def offload_after_tuning(
     backends: Iterable["Backend"],
     device: str | torch.device,
 ) -> None:
-    """Offload a tuned ordinary module when no selected backend builds just in time."""
+    """Restore shared weights for mixed builds and offload them for all-AOT builds.
+
+    The device argument is the offload destination. JIT graphs still need the
+    original weights on their execution device.
+    """
     from aitune.torch.backend.backend import BuildMode
 
     backends = tuple(backends)
-    if not backends or any(backend.build_mode == BuildMode.JUST_IN_TIME for backend in backends):
+    has_aot = any(backend.build_mode == BuildMode.AHEAD_OF_TIME for backend in backends)
+    if not has_aot:
         return
+
+    for backend in backends:
+        if backend.build_mode == BuildMode.JUST_IN_TIME:
+            # A later AOT build may have moved the shared weights to CPU.
+            move_module_to_device(model, backend.device)
+            return
 
     offload(model, device=device)
 
