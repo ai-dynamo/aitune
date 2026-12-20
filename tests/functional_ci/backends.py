@@ -5,7 +5,8 @@
 import importlib.metadata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from functools import partial
+from typing import Literal
 
 import pytest
 from packaging.version import Version
@@ -72,9 +73,15 @@ TORCH_TENSORRT_SYMINT_XFAIL = pytest.mark.xfail(
 
 
 def tensorrt_backend(**overrides) -> Backend:
-    """Build a standalone TensorRT backend without TF32 and CUDA graphs; `overrides` replace config fields."""
-    config: dict[str, Any] = {"enable_tf32": False, "use_cuda_graphs": False, **overrides}
-    return TensorRTBackend(TensorRTBackendConfig(**config))
+    """Build a standalone TensorRT backend with defaults unless explicitly overridden.
+
+    Args:
+        **overrides: TensorRT configuration fields to replace for a specific test case.
+
+    Returns:
+        A TensorRT backend configured for the test case.
+    """
+    return TensorRTBackend(TensorRTBackendConfig(**overrides))
 
 
 def _onnx_runtime(provider: ONNXExecutionProvider) -> Callable[[], Backend]:
@@ -125,6 +132,11 @@ BACKENDS: dict[str, BackendCase] = {
             "onnx_input",
         ),
         artifact_format="tensorrt_plan",
+    ),
+    "tensorrt-trace": BackendCase(
+        partial(tensorrt_backend, use_dynamo=False),
+        TENSORRT_FP32,
+        _tags("base"),
     ),
     "onnxruntime-cuda": BackendCase(
         _onnx_runtime(ONNXExecutionProvider.CUDA),

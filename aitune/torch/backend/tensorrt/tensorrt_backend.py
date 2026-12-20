@@ -12,6 +12,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
+import onnx
 import torch
 import torch.nn as nn
 from polygraphy.backend.trt import Profile
@@ -269,6 +270,8 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         self._output_allocator = None
         self._output_input_aliases: dict[str, str] = {}
         self._aliased_outputs: dict[str, torch.Tensor] = {}
+        # TensorRT still needs non-null addresses for empty bindings. Retain one allocation per input
+        # until deactivation so its address stays valid and aliased outputs can use the same pointer.
         self._empty_input_buffers: dict[str, torch.Tensor] = {}
         self._trt_runtime = None
         self._trt_optimization_profiles: list[Profile] = []
@@ -451,13 +454,14 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         Args:
             module (nn.Module): The module to build the TensorRT model for.
-            name (str): The name of the model.
             graph_spec (GraphSpec): The graph spec of the model.
             samples: Recorded samples for the model.
             cache_dir (Path): The cache directory to store the TensorRT model.
             quantization_config (TorchQuantizationConfig): The quantization configuration.
             calibration_samples: Samples used only for ModelOpt calibration.
 
+        Returns:
+            Path to the built TensorRT engine.
         """
         try:
             step = TensorRTBuildStep.MODELOPT_TORCH_QUANTIZATION
@@ -479,7 +483,9 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 # Initialize TensorRT builder
                 logger.info("Initializing TensorRT builder")
                 engine_path = self._prepare_trt_engine_path(cache_dir)
-                self._trt_optimization_profiles = self.get_profiles(graph_spec=graph_spec, samples=samples)
+                self._trt_optimization_profiles = self._get_export_profiles(
+                    module, graph_spec, samples, onnx_path_quantized
+                )
 
                 trt_builder = TensorRTBuilder(
                     input_onnx_path=onnx_path_quantized,
@@ -518,12 +524,14 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         Args:
             module (nn.Module): The module to build the TensorRT model for.
-            name (str): The name of the model.
             graph_spec (GraphSpec): The graph spec of the model.
             samples: Recorded samples for the model.
             cache_dir (Path): The cache directory to store the TensorRT model.
             quantization_config (ONNXQuantizationConfig): The quantization configuration.
             calibration_samples: Samples used only for ModelOpt calibration.
+
+        Returns:
+            Path to the built TensorRT engine.
         """
         try:
             onnx_path = self._export_onnx(module, graph_spec, samples[0], cache_dir)
@@ -553,7 +561,9 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 # Initialize TensorRT builder
                 logger.info("Initializing TensorRT builder")
                 engine_path = self._prepare_trt_engine_path(cache_dir)
-                self._trt_optimization_profiles = self.get_profiles(graph_spec=graph_spec, samples=samples)
+                self._trt_optimization_profiles = self._get_export_profiles(
+                    module, graph_spec, samples, onnx_path_quantized
+                )
 
                 trt_builder = TensorRTBuilder(
                     input_onnx_path=onnx_path_quantized,
@@ -590,11 +600,13 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         Args:
             module (nn.Module): The module to build the TensorRT model for.
-            name (str): The name of the model.
             graph_spec (GraphSpec): The graph spec of the model.
             samples: Recorded samples for the model.
             cache_dir (Path): The cache directory to store the TensorRT model.
             quantization_config (ONNXAutoCastConfig): The quantization configuration.
+
+        Returns:
+            Path to the built TensorRT engine.
         """
         try:
             onnx_path = self._export_onnx(module, graph_spec, samples[0], cache_dir)
@@ -623,7 +635,9 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 # Initialize TensorRT builder
                 logger.info("Initializing TensorRT builder")
                 engine_path = self._prepare_trt_engine_path(cache_dir)
-                self._trt_optimization_profiles = self.get_profiles(graph_spec=graph_spec, samples=samples)
+                self._trt_optimization_profiles = self._get_export_profiles(
+                    module, graph_spec, samples, onnx_path_autocasted
+                )
 
                 trt_builder = TensorRTBuilder(
                     input_onnx_path=onnx_path_autocasted,
@@ -683,10 +697,12 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         Args:
             module (nn.Module): The module to build the TensorRT model for.
-            name (str): The name of the model.
             graph_spec (GraphSpec): The graph spec of the model.
             samples: Recorded samples for the model.
             cache_dir (Path): The cache directory to store the TensorRT model.
+
+        Returns:
+            Path to the built TensorRT engine.
         """
         try:
             onnx_path = self._export_onnx(module, graph_spec, samples[0], cache_dir)
@@ -699,7 +715,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 # Initialize TensorRT builder
                 logger.info("Initializing TensorRT builder")
                 engine_path = self._prepare_trt_engine_path(cache_dir)
-                self._trt_optimization_profiles = self.get_profiles(graph_spec=graph_spec, samples=samples)
+                self._trt_optimization_profiles = self._get_export_profiles(module, graph_spec, samples, onnx_path)
 
                 trt_builder = TensorRTBuilder(
                     input_onnx_path=onnx_path,
@@ -967,7 +983,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         return {"min_shape": minimum, "opt_shape": optimum, "max_shape": maximum}
 
     def _deactivate(self):
-        """Deactivate the TensorRT engine."""
+        """Synchronize pending work and release the TensorRT engine and retained buffers."""
         logger.debug("Deactivating TensorRT backend")
         self._trt_runtime = None
 
@@ -1115,11 +1131,14 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         logger.debug("Inputs names: %s", engine_input_names)
         return inputs
 
-    def _set_input_tensors(self, inputs):
-        """Set shapes and memory addresses for input tensors.
+    def _set_input_tensors(self, inputs) -> None:
+        """Set input shapes and addresses, then bind outputs that alias those inputs.
+
+        Replace entries in inputs with contiguous CUDA tensors when required. CUDA graph inputs
+        use their retained storage; empty inputs use a non-null allocation without changing shape.
 
         Args:
-            inputs: Dictionary mapping input names to tensors
+            inputs: Engine input names mapped to tensors, updated with any required copies.
         """
         bound_inputs = {}
         for name, tensor in inputs.items():
@@ -1167,27 +1186,35 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         self._bind_aliased_outputs(bound_inputs)
 
     def _input_address(self, name: str, tensor: torch.Tensor) -> int:
-        """Return the TensorRT binding address for an input and any output that aliases it.
+        """Return a non-null address that TensorRT can bind for the input.
+
+        An empty tensor can have a null data pointer, which TensorRT rejects even though its shape
+        requires no elements. Retain a small allocation per input name until deactivation. An output
+        that aliases this input uses the same address; the original tensor and its shape stay unchanged.
 
         Args:
-            name: Engine input name.
-            tensor: Input tensor on the execution device.
+            name: Engine input name used to retain and reuse the empty binding's allocation.
+            tensor: Current input tensor, already on the engine's device with the required dtype.
 
         Returns:
-            A non-null device address valid through CUDA graph replay.
+            The tensor's data pointer when non-null, otherwise the retained allocation's data pointer.
         """
         address = tensor.data_ptr()
-        if address:
+        if address != 0:
             return address
-
-        # TensorRT treats a null address as an unbound input even for empty tensors.
-        # Keep a distinct address per input until all captured graphs are released.
         if name not in self._empty_input_buffers:
-            self._empty_input_buffers[name] = tensor.new_empty((1,))
+            self._empty_input_buffers[name] = tensor.new_empty(1)
         return self._empty_input_buffers[name].data_ptr()
 
     def _bind_aliased_outputs(self, bound_inputs: dict[str, torch.Tensor]) -> None:
-        """Bind aliased outputs to the addresses of their corresponding inputs."""
+        """Bind aliased outputs to their inputs and retain the original output tensors.
+
+        Empty inputs share their retained non-null address with their aliased outputs, while
+        returned tensors keep their original empty shape.
+
+        Args:
+            bound_inputs: Input tensors after device, layout, and CUDA graph preparation.
+        """
         self._aliased_outputs = {}
         for output_name, input_name in self._output_input_aliases.items():
             tensor = bound_inputs.get(input_name)
@@ -1253,6 +1280,40 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 return idx
 
         raise RuntimeError("No TensorRT optimization profile matches the input shapes")
+
+    def _get_export_profiles(
+        self, module: nn.Module, graph_spec: GraphSpec, samples: Sequence[Sample], onnx_path: Path
+    ) -> list[Profile]:
+        """Create optimization profiles matching the inputs retained by the exported ONNX graph.
+
+        Legacy tracing can omit an unused argument that recording included. TensorRT profiles must
+        use engine input names, so remove entries absent from the exported graph and exclude graph
+        initializers from that input set. Preserve each retained entry's shape bounds and profile order.
+        Dynamo exports and existing ONNX modules keep their ordinary profiles without this filtering.
+
+        Args:
+            module: Original Torch module or an existing ONNX module.
+            graph_spec: Recorded shapes and tensor names used to create the profiles.
+            samples: Recorded calls used when profile configuration requests sample-based shapes.
+            onnx_path: Exported ONNX artifact whose input names identify retained legacy-traced inputs.
+
+        Returns:
+            Configured profiles, filtered to retained ONNX inputs for legacy Torch exports.
+        """
+        profiles = self.get_profiles(graph_spec, samples)
+        if self._config.use_dynamo or isinstance(module, OnnxModule):
+            return profiles
+
+        onnx_graph = onnx.load(onnx_path, load_external_data=False).graph
+        input_names = {value.name for value in onnx_graph.input} - {value.name for value in onnx_graph.initializer}
+        filtered_profiles = []
+        for profile in profiles:
+            filtered = Profile()
+            for name, (minimum, optimal, maximum) in profile.items():
+                if name in input_names:
+                    filtered.add(name, minimum, optimal, maximum)
+            filtered_profiles.append(filtered)
+        return filtered_profiles
 
     def get_profiles(self, graph_spec: GraphSpec, samples: Sequence[Sample]) -> list[Profile]:
         """Create profiles from samples or from graph_spec.
