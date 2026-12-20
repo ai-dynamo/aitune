@@ -14,11 +14,14 @@ from typing import Any, Literal, cast
 import torch
 from tabulate import tabulate
 
+from aitune.exceptions import AITuneUserInputError
 from aitune.global_context import BATCH_SIZE_KEY, global_context
 from aitune.torch.config import config
-from aitune.torch.module.locator import Locator, ObjectType
+from aitune.torch.module.locator import Locator, ObjectType, StructureData, TensorInputRule
 from aitune.torch.module.tensor_spec import InfoLevel, TensorSpec
 from aitune.utils.serialization import json_serialize
+
+InputStructures = tuple[tuple[Locator, str, StructureData, tuple[TensorInputRule, ...]], ...]
 
 
 @dataclass(frozen=True)
@@ -174,6 +177,7 @@ class SampleMetadata:
         strict: bool = False,
         llm_phase: Literal["prefill", "decode"] | None = None,
         ordered_mappings: tuple[tuple[Locator, OrderedMappingMetadata], ...] = (),
+        input_structures: InputStructures = (),
         container_types: tuple[tuple[Locator, type], ...] = (),
     ) -> None:
         """Create SampleMetadata from provided tensor data and other data.
@@ -186,9 +190,11 @@ class SampleMetadata:
             strict: Whether non-tensor leaves participate in matching.
             llm_phase: Optional prefill or decode identity for Transformers cache matching.
             container_types: Concrete input container subclasses used for graph selection.
+            input_structures: Structure keys and tensor rules supplied by registered adapters.
             ordered_mappings: Key order and tensor attribute aliases captured before template creation.
                 Used for reconstruction without changing existing graph equality or hashing rules.
         """
+        self._input_structures = input_structures
         self._container_types = container_types
         self._tensor_data = tensor_data
         self._other_data = other_data
@@ -205,16 +211,27 @@ class SampleMetadata:
         return self.describe(InfoLevel.FULL)
 
     def __eq__(self, __value: object) -> bool:
-        """Equality operator."""
+        """Equality operator.
+
+        Args:
+            __value: Other object to compare with this metadata.
+
+        Returns:
+            True when the other metadata selects the same recorded input graph.
+        """
         if not isinstance(__value, type(self)):
             return False
 
         # Prefill, decode, and ordinary metadata (None) use distinct graph identities.
         # Check both phases before choosing a comparison mode so equality is symmetric.
-        if self._llm_phase != __value._llm_phase or self.container_types != __value.container_types:
+        if (
+            self._llm_phase != __value._llm_phase
+            or self.container_types != __value.container_types
+            or _input_structure_key(self.input_structures) != _input_structure_key(__value.input_structures)
+        ):
             return False
 
-        if self._llm_phase is None:
+        if self._llm_phase is None or self.input_structures:
             return dict(self._tensor_data) == dict(__value._tensor_data) and dict(self._other_data) == dict(
                 __value._other_data
             )
@@ -222,7 +239,21 @@ class SampleMetadata:
         return dict(self._other_data) == dict(__value._other_data)
 
     def __hash__(self) -> int:
-        """Compute hash of sample metadata."""
+        """Compute hash of sample metadata.
+
+        Returns:
+            Hash based on graph selection metadata.
+        """
+        if self.input_structures:
+            return (
+                hash((
+                    frozenset(self._tensor_data),
+                    self._llm_phase,
+                    _input_structure_key(self.input_structures),
+                    self.container_types,
+                ))
+                ^ self._hash_other_data()
+            )
         if self._llm_phase is None:
             return hash(frozenset(self._tensor_data)) ^ self._hash_other_data() ^ hash(self.container_types)
         return hash(self._llm_phase) ^ self._hash_other_data() ^ hash(self.container_types)
@@ -270,6 +301,24 @@ class SampleMetadata:
             Input container paths and types, or an empty set for older metadata.
         """
         return frozenset(getattr(self, "_container_types", ()))
+
+    @property
+    def input_structures(self) -> InputStructures:
+        """Return the recorded adapter metadata.
+
+        Returns:
+            Adapter metadata, or an empty tuple for older checkpoints.
+        """
+        return getattr(self, "_input_structures", ())
+
+    @cached_property
+    def input_tensor_rules(self) -> dict[Locator, tuple[TensorInputRule, int]]:
+        """Index tensor rules and scope group identifiers to each input object.
+
+        Returns:
+            The rule and graph-wide group identifier for each adapted tensor path.
+        """
+        return _index_input_tensor_rules(self.input_structures)
 
     @property
     def strict(self) -> bool:
@@ -394,12 +443,33 @@ class SampleMetadata:
         """Create SampleMetadata from inputs keyed by forward parameter name.
 
         If strict is True, then other data is also included.
+
+        Args:
+            inputs: Normalized forward arguments used to record the input structure.
+            strict: Whether to include non-tensor values in graph matching.
+            batch_size: Logical batch size associated with the sample.
+
+        Returns:
+            Metadata describing the recorded input call.
+
+        Raises:
+            AITuneUserInputError: Input adapters declare conflicting rules for one tensor path.
         """
         effective_batch_size = cast(int | float, batch_size or global_context.get(BATCH_SIZE_KEY, float("nan")))
+        structures = tuple(
+            (locator, adapter.name, *adapter.describe(locator, value))
+            for locator, value, adapter in Locator.find_input_adapters(inputs)
+        )
+        tensor_rules = _index_input_tensor_rules(structures)
         tensor_data, other_data, cache_position = [], [], None
         for locator, value in Locator.find_leaves(inputs):
             if torch.is_tensor(value):
-                tensor_data.append((locator, TensorSpec.from_tensor(value, effective_batch_size)))
+                entry = tensor_rules.get(locator)
+                non_batch_axis = entry[0].axis if entry is not None else None
+                tensor_data.append((
+                    locator,
+                    TensorSpec.from_tensor(value, effective_batch_size, non_batch_axis=non_batch_axis),
+                ))
             elif strict:
                 other_data.append((locator, value))
             if config.enable_transformers_integration and locator.root_name == "cache_position":
@@ -415,6 +485,7 @@ class SampleMetadata:
             tuple(other_data),
             strict,
             llm_phase,
+            input_structures=structures,
             container_types=tuple(
                 (locator, type(value))
                 for locator, value in Locator.find_nodes(inputs)
@@ -459,6 +530,7 @@ class SampleMetadata:
             pickle.loads(data["other_data"]),
             data["strict"],
             data["llm_phase"],
+            input_structures=pickle.loads(data["input_structures"]) if "input_structures" in data else (),
             container_types=pickle.loads(data["container_types"]) if "container_types" in data else (),
             ordered_mappings=pickle.loads(data["ordered_mappings"])
             if "ordered_mappings" in data
@@ -481,6 +553,7 @@ class SampleMetadata:
             "other_data": pickle.dumps(self._other_data),
             "strict": self._strict,
             "llm_phase": self._llm_phase,
+            "input_structures": pickle.dumps(self.input_structures),
             "container_types": pickle.dumps(tuple(self.container_types)),
             "ordered_mappings": pickle.dumps(self.ordered_mappings),
         }
@@ -665,6 +738,49 @@ def batch_tensor(tensor: torch.Tensor, tensor_spec: TensorSpec, batch_size: int)
             repeat_indices[axis] = effective_batch_size
             tensor = tensor.repeat(repeat_indices)
     return tensor
+
+
+def _input_structure_key(
+    structures: InputStructures,
+) -> frozenset[tuple[Locator, str, StructureData, frozenset[TensorInputRule]]]:
+    """Compare adapter rules by path and content while preserving their recorded order for replay.
+
+    Args:
+        structures: Adapter descriptions in traversal order.
+
+    Returns:
+        An order-independent key that preserves each adapter's structure and complete rules.
+    """
+    if not structures:
+        return frozenset()
+    return frozenset((locator, name, structure, frozenset(rules)) for locator, name, structure, rules in structures)
+
+
+def _index_input_tensor_rules(structures: InputStructures) -> dict[Locator, tuple[TensorInputRule, int]]:
+    """Resolve adapter-local groups before comparing rules for the same tensor path.
+
+    Args:
+        structures: Adapter descriptions from recording or a checkpoint.
+
+    Returns:
+        Each tensor path's rule and graph-wide group identifier.
+
+    Raises:
+        AITuneUserInputError: A path has conflicting rules or belongs to multiple groups.
+    """
+    groups: dict[tuple[int, int], int] = {}
+    tensor_rules = {}
+    for index, (_, name, _, rules) in enumerate(structures):
+        for rule in rules:
+            group = groups.setdefault((index, rule.group), len(groups))
+            entry = (rule, group)
+            previous = tensor_rules.setdefault(rule.locator, entry)
+            if previous != entry:
+                raise AITuneUserInputError(
+                    f"Input adapter {name!r} declares a conflicting rule for {rule.locator}. "
+                    "Define the tensor path in one adapter with a single axis and group."
+                )
+    return tensor_rules
 
 
 def _copy_preserving_mapping_order(
