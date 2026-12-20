@@ -480,6 +480,22 @@ class Locator:
         return value_type in Locator._ignored_types or (condition is not None and condition(value))
 
     @staticmethod
+    def is_plain_tensor_container(cls: type) -> bool:
+        """Check whether a homogeneous group can skip per-instance traversal checks.
+
+        Args:
+            cls: Concrete type shared by all group members.
+
+        Returns:
+            True for tensor-only registrations without filters or nested adapters.
+        """
+        return (
+            Locator._user_types.get(cls) is True
+            and cls not in Locator._ignore_conditions
+            and cls not in Locator._input_adapters
+        )
+
+    @staticmethod
     def is_traversable(value: object) -> bool:
         """Return whether this locator can visit children of ``value``."""
         return Locator._get_iter_handler(type(value)) is not None

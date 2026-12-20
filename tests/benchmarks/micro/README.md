@@ -94,7 +94,10 @@ Prefill starts with an empty cache. `new_cache_and_restore` creates a fresh cach
 replay always adds the same number of layers. `new_cache` measures construction alone.
 
 Decode starts with 32 tokens per layer. Compare contiguous and strided key/value tensors with
-identical shapes. `make_contiguous` measures direct layout conversion on the already flattened inputs.
+identical shapes. In `decode-aliased`, both fields in each layer reference the same strided view.
+`apply_input_layout` measures the graph's layout handling on already flattened inputs, including
+alias detection. `make_contiguous` calls PyTorch directly on every input, so it copies shared
+views twice. Compare `prepare_inputs` across revisions for the full cost including flattening.
 Restoration reuses fixed 33-token results, keeping the workload bounded across repetitions.
 
 Use `cache_metadata` to measure recording, which collects complete shape information.

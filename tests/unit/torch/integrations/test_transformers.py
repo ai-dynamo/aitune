@@ -23,8 +23,9 @@ from aitune.torch.libs.exporting.dynamic_shapes import build_dynamic_shapes
 from aitune.torch.module.forward_effects_spec import InputMutationKind
 from aitune.torch.module.forward_signature import ForwardSignature
 from aitune.torch.module.graph_spec import GraphSpec
+from aitune.torch.module.locator import Locator
 from aitune.torch.module.recording_module import RecordingModule
-from aitune.torch.module.sample_metadata import SampleMetadata
+from aitune.torch.module.sample_metadata import GraphKey, SampleMetadata
 from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.task.profiling import (
     ModelExecutionTimeMeasuringStrategy,
@@ -300,6 +301,65 @@ def test_dynamic_cache_layout_handles_same_phase_and_shared_sequence():
         assert key_axes[2] is value_axes[2]
         assert (key_axes[2].min, key_axes[2].max) == (2, 4)
         assert key_axes[0] is not key_axes[2]
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
+def test_prepare_decode_inputs_tracks_live_strides_and_aliases():
+    """Convert only marked views and preserve aliases when the same graph serves different callers."""
+    cache = DynamicCache()
+    value = torch.arange(24, dtype=torch.float32).reshape(1, 2, 3, 4)
+    for index in range(2):
+        cache.update(value, value + 1, index)
+    graph = make_graph_spec(_AppendDynamicCache().forward, ((value, cache), {}))
+    graph = GraphSpec.from_dict(graph.to_dict())
+    first, second = cache.layers
+    assert isinstance(first, DynamicLayer) and isinstance(second, DynamicLayer)
+    # Distinct views can share storage without representing the same tensor.
+    storage = torch.arange(48, dtype=torch.float32).reshape(1, 2, 3, 8)
+    token = storage[..., ::2]
+    first.values = storage[..., 1::2]
+    second.keys = storage[..., 2:6]
+    arguments = {"value": token, "cache": cache}
+    flat = graph.prepare_inputs(arguments)
+    assert flat[0] is token
+    assert flat[1] is first.keys and flat[4] is second.values
+    assert flat[2].is_contiguous() and flat[3].is_contiguous()
+    torch.testing.assert_close(flat[2], first.values)
+    torch.testing.assert_close(flat[3], second.keys)
+
+    # A later call can introduce aliases across layers and an unmarked argument.
+    first.values = second.keys = token
+    aliased = graph.prepare_inputs(arguments)
+    assert aliased[0] is aliased[2] is aliased[3]
+    assert aliased[0].is_contiguous()
+    token.add_(1)
+    fresh = graph.prepare_inputs(arguments)
+    assert fresh[0] is fresh[2] is fresh[3]
+    torch.testing.assert_close(fresh[0], token)
+    torch.testing.assert_close(aliased[0], token - 1)
+
+
+@pytest.mark.usefixtures("dynamic_cache_5")
+def test_dispatch_respects_instance_filters_on_later_layers():
+    """Keep live dispatch consistent with recording when a layer filter changes."""
+    # Import only after the fixture checks whether the integration is enabled.
+    from aitune.torch.integrations.transformers.dynamic_cache import register_dynamic_cache
+
+    cache = DynamicCache()
+    value = torch.ones(1, 2, 3, 4)
+    for index in range(2):
+        cache.update(value, value, index)
+    inputs = {"cache": cache}
+    original = SampleMetadata.from_inputs(inputs, strict=True)
+    assert GraphKey.from_inputs(inputs, strict=True) == original.graph_key
+    Locator.register_user_type(DynamicLayer, only_tensors=True, ignore_if=lambda layer: layer is cache.layers[1])
+    try:
+        filtered = SampleMetadata.from_inputs(inputs, strict=True)
+        assert filtered != original
+        assert GraphKey.from_inputs(inputs, strict=True) == filtered.graph_key
+    finally:
+        register_dynamic_cache(DynamicCache, DynamicLayer)
+    assert GraphKey.from_inputs(inputs, strict=True) == original.graph_key
 
 
 @pytest.mark.usefixtures("dynamic_cache_5")

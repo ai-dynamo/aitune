@@ -108,15 +108,7 @@ class GraphSpec:
         Returns:
             Tensors in the order expected by the compiled backend.
         """
-        flat = self.input_spec.flatten_tensors(arguments)
-        converted: dict[int, torch.Tensor] = {}
-        for index in self._contiguous_input_indices:
-            tensor = flat[index]
-            if not tensor.is_contiguous() and id(tensor) not in converted:
-                converted[id(tensor)] = tensor.contiguous()
-        if not converted:
-            return flat
-        return tuple(converted.get(id(tensor), tensor) for tensor in flat)
+        return self._apply_input_layout(self.input_spec.flatten_tensors(arguments))
 
     def restore_outputs(
         self,
@@ -304,6 +296,47 @@ class GraphSpec:
             for index, (locator, _) in enumerate(self.input_spec.tensor_data)
             if locator in rules and rules[locator][0].contiguous
         )
+
+    def _apply_input_layout(self, flat: tuple[torch.Tensor, ...]) -> tuple[torch.Tensor, ...]:
+        """Apply layout rules without allocating an alias map for ordinary decode calls.
+
+        Args:
+            flat: Live tensors in recorded input order.
+
+        Returns:
+            The original tuple when no copy is needed, otherwise the prepared inputs.
+        """
+        for index in self._contiguous_input_indices:
+            if not flat[index].is_contiguous():
+                return self._convert_strided_inputs(flat)
+        return flat
+
+    def _convert_strided_inputs(self, flat: tuple[torch.Tensor, ...]) -> tuple[torch.Tensor, ...]:
+        """Convert each distinct tensor at most once.
+
+        Args:
+            flat: Live inputs with at least one required layout conversion.
+
+        Returns:
+            Prepared inputs with all references to the same tensor kept together.
+        """
+        indices = self._contiguous_input_indices
+        # Check the whole call because an unmarked argument may alias a marked cache tensor.
+        # Distinct tensors can use contiguous() directly, which returns existing contiguous inputs.
+        identities = tuple(map(id, flat))
+        if len(set(identities)) == len(flat):
+            prepared = list(flat)
+            for index in indices:
+                prepared[index] = flat[index].contiguous()
+            return tuple(prepared)
+
+        converted: dict[int, torch.Tensor] = {}
+        for index in indices:
+            tensor = flat[index]
+            identity = identities[index]
+            if identity not in converted and not tensor.is_contiguous():
+                converted[identity] = tensor.contiguous()
+        return tuple(converted.get(identity, tensor) for identity, tensor in zip(identities, flat, strict=True))
 
     @cached_property
     def _shared_input_dimensions(self) -> dict[Locator, tuple[int, DynamicDim]]:

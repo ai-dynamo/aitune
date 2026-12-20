@@ -78,16 +78,19 @@ def _decode_dispatch(locator: Locator, cache: Any) -> AdapterDispatch | None:
         return None
     if Locator.is_ignored(cache.layers) or Locator.get_input_adapter(cache.layers) is not None:
         return None
+    # is_unsupported already established a single concrete layer type. Read its
+    # current registration once per call because applications can replace it.
+    if cache.layers and not Locator.is_plain_tensor_container(type(cache.layers[0])):
+        return None
 
     groups: dict[int, int] = {}
     layout = []
     ranks = []
     for layer in cache.layers:
-        if Locator.is_ignored(layer) or Locator.get_input_adapter(layer) is not None:
-            return None
         if layer.is_initialized is not True or not _LAYER_FIELDS.issuperset(vars(layer)):
             return None
-        if type(layer.keys) is not torch.Tensor or type(layer.values) is not torch.Tensor:
+        keys, values = layer.keys, layer.values
+        if type(keys) is not torch.Tensor or type(values) is not torch.Tensor:
             return None
         if not isinstance(getattr(layer, "device", None), torch.device):
             return None
@@ -95,7 +98,7 @@ def _decode_dispatch(locator: Locator, cache: Any) -> AdapterDispatch | None:
         if dtype is not None and not isinstance(dtype, torch.dtype):
             return None
         layout.append(_layer_group(layer, groups))
-        ranks.extend((layer.keys.ndim, layer.values.ndim))
+        ranks.extend((keys.ndim, values.ndim))
     return _dispatch_key(locator, cache.layer_class_to_replicate is not None, tuple(layout), tuple(ranks))
 
 
