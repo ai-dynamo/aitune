@@ -1085,7 +1085,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         return result
 
-    def _prepare_inputs(self, arguments: dict[str, Any], graph_spec: GraphSpec):
+    def _prepare_inputs(self, arguments: dict[str, Any], graph_spec: GraphSpec) -> dict[str, torch.Tensor]:
         """Prepare input tensors from normalized arguments.
 
         Args:
@@ -1103,7 +1103,11 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         for locator, tensor_spec in graph_spec.input_spec.tensor_data:
             name = graph_spec.tensor_name(locator, tensor_spec, "input")
             if name in engine_input_names:
-                inputs[name] = locator.get_value(arguments)
+                tensor = locator.get_value(arguments)
+                if TYPE_CHECKING:
+                    # The graph's tensor_data contains only locators for tensor inputs.
+                    assert isinstance(tensor, torch.Tensor)  # noqa: S101
+                inputs[name] = tensor
             else:
                 logger.debug("Input: %s not found in inputs", name)
 
