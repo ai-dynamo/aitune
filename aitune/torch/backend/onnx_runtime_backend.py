@@ -277,7 +277,8 @@ class ONNXRuntimeBackend(Backend[ONNXRuntimeBackendConfig]):
         assert self._session is not None, "ONNX session is not loaded. Call build() or deploy() first."  # noqa: S101
         graph_spec = cast(GraphSpec, self._graph_spec)
         arguments = graph_spec.forward_signature.normalize(args, kwargs).arguments
-        inputs = self._prepare_inputs(arguments)
+        session_input_names = {inp.name for inp in self._session.get_inputs()}
+        inputs = self._prepare_inputs(arguments, graph_spec, session_input_names)
         outputs = run_onnx(self._session, inputs, self.device)
         return self._prepare_outputs(outputs, arguments)
 
@@ -359,18 +360,26 @@ class ONNXRuntimeBackend(Backend[ONNXRuntimeBackendConfig]):
         for args, kwargs in samples:
             self._infer(*args, **kwargs)
 
-    def _prepare_inputs(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _prepare_inputs(
+        arguments: dict[str, Any], graph_spec: GraphSpec, session_input_names: set[str]
+    ) -> dict[str, Any]:
         """Select recorded tensors that remain ONNX session inputs.
 
         ONNX may remove unused inputs during export. The shared executor binds
         tensors on their current device.
+
+        Args:
+            arguments: Inputs keyed by normalized forward parameter name.
+            graph_spec: Graph used to normalize the current call.
+            session_input_names: Input names exposed by the active session.
+
+        Returns:
+            Recorded tensors keyed by session input name.
         """
-        if self._graph_spec is None or self._session is None:
-            raise RuntimeError("ONNX Runtime inputs require a loaded graph and an active session.")
-        session_input_names = {inp.name for inp in self._session.get_inputs()}
         inputs: dict[str, Any] = {}
-        for locator, tensor_spec in self._graph_spec.input_spec.tensor_data:
-            name = self._graph_spec.tensor_name(locator, tensor_spec, "input")
+        for locator, tensor_spec in graph_spec.input_spec.tensor_data:
+            name = graph_spec.tensor_name(locator, tensor_spec, "input")
             if name not in session_input_names:
                 logger.debug("Input: %s not found in session inputs", name)
                 continue

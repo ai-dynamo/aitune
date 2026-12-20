@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, ClassVar, Self, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 import torch
 import torch.nn as nn
@@ -742,7 +742,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
                 # Prepare inputs
                 arguments = graph_spec.forward_signature.normalize(args, kwargs).arguments
-                inputs = self._prepare_inputs(arguments)
+                inputs = self._prepare_inputs(arguments, graph_spec)
                 if not inputs:
                     raise ValueError("No input tensors provided for inference")
 
@@ -1085,26 +1085,23 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         return result
 
-    def _prepare_inputs(self, arguments: dict[str, Any]):
+    def _prepare_inputs(self, arguments: dict[str, Any], graph_spec: GraphSpec):
         """Prepare input tensors from normalized arguments.
 
         Args:
             arguments: Inputs keyed by normalized forward parameter name.
+            graph_spec: Graph used to normalize the current call.
 
         Returns:
-            dict: Dictionary mapping input names to tensors
-
-        Raises:
-            ValueError: If inputs are missing or incorrect
-            RuntimeError: The graph or engine is unavailable.
+            Recorded tensors keyed by engine input name.
         """
-        if self._graph_spec is None or self._engine_info is None:
-            raise RuntimeError("TensorRT inputs require a loaded graph and an active engine.")
-        # Use input_names property directly from engine_info
+        if TYPE_CHECKING:
+            # Activation installs engine information together with the execution context.
+            assert self._engine_info is not None  # noqa: S101
         engine_input_names = set(self._engine_info.input_names)
         inputs = {}
-        for locator, tensor_spec in self._graph_spec.input_spec.tensor_data:
-            name = self._graph_spec.tensor_name(locator, tensor_spec, "input")
+        for locator, tensor_spec in graph_spec.input_spec.tensor_data:
+            name = graph_spec.tensor_name(locator, tensor_spec, "input")
             if name in engine_input_names:
                 inputs[name] = locator.get_value(arguments)
             else:
