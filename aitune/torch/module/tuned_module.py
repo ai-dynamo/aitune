@@ -71,8 +71,6 @@ class TunedModule:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Run the call through the tuned module."""
-        self._forward_signature.normalize(args, kwargs)
-        # Validate the signature without changing the caller's positional/keyword layout.
         sample = (args, kwargs)
         with global_context:
             global_context.set(MODULE_CONTEXT_KEY, self._module_name)
@@ -96,6 +94,8 @@ class TunedModule:
     def call_unique_backend(self, sample: Sample):
         """Calls the only backend without checking metadata."""
         args, kwargs = sample
+        # Skipping graph matching still requires a valid call signature.
+        self._forward_signature.normalize(args, kwargs)
         return self._unique_backend.infer(*args, **kwargs)
 
     def safe_call_backend(self, sample: Sample):
@@ -103,7 +103,8 @@ class TunedModule:
         args, kwargs = sample
         forward_inputs = self._forward_signature.normalize(args, kwargs)
         sample_metadata = SampleMetadata.from_inputs(forward_inputs.arguments, strict=self._config.strict_mode)
-        if sample_metadata not in self._backends:
+        backend = self._backends.get(sample_metadata)
+        if backend is None:
             message = self.ERROR_NO_BACKEND_FOUND.format(sample_metadata)
             for recorded in self._backends:
                 hint = identity_mismatch_hint(recorded, sample_metadata, allow_unrecorded=True)
@@ -111,7 +112,6 @@ class TunedModule:
                     raise RuntimeError(message + hint)
             raise RuntimeError(message)
 
-        backend = self._backends[sample_metadata]
         return backend.infer(*args, **kwargs)
 
     def activate(self):

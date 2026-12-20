@@ -239,12 +239,16 @@ class ForwardEffectsSpec:
             if mutation.output_index is None:
                 raise RuntimeError(f"Tensor mutation at {mutation.locator} has no corresponding flat output.")
             value = flat_outputs[mutation.output_index]
+            # Growing caches replace each key and value. Only in-place copies need a backend policy.
+            if mutation.kind == InputMutationKind.REPLACE_TENSOR:
+                mutation.locator.set_value(arguments, value)
+                continue
             policy = (tensor_mutation_policies or {}).get(
                 mutation.output_index,
                 TensorMutationPolicy.PRESERVE_INPUT,
             )
             replace_input = policy == TensorMutationPolicy.REPLACE_INPUT and mutation.can_replace_input(arguments)
-            if mutation.kind == InputMutationKind.COPY_TENSOR and not replace_input:
+            if not replace_input:
                 target = mutation.locator.get_value(arguments)
                 if not isinstance(target, torch.Tensor):
                     raise TypeError(

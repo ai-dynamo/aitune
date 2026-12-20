@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Inspect plain Transformers dynamic caches without importing the optional dependency."""
 
+from functools import lru_cache
 from typing import Any
 
 from aitune.torch.module.locator import InputAdapter, Locator, ObjectType, StructureData, TensorInputRule
@@ -58,20 +59,38 @@ def _describe(locator: Locator, cache: Any) -> tuple[StructureData, tuple[Tensor
     """
     group_by_length: dict[int, int] = {}
     layers: list[str | int] = []
-    rules = []
-    parent = (*locator.path_iter(), ("layers", ObjectType.USER_TYPE))
-    for index, layer in enumerate(cache.layers):
+    for layer in cache.layers:
         length = layer.get_seq_length()
         group = group_by_length.setdefault(length, len(group_by_length)) if length else None
         layers.append(group if group is not None else ("empty" if layer.is_initialized else "lazy"))
-        if layer.is_initialized:
-            for field in ("keys", "values"):
-                path = Locator((*parent, (index, ObjectType.SEQUENCE), (field, ObjectType.USER_TYPE)))
-                if group is None:
-                    rules.append(TensorInputRule(path, infer_shape_only=True))
-                else:
-                    rules.append(TensorInputRule(path, axis=-2, group=group, contiguous=True))
-    return (cache.layer_class_to_replicate is not None, tuple(layers)), tuple(rules)
+    layout = tuple(layers)
+    return (cache.layer_class_to_replicate is not None, layout), _tensor_rules(locator, layout)
+
+
+@lru_cache(maxsize=128)
+def _tensor_rules(locator: Locator, layout: tuple[str | int, ...]) -> tuple[TensorInputRule, ...]:
+    """Reuse immutable rules while the layer layout stays the same across decode steps.
+
+    Args:
+        locator: Absolute cache path, including any enclosing containers.
+        layout: Per-layer length group, or the empty or lazy state. The key excludes
+            actual lengths and holds no reference to the cache or its tensors.
+
+    Returns:
+        Key and value rules in layer order.
+    """
+    parent = (*locator.path_iter(), ("layers", ObjectType.USER_TYPE))
+    rules = []
+    for index, group in enumerate(layout):
+        if group == "lazy":
+            continue
+        for field in ("keys", "values"):
+            path = Locator((*parent, (index, ObjectType.SEQUENCE), (field, ObjectType.USER_TYPE)))
+            if isinstance(group, int):
+                rules.append(TensorInputRule(path, axis=-2, group=group, contiguous=True))
+            else:
+                rules.append(TensorInputRule(path, infer_shape_only=True))
+    return tuple(rules)
 
 
 def _capture_appends(cache: Any, before: StructureData) -> int | None:
