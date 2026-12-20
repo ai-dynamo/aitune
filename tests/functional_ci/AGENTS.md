@@ -71,6 +71,7 @@ their own strategies.
 | `test_wrap_shared_weights.py` | `wrap` on modules from `inspect(..., call_tree=True)` on toys from `tests/toy_models/call_tree_models.py` with shared weights: without the call tree they fail after offloading, with it they match eager (`export` backends, which build ahead of time and offload) |
 | `test_transformers_static_cache.py` | Real Transformers `StaticCache` with lazy and initialized state on every backend: AOT tuning and checkpoint reload, plus JIT tuning and consecutive decode updates; no model downloads |
 | `test_transformers_encoder_decoder_cache.py` | Real `EncoderDecoderCache` with nested lazy or initialized static caches on every backend: AOT save/load, JIT tuning, cross-attention readiness, and independent callers; no model downloads |
+| `test_ring_buffer_cache.py` | Streaming audio convolution with a registered fixed-size ring buffer: tensor offsets, wrap-around, independent streams, AOT save/load, and JIT tuning |
 | `test_<use_case>.py` | One use case on all backends, one test per tuning type: `test_graph_breaks.py`, `test_multiple_graphs.py`, `test_pipelines.py`, `test_forward_hooks.py` |
 | other `test_*.py` | One file per feature area: lifecycle, shapes, topology, JIT, strategies, precision, ONNX input, pipelines, kernel selector, inspect call tree (`test_inspect_call_tree.py`, no backend) |
 
