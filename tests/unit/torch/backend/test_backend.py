@@ -11,7 +11,13 @@ import pytest
 import torch
 import torch.nn as nn
 
-from aitune.torch.backend import ONNXRuntimeBackend, TensorRTBackend, TorchEagerBackend
+from aitune.torch.backend import (
+    ONNXRuntimeBackend,
+    TensorRTBackend,
+    TorchEagerBackend,
+    TorchInductorAotBackend,
+    TorchInductorJitBackend,
+)
 from aitune.torch.backend.backend import (
     BackendConfig,
     BackendState,
@@ -77,7 +83,21 @@ class AllExecutionModesSleepBackend(SleepBackend):
 
 
 def test_sleep_backend_declares_single_gpu_execution():
-    assert SleepBackend._execution_modes == frozenset({ExecutionMode.SINGLE_GPU})
+    assert SleepBackend().execution_modes == frozenset({ExecutionMode.SINGLE_GPU})
+
+
+@pytest.mark.parametrize(
+    "backend_cls, expected",
+    [
+        (TorchEagerBackend, True),
+        (TorchInductorJitBackend, True),
+        (TorchInductorAotBackend, False),
+        (TensorRTBackend, False),
+        (ONNXRuntimeBackend, False),
+    ],
+)
+def test_backend_reports_native_weight_usage(backend_cls, expected):
+    assert backend_cls().uses_native_weights is expected
 
 
 def test_backend_exposes_build_mode():

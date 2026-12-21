@@ -392,4 +392,4 @@ class KernelSelectorBackend(Backend[KernelSelectorBackendConfig | None]):
     def _adopt_delegate_modes(self) -> None:
         """Expose the delegate's build and execution capabilities."""
         self._build_mode = self._delegate_backend.build_mode
-        self._execution_modes = self._delegate_backend._execution_modes
+        self._execution_modes = self._delegate_backend.execution_modes

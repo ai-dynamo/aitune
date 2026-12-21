@@ -95,7 +95,7 @@ class TorchInductorJitBackend(Backend[TorchInductorJitBackendConfig]):
     """Backend that does torch compilation with Inductor."""
 
     _build_mode = BuildMode.JUST_IN_TIME
-    _shares_module_weights = True
+    _uses_native_weights = True
     _execution_modes = frozenset({ExecutionMode.SINGLE_GPU, ExecutionMode.MULTI_GPU})
 
     # State dictionary keys

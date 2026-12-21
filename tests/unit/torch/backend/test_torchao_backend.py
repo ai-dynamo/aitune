@@ -110,7 +110,7 @@ def test_torchao_config_key():
 
 
 def test_torchao_supports_single_and_multi_gpu_execution():
-    assert TorchAOBackend._execution_modes == frozenset({ExecutionMode.SINGLE_GPU, ExecutionMode.MULTI_GPU})
+    assert TorchAOBackend().execution_modes == frozenset({ExecutionMode.SINGLE_GPU, ExecutionMode.MULTI_GPU})
 
 
 def test_torchao_config_key_includes_compile_options():

@@ -327,8 +327,8 @@ def test_backend_adopts_delegate_modes(delegate):
     plan, _ = _prepared_plan()
     backend = _backend(delegate, _PlanOptimizer(plan))
 
-    assert backend._build_mode is delegate._build_mode
-    assert backend._execution_modes == delegate._execution_modes
+    assert backend.build_mode is delegate.build_mode
+    assert backend.execution_modes == delegate.execution_modes
 
 
 def test_create_optimizer_uses_backend_config(mocker):

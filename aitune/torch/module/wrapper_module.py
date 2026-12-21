@@ -27,7 +27,7 @@ from aitune.torch.tune_data.reporting import report_graph_tune, report_module_tu
 from aitune.torch.tune_strategy.resolver import (
     StrategyOption,
     materialize_strategy,
-    requires_shared_weights,
+    requires_native_weights,
     resolve_strategy,
 )
 from aitune.torch.tune_strategy.tune_strategy import (
@@ -596,8 +596,11 @@ class Module(wrapt.CallableObjectProxy):
         else:
             raise RuntimeError("No strategy provided. Cannot tune module.")
 
-        shared = requires_shared_weights(self.__wrapped__, options, len(graph_specs), device)
-        return [materialize_strategy(option, self.__wrapped__, require_shared_weights=shared) for option in options]
+        native_weights_only = requires_native_weights(self.__wrapped__, options, len(graph_specs), device)
+        return [
+            materialize_strategy(option, self.__wrapped__, native_weights_only=native_weights_only)
+            for option in options
+        ]
 
 
 def get_object_name(obj: Any) -> str:

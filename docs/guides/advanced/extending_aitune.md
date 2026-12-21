@@ -94,6 +94,10 @@ AITune calls the public lifecycle methods, and the backend implements the corres
 backend from `_build()`. Give different backend configurations distinct cache keys. If rebuilding or restoring
 execution requires the original PyTorch module, declare the backend as just-in-time so AITune retains that module.
 
+Set `_uses_native_weights = True` only if every graph runner uses the original module's parameter storage directly.
+The default is `False`. The example above creates its own copy of the weights, so it keeps the default.
+Automatic selection checks this capability when a separate copy per graph would exceed GPU capacity.
+
 For checkpoint loading, make the backend package available and import its class before calling `ait.load()`. The
 loader resolves backend names among imported direct subclasses of `Backend`, so give the class a unique name. If the
 backend needs an engine file or directory, include it in the serialized state using `ArtifactPath` so AITune bundles

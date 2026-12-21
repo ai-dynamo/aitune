@@ -68,6 +68,16 @@ def count_parameters(module: nn.Module) -> int:
     return num_params
 
 
+@torch.no_grad()
+def local_parameter_bytes(module: nn.Module) -> int:
+    """Count one copy of the parameters on this rank, including local shards and full replicas."""
+    total = 0
+    for parameter in module.parameters():
+        local = parameter.to_local() if isinstance(parameter, DTensor) else parameter
+        total += local.numel() * local.element_size()
+    return total
+
+
 def move_module_to_device(module: nn.Module, device: str | torch.device) -> None:
     """Move a module while preserving application-owned distributed placement."""
     if has_distributed_placement(module):

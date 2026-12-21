@@ -19,13 +19,14 @@ from aitune.torch.backend import (
     TorchInductorJitBackend,
 )
 from aitune.torch.backend.backend import BuildMode, ExecutionMode, ModuleFormat
-from aitune.torch.distributed import coordinator, has_distributed_placement, is_distributed_module
+from aitune.torch.distributed import coordinator, is_distributed_module
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.tune_strategy.latency_budget_strategy import LatencyBudgetStrategy
 from aitune.torch.tune_strategy.max_throughput_strategy import MaxThroughputStrategy
 from aitune.torch.tune_strategy.min_latency_strategy import MinLatencyStrategy
 from aitune.torch.tune_strategy.mixin.find_max_batch_size_mixin import FindMaxBatchSizeMixin
 from aitune.torch.tune_strategy.tune_strategy import TuneStrategy
+from aitune.torch.utils.module import local_parameter_bytes
 
 logger = getLogger(__name__)
 
@@ -93,6 +94,7 @@ class DynamicTuneStrategy(BaseModel):
     compilation: Compilation = "any"
     constraints: Sequence[Constraint] = Field(default_factory=list)
     _find_max_batch_size: bool | None = None
+    _native_weights_only: bool = False
 
     @field_validator("constraints", mode="before")
     @classmethod
@@ -104,10 +106,15 @@ class DynamicTuneStrategy(BaseModel):
         self._find_max_batch_size = enable
         return self
 
-    def materialize(self, module: nn.Module, *, require_shared_weights: bool = False) -> TuneStrategy:
+    def require_native_weights(self) -> Self:
+        """Restrict selection to backends that use the original module's parameters."""
+        self._native_weights_only = True
+        return self
+
+    def materialize(self, module: nn.Module) -> TuneStrategy:
         """Create a concrete strategy with fresh backends for ``module``."""
         backends = _resolve_backends(
-            module, compilation=self.compilation, require_shared_weights=require_shared_weights
+            module, compilation=self.compilation, native_weights_only=self._native_weights_only
         )
 
         # Only one constraint with metric='latency' and relation='at_most' is supported.
@@ -183,48 +190,49 @@ def resolve_strategy(
     return DynamicTuneStrategy(objective=objective, compilation=compilation, constraints=constraints)
 
 
-def requires_shared_weights(
+def requires_native_weights(
     module: nn.Module, strategies: Sequence[StrategyOption], graph_count: int, device: torch.device | None
 ) -> bool:
-    """Estimate whether a full copy of the parameters per graph exceeds GPU capacity."""
+    """Check whether per-graph copies of local parameters exceed GPU capacity on any rank."""
     if graph_count < 2 or device is None or device.type != "cuda":
         return False
     if not any(isinstance(strategy, DynamicTuneStrategy) for strategy in strategies):
         return False
-    # Logical parameter sizes may span several devices for application-managed placements.
-    if has_distributed_placement(module):
-        return False
 
     # TODO: Have inspection provide the graph count and weight estimate before recording.
-    # Use total capacity because other runners and the original weights can be offloaded.
-    weight_bytes = sum(parameter.numel() * parameter.element_size() for parameter in module.parameters())
+    # Total capacity gives an upper bound independent of other runners currently on the GPU.
+    weight_bytes = local_parameter_bytes(module)
     capacity = torch.cuda.get_device_properties(device).total_memory
-    # Every rank must resolve the same candidates for replicated modules.
-    capacity = min(coordinator.collect(capacity))
-    if graph_count * weight_bytes <= capacity:
-        return False
-
-    logger.warning(
-        "Skipping automatic backends with separate weight copies for %s. "
-        "%d graphs at %.2f GiB per copy would exceed the smallest GPU capacity of %.2f GiB.",
-        type(module).__qualname__,
-        graph_count,
-        weight_bytes / 2**30,
-        capacity / 2**30,
-    )
-    return True
+    # Keep each shard paired with its own GPU so all ranks agree even when shard sizes differ.
+    for rank, (rank_bytes, rank_capacity) in enumerate(coordinator.collect((weight_bytes, capacity))):
+        if graph_count * rank_bytes <= rank_capacity:
+            continue
+        logger.warning(
+            "Limiting automatic selection for %s to backends that use native weights. "
+            "On rank %d, %d graphs at %.2f GiB per copy would exceed the GPU capacity of %.2f GiB.",
+            type(module).__qualname__,
+            rank,
+            graph_count,
+            rank_bytes / 2**30,
+            rank_capacity / 2**30,
+        )
+        return True
+    return False
 
 
 def materialize_strategy(
-    strategy: StrategyOption, module: nn.Module, *, require_shared_weights: bool = False
+    strategy: StrategyOption, module: nn.Module, *, native_weights_only: bool = False
 ) -> TuneStrategy:
     """Resolve a dynamic strategy for ``module`` or preserve an explicit strategy."""
-    if isinstance(strategy, DynamicTuneStrategy):
-        return strategy.materialize(module, require_shared_weights=require_shared_weights)
-    return strategy
+    if not isinstance(strategy, DynamicTuneStrategy):
+        return strategy
+    if native_weights_only:
+        # A caller can reuse the same request for other modules with different memory requirements.
+        strategy = strategy.clone().require_native_weights()
+    return strategy.materialize(module)
 
 
-def _resolve_backends(module: nn.Module, *, compilation: Compilation, require_shared_weights: bool) -> list[Backend]:
+def _resolve_backends(module: nn.Module, *, compilation: Compilation, native_weights_only: bool) -> list[Backend]:
     """Create default candidates compatible with the module and requested compilation."""
     module_format = ModuleFormat.ONNX if isinstance(module, OnnxModule) else ModuleFormat.TORCH
     if module_format is ModuleFormat.ONNX:
@@ -241,7 +249,9 @@ def _resolve_backends(module: nn.Module, *, compilation: Compilation, require_sh
         ]
 
     execution_mode = ExecutionMode.MULTI_GPU if is_distributed_module(module) else ExecutionMode.SINGLE_GPU
-    backends = [backend for backend in backends if execution_mode in backend._execution_modes]
+    backends = [backend for backend in backends if execution_mode in backend.execution_modes]
+    if native_weights_only:
+        backends = [backend for backend in backends if backend.uses_native_weights]
 
     build_mode = {
         "aot": BuildMode.AHEAD_OF_TIME,
@@ -251,14 +261,8 @@ def _resolve_backends(module: nn.Module, *, compilation: Compilation, require_sh
         backends = [backend for backend in backends if backend.build_mode is build_mode]
 
     if not backends:
-        raise RuntimeError(
-            f"No default backends support module {module.__class__.__qualname__!r} with compilation={compilation!r}."
-        )
-    if require_shared_weights:
-        backends = [backend for backend in backends if backend._shares_module_weights]
-        if not backends:
-            raise RuntimeError(
-                f"No default backends for {type(module).__qualname__!r} with compilation={compilation!r} "
-                "support shared weights. Separate copies for the recorded graphs would exceed GPU capacity."
-            )
+        message = f"No default backends support module {type(module).__qualname__!r} with compilation={compilation!r}."
+        if native_weights_only:
+            message += " Only backends using native weights are eligible because per-graph copies exceed GPU capacity."
+        raise RuntimeError(message)
     return backends

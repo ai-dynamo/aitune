@@ -41,7 +41,7 @@ class TorchEagerBackend(Backend[TorchEagerBackendConfig]):
 
     _execution_modes = frozenset({ExecutionMode.SINGLE_GPU, ExecutionMode.MULTI_GPU})
     _build_mode = BuildMode.JUST_IN_TIME
-    _shares_module_weights = True
+    _uses_native_weights = True
 
     # State dictionary keys
     STATE_TYPE = "type"

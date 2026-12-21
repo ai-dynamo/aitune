@@ -75,10 +75,10 @@ class Config:
             graph_count: Number of recorded graph specifications for this module.
             device: Resolved tuning device for estimating weight capacity.
         """
-        from aitune.torch.tune_strategy.resolver import materialize_strategy, requires_shared_weights
+        from aitune.torch.tune_strategy.resolver import materialize_strategy, requires_native_weights
 
-        shared = requires_shared_weights(module, [self.strategy], graph_count, device)
-        return materialize_strategy(self.strategy, module, require_shared_weights=shared)
+        native_weights_only = requires_native_weights(module, [self.strategy], graph_count, device)
+        return materialize_strategy(self.strategy, module, native_weights_only=native_weights_only)
 
     def reset_to_defaults(self) -> None:
         """Reset all options to their default values (e.g. for test isolation)."""

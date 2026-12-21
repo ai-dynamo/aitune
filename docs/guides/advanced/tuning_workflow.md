@@ -167,11 +167,13 @@ All selected runners still need to fit together for inference.
 
 For CUDA modules with multiple recorded graphs, automatic selection estimates the cost of one
 copy of the module parameters per graph. If that estimate exceeds GPU capacity, the resolver
-keeps only backends that share the original weights across graphs. This currently leaves
-Torch Inductor JIT. An automatic `compilation="aot"` request fails resolution in this case
+keeps only backends that use **native weights**, meaning each runner uses the original
+module's parameter storage directly. Torch Inductor JIT is currently the only automatic
+candidate that qualifies. An automatic `compilation="aot"` request fails resolution in this case
 and follows the usual tuning failure policy. Explicit backend lists and pinned backends
-remain eligible. The estimate skips application-managed distributed placements, where logical
-parameter sizes may span devices. It excludes activations, workspaces and other modules,
+remain eligible. Each rank counts its local DTensor shards and the full size of replicated
+parameters against its own GPU capacity. If any rank exceeds its capacity, all ranks apply
+the same restriction. The estimate excludes activations, workspaces and other modules,
 so passing this check does not guarantee that all runners will fit.
 
 Profiling a JIT candidate can move the original weights back to CUDA. If an AOT backend wins,

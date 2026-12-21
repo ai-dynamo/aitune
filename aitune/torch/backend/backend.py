@@ -193,8 +193,8 @@ class Backend(ABC, Generic[ConfigType]):
     _devices: ClassVar[list[str]] = ["cpu", "cuda"]
     _execution_modes: ClassVar[frozenset[ExecutionMode]]
     _build_mode: ClassVar[BuildMode]
-    # Whether runners for different graphs reuse the original module's parameters.
-    _shares_module_weights: ClassVar[bool] = False
+    # Native weights use the original module's parameter storage without a copy per graph.
+    _uses_native_weights: ClassVar[bool] = False
     _supported_modules: ClassVar[frozenset[ModuleFormat]] = frozenset({ModuleFormat.TORCH})
 
     def __init_subclass__(cls, **kwargs) -> None:
@@ -288,7 +288,7 @@ class Backend(ABC, Generic[ConfigType]):
         from aitune.torch.distributed import is_distributed_module
 
         execution_mode = ExecutionMode.MULTI_GPU if is_distributed_module(module) else ExecutionMode.SINGLE_GPU
-        if execution_mode not in self._execution_modes:
+        if execution_mode not in self.execution_modes:
             raise RuntimeError(f"Backend {self.name} does not support {execution_mode.value} execution")
 
     @annotate(color="cyan")
@@ -431,6 +431,16 @@ class Backend(ABC, Generic[ConfigType]):
     def build_mode(self) -> BuildMode:
         """Return when the backend builds the tuned module."""
         return self._build_mode
+
+    @property
+    def execution_modes(self) -> frozenset[ExecutionMode]:
+        """Return the execution modes supported by this backend."""
+        return self._execution_modes
+
+    @property
+    def uses_native_weights(self) -> bool:
+        """Return whether graph runners use the original module's parameter storage directly."""
+        return self._uses_native_weights
 
     @property
     def is_active(self) -> bool:
