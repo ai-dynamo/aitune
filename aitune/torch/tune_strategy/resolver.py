@@ -3,8 +3,10 @@
 """Create tune strategies whose backends are resolved for each module."""
 
 from collections.abc import Sequence
+from logging import getLogger
 from typing import Literal, Self
 
+import torch
 import torch.nn as nn
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, field_validator, model_validator, validate_call
 
@@ -17,13 +19,15 @@ from aitune.torch.backend import (
     TorchInductorJitBackend,
 )
 from aitune.torch.backend.backend import BuildMode, ExecutionMode, ModuleFormat
-from aitune.torch.distributed import is_distributed_module
+from aitune.torch.distributed import coordinator, has_distributed_placement, is_distributed_module
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.tune_strategy.latency_budget_strategy import LatencyBudgetStrategy
 from aitune.torch.tune_strategy.max_throughput_strategy import MaxThroughputStrategy
 from aitune.torch.tune_strategy.min_latency_strategy import MinLatencyStrategy
 from aitune.torch.tune_strategy.mixin.find_max_batch_size_mixin import FindMaxBatchSizeMixin
 from aitune.torch.tune_strategy.tune_strategy import TuneStrategy
+
+logger = getLogger(__name__)
 
 Relation = Literal["at_most"]
 Objective = Literal["throughput", "latency"]
@@ -100,9 +104,11 @@ class DynamicTuneStrategy(BaseModel):
         self._find_max_batch_size = enable
         return self
 
-    def materialize(self, module: nn.Module) -> TuneStrategy:
+    def materialize(self, module: nn.Module, *, require_shared_weights: bool = False) -> TuneStrategy:
         """Create a concrete strategy with fresh backends for ``module``."""
-        backends = _resolve_backends(module, compilation=self.compilation)
+        backends = _resolve_backends(
+            module, compilation=self.compilation, require_shared_weights=require_shared_weights
+        )
 
         # Only one constraint with metric='latency' and relation='at_most' is supported.
         latency_limit = next(iter(self.constraints), None)
@@ -177,14 +183,48 @@ def resolve_strategy(
     return DynamicTuneStrategy(objective=objective, compilation=compilation, constraints=constraints)
 
 
-def materialize_strategy(strategy: StrategyOption, module: nn.Module) -> TuneStrategy:
+def requires_shared_weights(
+    module: nn.Module, strategies: Sequence[StrategyOption], graph_count: int, device: torch.device | None
+) -> bool:
+    """Estimate whether a full copy of the parameters per graph exceeds GPU capacity."""
+    if graph_count < 2 or device is None or device.type != "cuda":
+        return False
+    if not any(isinstance(strategy, DynamicTuneStrategy) for strategy in strategies):
+        return False
+    # Logical parameter sizes may span several devices for application-managed placements.
+    if has_distributed_placement(module):
+        return False
+
+    # TODO: Have inspection provide the graph count and weight estimate before recording.
+    # Use total capacity because other runners and the original weights can be offloaded.
+    weight_bytes = sum(parameter.numel() * parameter.element_size() for parameter in module.parameters())
+    capacity = torch.cuda.get_device_properties(device).total_memory
+    # Every rank must resolve the same candidates for replicated modules.
+    capacity = min(coordinator.collect(capacity))
+    if graph_count * weight_bytes <= capacity:
+        return False
+
+    logger.warning(
+        "Skipping automatic backends with separate weight copies for %s. "
+        "%d graphs at %.2f GiB per copy would exceed the smallest GPU capacity of %.2f GiB.",
+        type(module).__qualname__,
+        graph_count,
+        weight_bytes / 2**30,
+        capacity / 2**30,
+    )
+    return True
+
+
+def materialize_strategy(
+    strategy: StrategyOption, module: nn.Module, *, require_shared_weights: bool = False
+) -> TuneStrategy:
     """Resolve a dynamic strategy for ``module`` or preserve an explicit strategy."""
     if isinstance(strategy, DynamicTuneStrategy):
-        return strategy.materialize(module)
+        return strategy.materialize(module, require_shared_weights=require_shared_weights)
     return strategy
 
 
-def _resolve_backends(module: nn.Module, *, compilation: Compilation) -> list[Backend]:
+def _resolve_backends(module: nn.Module, *, compilation: Compilation, require_shared_weights: bool) -> list[Backend]:
     """Create default candidates compatible with the module and requested compilation."""
     module_format = ModuleFormat.ONNX if isinstance(module, OnnxModule) else ModuleFormat.TORCH
     if module_format is ModuleFormat.ONNX:
@@ -214,4 +254,11 @@ def _resolve_backends(module: nn.Module, *, compilation: Compilation) -> list[Ba
         raise RuntimeError(
             f"No default backends support module {module.__class__.__qualname__!r} with compilation={compilation!r}."
         )
+    if require_shared_weights:
+        backends = [backend for backend in backends if backend._shares_module_weights]
+        if not backends:
+            raise RuntimeError(
+                f"No default backends for {type(module).__qualname__!r} with compilation={compilation!r} "
+                "support shared weights. Separate copies for the recorded graphs would exceed GPU capacity."
+            )
     return backends

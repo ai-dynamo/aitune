@@ -34,6 +34,20 @@ def test_start_scope_begins_polling(collector, queue):
         assert len(collector.scopes) == 1
 
 
+def test_sample_now_captures_cleanup_before_next_poll(mock_provider, queue):
+    """Even a short cleanup should record both the initial and final usage."""
+    collector = HardwareMetricsCollector([mock_provider], queue, interval=60)
+    collector.start_scope("cleanup")
+    try:
+        mock_provider.get_metrics.return_value = {"metric1": 10}
+        collector.sample_now()
+    finally:
+        collector.end_scope()
+
+    assert queue.get_nowait()["metric1"] == 100
+    assert queue.get_nowait()["metric1"] == 10
+
+
 def test_end_scope_stops_polling(collector):
     collector.start_scope("test_scope")
     collector.end_scope()

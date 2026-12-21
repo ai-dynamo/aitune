@@ -249,33 +249,17 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 """
             )
 
-        self._context = None
-        self._io_tensors = None
+        # Artifact generation still needs the engine interface and profiles after deactivation.
         self._output_names = None
         self._input_names = None
-        self._engine_info = None
-        self._cuda_stream = None
-        self._start_time = None
-        self._end_time = None
-        self._outputs = None
-
-        # build variables
+        self._trt_optimization_profiles: list[Profile] = []
         self._engine_artifact: ArtifactPath | None = None
         self._trt_optimization_profiles_artifact: ArtifactPath | None = None
         self._graph_spec = None
         self._samples: Sequence[Sample] | None = None
 
-        # runtime variables
-        self._output_allocator = None
-        self._output_input_aliases: dict[str, str] = {}
-        self._aliased_outputs: dict[str, torch.Tensor] = {}
-        self._empty_input_buffers: dict[str, torch.Tensor] = {}
-        self._trt_runtime = None
-        self._trt_optimization_profiles: list[Profile] = []
-
         self._cuda_graphs = TensorRTCudaGraphCache()
-        self._base_context = None
-        self._base_output_allocator = None
+        self._reset_runtime_state()
 
     def key(self) -> str:
         """Returns the key of the backend."""
@@ -966,49 +950,42 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             raise ValueError(f"TensorRT profile shapes for {name!r} must satisfy min <= opt <= max")
         return {"min_shape": minimum, "opt_shape": optimum, "max_shape": maximum}
 
+    def _reset_runtime_state(self) -> None:
+        """Restore the inactive state even when activation initialized only some resources."""
+        self._context = None
+        self._base_context = None
+        self._io_tensors = None
+        self._engine_info = None
+        self._cuda_stream = None
+        self._start_time = None
+        self._end_time = None
+        self._outputs = None
+        self._output_allocator = None
+        self._base_output_allocator = None
+        self._output_input_aliases: dict[str, str] = {}
+        self._aliased_outputs: dict[str, torch.Tensor] = {}
+        self._empty_input_buffers: dict[str, torch.Tensor] = {}
+        self._trt_runtime = None
+
     def _deactivate(self):
         """Deactivate the TensorRT engine."""
         logger.debug("Deactivating TensorRT backend")
-        self._trt_runtime = None
-
         try:
             if self._cuda_stream is not None:
                 self._cuda_stream.synchronize()
             self._cuda_graphs.clear()
-            self._empty_input_buffers.clear()
             with contextlib.ExitStack() as stack:
-                if self._context:
+                if self._context is not None:
                     stack.enter_context(self._context)
 
             if self._output_allocator is not None:
                 self._output_allocator.clear()
-            if self._base_output_allocator is not None:
+            if self._base_output_allocator is not None and self._base_output_allocator is not self._output_allocator:
                 self._base_output_allocator.clear()
-            self._base_context = None
-            self._base_output_allocator = None
-
-            # Retain tensor names and profiles for artifact generation after deactivation.
-            for attr_name in [
-                "_io_tensors",
-                "_engine_info",
-                "_cuda_stream",
-                "_start_time",
-                "_end_time",
-                "_outputs",
-                "_context",
-                "_output_allocator",
-                "_output_input_aliases",
-                "_aliased_outputs",
-                "_cuda_graph",
-                "_last_input_shapes",
-                "_static_inputs",
-                "_infer_cuda_graph",
-            ]:
-                if hasattr(self, attr_name):
-                    delattr(self, attr_name)
-
-        except Exception as e:
-            logger.error("Failed to delete TensorRT objects: %s", e)
+        except Exception:
+            logger.exception("Failed to release TensorRT resources")
+        finally:
+            self._reset_runtime_state()
 
     def _deploy(self):
         """Deploys the backend.

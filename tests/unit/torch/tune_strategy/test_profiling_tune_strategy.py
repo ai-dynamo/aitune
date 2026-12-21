@@ -5,8 +5,9 @@ from dataclasses import dataclass
 from unittest.mock import MagicMock
 
 import pytest
+import torch
 
-from aitune.torch.backend import Backend
+from aitune.torch.backend import Backend, TorchInductorAotBackend, TorchInductorJitBackend
 from aitune.torch.backend.torch_eager import TorchEagerBackend
 from aitune.torch.distributed import DistributedOutcome
 from aitune.torch.task.profiling import (
@@ -26,6 +27,7 @@ from aitune.torch.tune_strategy.profiling_tune_strategy import (
 )
 from tests.toy_backends import SleepBackend
 from tests.toy_models.torch_models import ToyTorchModel
+from tests.utilities.helpers import requires_cuda
 
 
 def _profiling_config() -> ProfilingConfig:
@@ -85,6 +87,50 @@ def test_performance_validation_mode_is_configured_by_shared_mixin():
     strategy.enable_performance_validation(PerformanceValidationMode.DIAGNOSTIC)
 
     assert strategy.performance_validation_mode is PerformanceValidationMode.DIAGNOSTIC
+
+
+@requires_cuda
+@torch.no_grad()
+def test_aot_winner_reloads_after_jit_without_duplicate_cuda_weights(monkeypatch, tmp_path):
+    """Keep the original weights on CPU while loading the winner after profiling JIT.
+
+    Args:
+        monkeypatch: Record placement at package load and set deterministic profiling scores.
+        tmp_path: Cache for the candidates and samples.
+    """
+    device = torch.device("cuda:0")
+    model = ToyTorchModel().to(device).eval()
+    spec = model.graph_spec(batch_sizes=[2], device=device)
+    samples = model.sample_store(tmp_path, batch_sizes=[2], device=device)
+    value = model.inputs(batch_sizes=[2], device=device)[0]
+    expected = model(value)
+    strategy = _ControlledStrategy(backends=[TorchInductorAotBackend(), TorchInductorJitBackend()])
+    strategy.enable_performance_validation(False)
+    events: list[tuple[str | type[Backend], str]] = []
+    load_package = torch._inductor.aoti_load_package
+
+    def record_load(*args, **kwargs):
+        events.append(("load", next(model.parameters()).device.type))
+        return load_package(*args, **kwargs)
+
+    def measure(backend, *args, **kwargs):
+        events.append((type(backend), next(model.parameters()).device.type))
+        return _ControlledProfilingResult(metric_value=2.0 if isinstance(backend, TorchInductorAotBackend) else 1.0)
+
+    monkeypatch.setattr(torch._inductor, "aoti_load_package", record_load)
+    monkeypatch.setattr(strategy, "_measure", measure)
+    winner = strategy.tune(model, "projection", spec, samples, device, tmp_path)
+    try:
+        assert isinstance(winner, TorchInductorAotBackend)
+        assert events == [
+            ("load", "cpu"),
+            (TorchInductorAotBackend, "cpu"),
+            (TorchInductorJitBackend, "cuda"),
+            ("load", "cpu"),
+        ]
+        torch.testing.assert_close(winner.infer(value), expected, rtol=1e-4, atol=1e-5)
+    finally:
+        winner.deactivate()
 
 
 # ---------------------------------------------------------------------------

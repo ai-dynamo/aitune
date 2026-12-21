@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for ONNX export through the flat tensor boundary."""
 
+import gc
+import weakref
+
 import onnx
 import onnx_ir as ir
 import onnxruntime as ort
@@ -218,6 +221,70 @@ def test_trace_export_marks_mutable_state_output_as_dynamic(tmp_path):
         output for output in exported.graph.output if output.name == format_tensor_name(("cache", 0), "state")
     )
     assert state_output.type.tensor_type.shape.dim[0].dim_param
+
+
+@pytest.mark.parametrize("use_dynamo", [False, True], ids=["trace", "dynamo"])
+def test_successful_export_reclaims_unreachable_host_tensors(tmp_path, monkeypatch, use_dynamo):
+    """Reclaim temporary host storage before returning a verified ONNX file."""
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    model = torch.nn.Linear(4, 4).eval()
+    sample = ((torch.ones(2, 4),), {})
+    graph_spec = make_recorded_graph_spec(model, sample)
+    exporter = ONNXExporter(tmp_path / "linear.onnx", use_dynamo=use_dynamo)
+    verify = exporter.verify_model
+    references = []
+
+    def verify_with_temporary_copy(path):
+        verify(path)
+        # Model a conversion pass that leaves a CPU copy in an unreachable cycle.
+        staged = model.weight.detach().clone()
+        references.append(weakref.ref(staged))
+        cycle: list[object] = [staged]
+        cycle.append(cycle)
+
+    monkeypatch.setattr(exporter, "verify_model", verify_with_temporary_copy)
+    # Only explicit collection by the exporter should be able to break the cycle.
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        path = exporter.export(model, sample, graph_spec)
+        assert path.stat().st_size > 0
+        assert len(references) == 1
+        assert references[0]() is None
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
+@pytest.mark.parametrize("use_dynamo", [False, True])
+def test_failed_export_releases_temporary_tensors_while_error_is_logged(tmp_path, mocker, use_dynamo):
+    """Keeping a conversion error for diagnostics should not retain its intermediate tensors."""
+    model = Add()
+    sample = ((torch.ones(2), torch.ones(2)), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(*sample[0]))
+    references = []
+
+    def stage_weights():
+        staged = torch.ones(256)
+        references.append(weakref.ref(staged))
+        raise ValueError("could not stage weights")
+
+    def fail_conversion(*args, **kwargs):
+        intermediate = torch.ones(128)
+        references.append(weakref.ref(intermediate))
+        try:
+            stage_weights()
+        except ValueError as cause:
+            raise RuntimeError("failed conversion") from cause
+
+    mocker.patch("torch.onnx.export", side_effect=fail_conversion)
+    with pytest.raises(RuntimeError, match="failed conversion") as error:
+        ONNXExporter(tmp_path / "model.onnx", use_dynamo=use_dynamo).export(model, sample, graph_spec)
+
+    assert error.traceback[-1].name == "fail_conversion"
+    assert isinstance(error.value.__cause__, ValueError)
+    assert str(error.value.__cause__) == "could not stage weights"
+    assert all(ref() is None for ref in references)
 
 
 def test_failed_export_removes_incomplete_artifact(mocker, tmp_path):

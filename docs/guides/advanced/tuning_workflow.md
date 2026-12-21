@@ -160,6 +160,31 @@ For each module, each graph is tuned separately, i.e., a strategy is called for 
 - Strategies also profile a Torch eager baseline and reject or fall back from correct backends that do not beat the
   baseline
 
+In both AOT and JIT tuning, AITune deactivates each selected runner before tuning the next graph
+of the same module. It loads the runners together before releasing the original weights. If activation
+fails, AITune releases the runners so the original module can run when fallback is enabled.
+All selected runners still need to fit together for inference.
+
+For CUDA modules with multiple recorded graphs, automatic selection estimates the cost of one
+copy of the module parameters per graph. If that estimate exceeds GPU capacity, the resolver
+keeps only backends that share the original weights across graphs. This currently leaves
+Torch Inductor JIT. An automatic `compilation="aot"` request fails resolution in this case
+and follows the usual tuning failure policy. Explicit backend lists and pinned backends
+remain eligible. The estimate skips application-managed distributed placements, where logical
+parameter sizes may span devices. It excludes activations, workspaces and other modules,
+so passing this check does not guarantee that all runners will fit.
+
+Profiling a JIT candidate can move the original weights back to CUDA. If an AOT backend wins,
+AITune moves eligible weights to CPU before reloading its runner. This avoids holding both copies
+on the GPU and keeps the original weights available for fallback. Application-managed distributed
+placements and tensors marked with `keep_on_device` are preserved.
+
+With hardware metrics enabled, compare `process_rss` before and after ONNX export or CPU-to-CUDA
+transfers. On Linux, `process_rss_anon` and `process_rss_file` separate anonymous and file-backed
+resident pages. Where available, `cgroup_anon` and `cgroup_file` cover the entire cgroup, and
+`torch_pinned_active` and `torch_pinned_reserved` describe PyTorch's pinned host allocator.
+All memory counters above are in bytes.
+
 ### 4. Strategy Execution
 
 The tuning strategy determines which backend(s) to try and how to select the best one. AITune provides five built-in strategies.

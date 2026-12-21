@@ -51,8 +51,9 @@ class TorchExporter:
     backends consume these internally to restore input changes before returning user outputs.
 
     Default tracing tries strict export, then non-strict export for modules that strict tracing cannot
-    capture. Each attempt prepares fresh sample containers and an adapter; the original module is shared,
-    so this does not roll back changes to module state. An explicit strict setting disables the retry.
+    capture. An explicit strict setting or a PyTorch out-of-memory error disables this retry.
+    Each attempt prepares fresh sample containers and an adapter. The original module is shared,
+    so this does not roll back changes to module state.
 
     Args:
         use_dynamic: Use DYNAMIC hints to infer constraints while requiring varying axes to stay dynamic.
@@ -117,6 +118,9 @@ class TorchExporter:
                             strict=strict,
                             **export_options,
                         )
+                except torch.OutOfMemoryError:
+                    # Let backend recovery release the failed trace before another allocation attempt.
+                    raise
                 except Exception as error:
                     if attempt == 0 and can_fallback_to_hints and _is_constraint_violation(error):
                         logger.warning(

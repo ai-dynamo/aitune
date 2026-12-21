@@ -26,6 +26,7 @@ from aitune.torch.module.wrapper_module import Module, ModuleState
 from aitune.torch.module_registry import MODULE_REGISTRY
 from aitune.torch.tune_data.reporting import report_tune_run
 from aitune.torch.utils.cuda_utils import synchronize as cuda_synchronize
+from aitune.torch.utils.memory import release_failed_tuning_memory
 from aitune.utils.logging import libraries_logging, setup_logging, write_exception_log
 from aitune.utils.monitoring import annotate
 from aitune.utils.timer import Timer
@@ -119,6 +120,7 @@ def tune(
                     logger.info("✅ Tuning module: `%s` (all graphs) completed.", module.name)
                     continue
 
+                release_failed_tuning_memory(local_error)
                 module.enable_passthrough(force=module.state == ModuleState.TUNED)
                 logger.info("⚠️ Tuning module: `%s` failed", module.name)
                 if not ignore_failing_modules:

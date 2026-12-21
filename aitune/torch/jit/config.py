@@ -61,7 +61,9 @@ class Config:
         if self.device is not None:
             self.device = get_device(self.device)
 
-    def resolve_strategy(self, module: nn.Module) -> "TuneStrategy":
+    def resolve_strategy(
+        self, module: nn.Module, *, graph_count: int = 1, device: torch.device | None = None
+    ) -> "TuneStrategy":
         """Return the tune strategy to use for JIT tuning.
 
         When ``strategy`` is set explicitly it is returned as-is. Otherwise the dynamic
@@ -70,10 +72,13 @@ class Config:
 
         Args:
             module: Module that will be tuned.
+            graph_count: Number of recorded graph specifications for this module.
+            device: Resolved tuning device for estimating weight capacity.
         """
-        from aitune.torch.tune_strategy.resolver import materialize_strategy
+        from aitune.torch.tune_strategy.resolver import materialize_strategy, requires_shared_weights
 
-        return materialize_strategy(self.strategy, module)
+        shared = requires_shared_weights(module, [self.strategy], graph_count, device)
+        return materialize_strategy(self.strategy, module, require_shared_weights=shared)
 
     def reset_to_defaults(self) -> None:
         """Reset all options to their default values (e.g. for test isolation)."""

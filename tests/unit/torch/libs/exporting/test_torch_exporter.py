@@ -110,6 +110,26 @@ def test_export_falls_back_to_non_strict_mode(mocker):
     torch.testing.assert_close(output, (x,))
 
 
+def test_export_propagates_out_of_memory_without_retry(mocker):
+    """Let backend recovery handle the original OOM after a single strict attempt.
+
+    Args:
+        mocker: Inject an allocation failure without exhausting device memory.
+    """
+    model = torch.nn.Identity().eval()
+    x = torch.ones(2)
+    sample = ((x,), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(x))
+    error = torch.OutOfMemoryError("CUDA out of memory")
+    export = mocker.patch("torch.export.export", side_effect=error)
+
+    with pytest.raises(torch.OutOfMemoryError) as failure:
+        TorchExporter().export(model, sample, graph_spec)
+
+    assert failure.value is error
+    assert [call.kwargs["strict"] for call in export.call_args_list] == [True]
+
+
 def test_export_retries_rejected_constraints_with_bounded_dynamic_hints(mocker):
     class StridedSpatialModel(torch.nn.Module):
         def __init__(self):

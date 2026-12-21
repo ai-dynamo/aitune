@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Functional coverage for one module called with several input signatures."""
 
+from collections.abc import Generator
+from contextlib import contextmanager
+
 import pytest
 import torch
 from torch import nn
@@ -13,6 +16,7 @@ from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
+from aitune.torch.module.wrapper_module import ModuleState as AOTModuleState
 from tests.functional_ci.backends import BackendCase, with_backends
 from tests.functional_ci.known_failures import TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL
 from tests.functional_ci.lifecycle import assert_matches_eager, pinned_strategy
@@ -71,6 +75,13 @@ def test_multiple_graphs_aot_tunning(case: BackendCase, device: torch.device, tm
     _assert_backends(model.encoder.module, backend)
     assert_matches_eager(model, reference, device, case.tolerance, batch_sizes=(2,))
 
+    for seed in (6, 7):
+        model.encoder.deactivate()
+        assert all(not runner.is_active for runner in model.encoder.module.backends.values())
+        model.encoder.activate()
+        assert all(runner.is_active for runner in model.encoder.module.backends.values())
+        assert_matches_eager(model, reference, device, case.tolerance, seeds=(seed,))
+
     checkpoint = tmp_path / "multiple_graphs.ait"
     ait.save(model, checkpoint)
     model.encoder.deactivate()
@@ -79,6 +90,114 @@ def test_multiple_graphs_aot_tunning(case: BackendCase, device: torch.device, tm
     assert isinstance(restored.encoder.module, TunedModule)
     _assert_backends(restored.encoder.module, backend)
     assert_matches_eager(restored, reference, device, case.tolerance, batch_sizes=(2,))
+
+
+@contextmanager
+def _fail_second_graph(backend: Backend, phase: str, monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Fail one graph and check runner lifetimes outside AITune's fallback handler.
+
+    Args:
+        backend: Pinned backend whose graph instances are built by the strategy.
+        phase: Fail during the second build or while reloading the second runner.
+        monkeypatch: Replace lifecycle calls only for this backend type.
+
+    Yields:
+        Control to the tuning workflow with failure injection active.
+    """
+    backend_type = type(backend)
+    build = backend_type.build
+    activate = backend_type.activate
+    built: list[Backend] = []
+    active_before_build = []
+    active_at_failure = []
+
+    def build_graph(self, *args, **kwargs):
+        active_before_build.append(sum(runner.is_active for runner in built))
+        if phase == "build" and len(built) == 1:
+            raise torch.OutOfMemoryError("second graph build")
+        runner = build(self, *args, **kwargs)
+        built.append(runner)
+        return runner
+
+    def activate_graph(self):
+        if phase == "reactivate" and len(built) == 3 and self is built[1]:
+            active_at_failure.extend(runner.is_active for runner in built)
+            raise torch.OutOfMemoryError("second graph reload")
+        activate(self)
+
+    monkeypatch.setattr(backend_type, "build", build_graph)
+    monkeypatch.setattr(backend_type, "activate", activate_graph)
+    yield
+
+    # A different backend failure must not pass just because eager inference works.
+    assert active_before_build == ([0, 0] if phase == "build" else [0, 0, 0])
+    if phase == "reactivate":
+        assert active_at_failure == [True, False, True]
+    assert all(not runner.is_active for runner in built)
+
+
+@pytest.mark.matrix("aot_tuning.models.multiple-graphs")
+@pytest.mark.parametrize("phase", ["build", "reactivate"])
+@with_backends("base")
+def test_multiple_graphs_aot_fallback(case: BackendCase, phase: str, device: torch.device, monkeypatch):
+    """Restore the original module when a later graph cannot build or reload.
+
+    Args:
+        case: Backend and numerical tolerance from the base matrix.
+        phase: Lifecycle operation that fails.
+        device: CUDA device for the model and samples.
+        monkeypatch: Inject a failure into the pinned backend.
+    """
+    backend = case.factory()
+    model = MultipleGraphsMLP(device)
+    assert isinstance(model.encoder, nn.Module)
+    model.encoder = ait.Module(model.encoder, "encoder", strategy=pinned_strategy(backend))
+    value = make_input(device)
+    with _fail_second_graph(backend, phase, monkeypatch):
+        ait.tune(model, list(value.unbind()), batch_sizes=[value.shape[0]], device=device, ignore_failing_modules=True)
+
+    assert model.encoder.state == AOTModuleState.PASSTHROUGH
+    assert all(parameter.device == device for parameter in model.parameters())
+    assert_matches_eager(model, MultipleGraphsMLP(device), device, case.tolerance, seeds=(7,))
+
+
+@pytest.mark.matrix("jit_tuning.models.multiple-graphs")
+@pytest.mark.parametrize("phase", ["build", "reactivate"])
+@with_backends("base")
+@torch.no_grad()
+def test_multiple_graphs_jit_fallback(case: BackendCase, phase: str, device: torch.device, monkeypatch):
+    """Restore eager inference for every signature after a JIT tuning failure.
+
+    Args:
+        case: Backend and numerical tolerance from the base matrix.
+        phase: Lifecycle operation that fails.
+        device: CUDA device for the model and samples.
+        monkeypatch: Inject a failure into the pinned backend.
+    """
+    backend = case.factory()
+    jit_config.mode = JITMode.TUNE_EAGER
+    jit_config.device = device
+    jit_config.min_samples = 3
+    jit_config.batch_axis_required = False
+    jit_config.strategy = pinned_strategy(backend)
+    reference = SingleGraphsMLP(device)
+    with prepare_for_jit_tuning():
+        model = SingleGraphsMLP(device)
+
+    with _fail_second_graph(backend, phase, monkeypatch):
+        for args in _split_input_for_multiple_graphs(make_input(device)):
+            model(*args)
+
+    (head,) = PatchedModule.heads
+    assert head._state == ModuleState.EAGER
+    assert all(parameter.device == device for parameter in model.parameters())
+    assert_matches_eager(
+        lambda value: tuple(model(*args) for args in reversed(_split_input_for_multiple_graphs(value))),
+        lambda value: tuple(reference(*args) for args in reversed(_split_input_for_multiple_graphs(value))),
+        device,
+        case.tolerance,
+        seeds=(7,),
+    )
 
 
 @pytest.mark.matrix("jit_tuning.models.multiple-graphs")

@@ -27,7 +27,7 @@ from aitune.torch.module.forward_effects_spec import TensorMutationPolicy
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.module.sample_store import Sample, SampleStore
-from aitune.torch.utils.module import offload
+from aitune.torch.utils.module import move_module_to_device, offload
 
 logger = getLogger(__name__)
 
@@ -317,7 +317,8 @@ class ONNXRuntimeBackend(Backend[ONNXRuntimeBackendConfig]):
 
     def _export_onnx(self, module: nn.Module, graph_spec: GraphSpec, samples: SampleStore, cache_dir: Path) -> None:
         """Export a Torch module through the recorded flat tensor contract."""
-        module = module.eval().to(self.device)
+        module = module.eval()
+        move_module_to_device(module, self.device)
         self._onnx_model_artifact = ArtifactPath(cache_dir, "model_raw.onnx")
         onnx_exporter = ONNXExporter(
             output_path=self._onnx_model_artifact.path,

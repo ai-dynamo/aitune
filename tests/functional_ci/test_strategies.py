@@ -15,6 +15,7 @@ from aitune.torch.backend import (
     TensorRTBackend,
     TorchEagerBackend,
     TorchInductorAotBackend,
+    TorchInductorJitBackend,
 )
 from aitune.torch.backend.backend import BackendState
 from aitune.torch.dynamic_shapes import DynamicShapes
@@ -27,6 +28,8 @@ from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module.wrapper_module import ModuleState
 from aitune.torch.task.profiling import AllSamplesProfilingStopStrategy, NumStepsMeasuringStopStrategy, ProfilingConfig
 from aitune.torch.task.profiling.measuring_strategy import ModelExecutionTimeMeasuringStrategy
+from aitune.torch.task.profiling.metrics import BoundaryLatencies
+from aitune.torch.tune_strategy.max_throughput_strategy import MaxThroughputProfilingResult
 from aitune.torch.tune_strategy.performance_validation import PerformanceValidationMode
 from aitune.torch.tune_strategy.profiling_tune_strategy import ProfilingTuneStrategy
 from tests.functional_ci.backends import (
@@ -247,6 +250,62 @@ def test_eager_selected_after_inductor_aot_offload(backends, mode, device: torch
     assert selected_backend(tuned, TorchEagerBackend).state == BackendState.ACTIVE
     assert next(tuned.parameters()).device == device
     assert_matches_eager(tuned, make_mlp(device), device, BACKENDS["torch-eager"].tolerance)
+
+
+@pytest.mark.matrix("strategies.max-throughput/{workflow}-tune")
+@pytest.mark.parametrize("workflow", ["aot", "jit"])
+@torch.no_grad()
+def test_automatic_selection_filters_oversized_graphs(workflow, device: torch.device, mocker):
+    """Simulate room for two copies, then replay all three graphs with real Inductor runners."""
+
+    def signatures(value):
+        return value, value[:, None], value[:, None, None]
+
+    reference = make_mlp(device)
+    weight_bytes = sum(p.numel() * p.element_size() for p in reference.parameters())
+    mocker.patch("aitune.torch.tune_strategy.resolver.coordinator").collect.return_value = [2 * weight_bytes]
+    measured = []
+
+    def measure(self, backend, *args, **kwargs):
+        measured.append(type(backend))
+        # Ensure JIT beats the eager baseline independently of CI timing noise.
+        latency = 1.0 if isinstance(backend, TorchInductorJitBackend) else 2.0
+        return MaxThroughputProfilingResult(
+            selected_batch_size=2, boundary_latencies=BoundaryLatencies(latency, latency)
+        )
+
+    mocker.patch.object(ait.MaxThroughputStrategy, "_measure", measure)
+    strategy = ait.resolve_strategy().enable_find_max_batch_size(False)
+    value = make_input(device)
+    if workflow == "aot":
+        model = ait.Module(JitMLP(make_mlp(device)), "encoder", strategy=strategy)
+
+        def pipeline(batch):
+            return tuple(model(x) for x in signatures(batch))
+
+        ait.tune(pipeline, list(value.unbind()), batch_sizes=[2], device=device, ignore_failing_modules=False)
+        tuned = model.module
+    else:
+        jit_config.mode = JITMode.TUNE_EAGER
+        jit_config.strategy = strategy
+        jit_config.device = device
+        jit_config.min_samples = 3
+        jit_config.batch_axis_required = False
+        with prepare_for_jit_tuning():
+            model = JitMLP(make_mlp(device))
+        for x in signatures(value):
+            model(x)
+        (head,) = PatchedModule.heads
+        tuned = head._wrapper
+
+    assert isinstance(tuned, TunedModule)
+    assert [type(backend) for backend in tuned.backends.values()] == [TorchInductorJitBackend] * 3
+    assert set(measured) == {TorchEagerBackend, TorchInductorJitBackend}
+    try:
+        for x in reversed(signatures(make_input(device, seed=7))):
+            BACKENDS["inductor-jit"].tolerance.assert_close(model(x), reference(x))
+    finally:
+        tuned.deactivate()
 
 
 @pytest.mark.matrix("aot_tuning.models.scaled-batch-profiling")

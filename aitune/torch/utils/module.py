@@ -4,6 +4,7 @@
 
 import weakref
 from collections.abc import Iterable
+from itertools import chain
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -13,8 +14,9 @@ from torch.distributed.tensor import DTensor
 from aitune.torch.distributed import has_distributed_placement
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
-from aitune.torch.utils.memory import cleanup_memory
+from aitune.torch.utils.memory import cleanup_memory, cpu_cleanup
 from aitune.utils.monitoring import annotate
+from aitune.utils.monitoring.setup_hardware_metrics import get_default_collector
 
 if TYPE_CHECKING:
     from aitune.torch.backend.backend import Backend
@@ -68,8 +70,21 @@ def count_parameters(module: nn.Module) -> int:
 
 def move_module_to_device(module: nn.Module, device: str | torch.device) -> None:
     """Move a module while preserving application-owned distributed placement."""
-    if not has_distributed_placement(module):
+    if has_distributed_placement(module):
+        return
+    # Avoid collecting the entire Python heap for repeated moves to the same device.
+    if torch.device(device).type != "cuda" or not any(
+        tensor.device.type == "cpu" for tensor in chain(module.parameters(), module.buffers())
+    ):
         module.to(device)
+        return
+
+    with annotate("Moving module from CPU to CUDA"):
+        module.to(device)
+    # Module.to uses blocking transfers by default. No device-wide barrier is needed.
+    with annotate("Releasing CPU memory after transfer"):
+        cpu_cleanup()
+        get_default_collector().sample_now()
 
 
 def move_tensors_to_device(value: Any, device: str | torch.device) -> Any:
@@ -167,6 +182,22 @@ def offload(model: nn.Module, device: str | torch.device = "meta") -> None:
             if isinstance(module, OnnxModule):
                 module.offload(device)
         cleanup_memory()
+
+
+def offload_before_activation(model: nn.Module, backend: "Backend") -> None:
+    """Free CUDA memory before loading the selected AOT runner.
+
+    A later JIT candidate may have moved the original weights back to CUDA.
+    Keep them on CPU for fallback until all selected runners can load together.
+
+    Args:
+        model: Original module used to profile the candidates.
+        backend: Backend selected for the current graph.
+    """
+    from aitune.torch.backend.backend import BuildMode
+
+    if backend.build_mode == BuildMode.AHEAD_OF_TIME and any(parameter.is_cuda for parameter in model.parameters()):
+        offload(model, device="cpu")
 
 
 def offload_after_tuning(

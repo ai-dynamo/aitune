@@ -26,6 +26,7 @@ from aitune.torch.task.profiling import (
     ProfilingConfig,
     ThroughputSaturatedProfilingStopStrategy,
 )
+from aitune.torch.utils.memory import release_failed_tuning_memory
 from aitune.torch.utils.module import count_parameters, move_module_to_device
 from aitune.utils.logging import control_output, log, log_to_file
 from aitune.utils.timer import Timer
@@ -258,6 +259,7 @@ class TuneStrategy(ABC):
             log("❌ backend %s failed (log file: %s)", failure_phase, log_file, depth=2, sink=self._sink)
             if built_backend.is_active:
                 built_backend.deactivate()
+            release_failed_tuning_memory(local_error)
             # A failed backend may leave an ordinarily placed module on CPU.
             move_module_to_device(module, device)
             if raise_on_failure:

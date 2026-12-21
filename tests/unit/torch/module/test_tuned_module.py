@@ -140,6 +140,18 @@ def test_equivalent_call_layouts_use_same_backend(check_graph):
     assert backend.infer.call_count == 4
 
 
+def test_activation_failure_releases_previously_loaded_graphs():
+    """A module that cannot load all graphs must release the runners it loaded."""
+    first, second, module = get_tuned_module()
+    first.is_active = second.is_active = False
+    second.activate.side_effect = torch.OutOfMemoryError("second graph")
+
+    with pytest.raises(torch.OutOfMemoryError, match="second graph"):
+        module.activate()
+
+    first.deactivate.assert_called_once()
+
+
 def test_deactivate():
     backend1, backend2, module = get_tuned_module(check_graph=True)
 

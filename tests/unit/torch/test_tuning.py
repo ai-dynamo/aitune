@@ -12,10 +12,18 @@ from torch.utils.data import Dataset
 
 from aitune.exceptions import AITuneUserInputError
 from aitune.torch import tuning
+from aitune.torch.backend.backend import DummyBackend
 from aitune.torch.config import config as global_config
 from aitune.torch.dataloader import DataLoaderFactory
-from aitune.torch.module.wrapper_module import ModuleState
+from aitune.torch.distributed import DistributedOutcome, coordinator
+from aitune.torch.jit.config import config as jit_config
+from aitune.torch.jit.patched_module import ModuleState as JITModuleState
+from aitune.torch.jit.patched_module import PatchedModule
+from aitune.torch.jit.patcher import prepare_for_jit_tuning
+from aitune.torch.module.tuned_module import TunedModule
+from aitune.torch.module.wrapper_module import Module, ModuleState
 from aitune.torch.module_registry import MODULE_REGISTRY
+from aitune.torch.tune_strategy import OneBackendStrategy
 from aitune.torch.tuning import tune
 
 
@@ -220,6 +228,135 @@ def test_tune_disable_external_logging(mocker):
 
     # then
     spy_libraries_logging.assert_called_once_with(True)
+
+
+def test_tune_releases_first_graph_before_tuning_next_graph(mocker):
+    """A completed graph should leave its runner inactive while the next graph needs memory."""
+    first = OneBackendStrategy(DummyBackend())
+    first.enable_performance_validation(False)
+    first.enable_correctness_check(False)
+    first_tune = mocker.spy(first, "tune")
+    second = OneBackendStrategy(DummyBackend())
+    active_during_second = []
+
+    def fail_second_graph(*args, **kwargs):
+        active_during_second.append(first_tune.spy_return.is_active)
+        raise torch.OutOfMemoryError("second graph cannot load its runner")
+
+    mocker.patch.object(second, "tune", side_effect=fail_second_graph)
+    module = Module(torch.nn.Linear(4, 4), "projection", strategies=[first, second])
+
+    def pipeline(x):
+        return module(x), module(x.unsqueeze(1))
+
+    tune(pipeline, [torch.ones(4)], batch_sizes=[1], device="cpu", ignore_failing_modules=True)
+
+    assert module.state == ModuleState.PASSTHROUGH
+    assert active_during_second == [False]
+    assert not first_tune.spy_return.is_active
+
+
+def test_tune_releases_last_runner_and_preserves_weights_when_reactivation_fails(mocker):
+    """The last graph is still active when the first graph fails to reload."""
+    first = OneBackendStrategy(DummyBackend())
+    last = OneBackendStrategy(DummyBackend())
+    for strategy in (first, last):
+        strategy.enable_performance_validation(False)
+        strategy.enable_correctness_check(False)
+    first_tune = mocker.spy(first, "tune")
+    last_tune = mocker.spy(last, "tune")
+    mocker.patch.object(DummyBackend, "_activate", side_effect=torch.OutOfMemoryError("runners cannot coexist"))
+    projection = torch.nn.Linear(4, 4)
+    value = torch.ones(1, 4)
+    expected = projection(value).detach()
+    module = Module(projection, "projection", strategies=[first, last])
+
+    def pipeline(x):
+        return module(x), module(x.unsqueeze(1))
+
+    tune(pipeline, list(value), batch_sizes=[1], device="cpu", ignore_failing_modules=True)
+
+    assert module.state == ModuleState.PASSTHROUGH
+    assert not first_tune.spy_return.is_active
+    assert not last_tune.spy_return.is_active
+    torch.testing.assert_close(pipeline(value), (expected, expected.unsqueeze(1)))
+
+
+@pytest.mark.parametrize("workflow", ["aot", "jit"])
+@pytest.mark.parametrize(
+    "offload_device",
+    [
+        "cpu",
+        pytest.param(
+            "meta",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=pytest.RaisesExc(NotImplementedError, match="Cannot copy out of meta tensor"),
+                reason="The local rank offloads to meta before learning that another rank failed activation.",
+            ),
+        ),
+    ],
+)
+@torch.no_grad()
+def test_remote_activation_failure_restores_eager_weights(workflow, offload_device, monkeypatch):
+    """A rank that activated both runners must still be able to roll back.
+
+    Args:
+        workflow: Tuning entry point to exercise.
+        offload_device: Placement requested after successful tuning.
+        monkeypatch: Simulate the other rank at the first collective after activation.
+    """
+    monkeypatch.setattr(global_config, "device_after_tuning", offload_device)
+    activated = []
+    activate = TunedModule.activate
+    outcome = coordinator.outcome
+    reported = False
+
+    def activate_locally(module):
+        activate(module)
+        activated.extend(module.backends.values())
+
+    def report_remote_failure(local_error):
+        nonlocal reported
+        if activated and not reported and local_error is None:
+            reported = True
+            return DistributedOutcome((None, "rank 1 ran out of memory while reloading a graph"))
+        return outcome(local_error)
+
+    monkeypatch.setattr(TunedModule, "activate", activate_locally)
+    monkeypatch.setattr(coordinator, "outcome", report_remote_failure)
+    strategy = OneBackendStrategy(DummyBackend())
+    strategy.enable_performance_validation(False)
+    strategy.enable_correctness_check(False)
+    strategy.enable_find_max_batch_size(False)
+    value = torch.ones(1, 4)
+    if workflow == "aot":
+        projection = torch.nn.Linear(4, 4)
+        expected = projection(value).detach()
+        model = Module(projection, "projection", strategy=strategy)
+
+        def pipeline(x):
+            return model(x), model(x.unsqueeze(1))
+
+        tune(pipeline, list(value), batch_sizes=[1], device="cpu", ignore_failing_modules=True)
+        assert model.state == ModuleState.PASSTHROUGH
+    else:
+        jit_config.device = torch.device("cpu")
+        jit_config.strategy = strategy
+        jit_config.min_samples = 2
+        jit_config.batch_axis_required = False
+        with prepare_for_jit_tuning():
+            model = torch.nn.Linear(4, 4)
+        expected = model(value).detach()
+        model(value.unsqueeze(1))
+        (head,) = PatchedModule.heads
+        assert head._state == JITModuleState.EAGER
+
+    assert reported
+    assert len(activated) == 2
+    assert all(not runner.is_active for runner in activated)
+    torch.testing.assert_close(model(value), expected)
+    torch.testing.assert_close(model(value.unsqueeze(1)), expected.unsqueeze(1))
 
 
 def test_tune_logs_full_exception_for_ignored_module(mocker, caplog, aitune_cache_dir):

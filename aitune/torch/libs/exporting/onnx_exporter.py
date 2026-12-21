@@ -30,7 +30,9 @@ from aitune.torch.libs.exporting.preparation import (
 )
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
+from aitune.torch.utils.memory import release_transient_memory
 from aitune.torch.utils.tensor import format_tensor_name
+from aitune.utils.monitoring import annotate
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +77,8 @@ class ONNXExporter:
         self.output_path = output_path
         self.custom_translation_table = custom_translation_table or {}
 
+    @annotate("ONNX export")
+    @release_transient_memory(release_host=True)
     def export(
         self,
         module: nn.Module,

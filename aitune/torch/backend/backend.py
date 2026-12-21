@@ -193,6 +193,8 @@ class Backend(ABC, Generic[ConfigType]):
     _devices: ClassVar[list[str]] = ["cpu", "cuda"]
     _execution_modes: ClassVar[frozenset[ExecutionMode]]
     _build_mode: ClassVar[BuildMode]
+    # Whether runners for different graphs reuse the original module's parameters.
+    _shares_module_weights: ClassVar[bool] = False
     _supported_modules: ClassVar[frozenset[ModuleFormat]] = frozenset({ModuleFormat.TORCH})
 
     def __init_subclass__(cls, **kwargs) -> None:
@@ -262,7 +264,8 @@ class Backend(ABC, Generic[ConfigType]):
                     self._assert_execution_mode(module)
                     self._set_device(device)
                     self._save_config(cache_dir)
-                    ready_backend = self._build(module, graph_spec, samples, cache_dir)
+                    with self._release_on_failure():
+                        ready_backend = self._build(module, graph_spec, samples, cache_dir)
                     self.state = BackendState.ACTIVE
                     return ready_backend
                 except Exception as e:
@@ -302,7 +305,7 @@ class Backend(ABC, Generic[ConfigType]):
             raise RuntimeError(f"Cannot activate backend {self.name}, deployed backend has been released")
 
         if self.state == BackendState.INACTIVE or self.state == BackendState.CHECKPOINT_LOADED:
-            with release_transient_memory():
+            with release_transient_memory(), self._release_on_failure():
                 self._activate()
                 self.state = BackendState.ACTIVE
 
@@ -461,7 +464,8 @@ class Backend(ABC, Generic[ConfigType]):
     def _deactivate(self):
         """Deactivates backend.
 
-        After deactivating, the backend cannot be used to do inference.
+        Also called for partial resources after a failed build or activation.
+        Release only initialized resources. After deactivation the backend cannot run inference.
         """
         ...
 
@@ -522,6 +526,22 @@ class Backend(ABC, Generic[ConfigType]):
     def _logger(self) -> logging.Logger:
         """Get a logger specific to this backend implementation."""
         return logging.getLogger(f"{self.__class__.__module__}")
+
+    @contextlib.contextmanager
+    def _release_on_failure(self) -> Generator[None, None, None]:
+        """Discard partial runners before the backend reaches ACTIVE.
+
+        Public deactivate() only handles active backends. Preserve the original
+        build or activation error if a backend cannot clean up partial state.
+        """
+        try:
+            yield
+        except Exception:
+            try:
+                self._deactivate()
+            except Exception:
+                self._logger.warning("Failed to clean up partial %s", type(self).__name__, exc_info=True)
+            raise
 
     def _clean_memory(self):
         """Clean up memory."""

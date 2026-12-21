@@ -24,7 +24,12 @@ from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module_registry import MODULE_REGISTRY
 from aitune.torch.tune_data.reporting import report_graph_tune, report_module_tune
-from aitune.torch.tune_strategy.resolver import StrategyOption, materialize_strategy, resolve_strategy
+from aitune.torch.tune_strategy.resolver import (
+    StrategyOption,
+    materialize_strategy,
+    requires_shared_weights,
+    resolve_strategy,
+)
 from aitune.torch.tune_strategy.tune_strategy import (
     DummyTuneStrategy,
     TuneStrategy,
@@ -235,7 +240,7 @@ class Module(wrapt.CallableObjectProxy):
     def activate(self):
         """Activates the module backends."""
         if self._self_state == ModuleState.TUNED:
-            self._activate_wrapper()
+            self._activate_wrapper(cast(TunedModule, self._self_wrapper))
         elif self._self_state == ModuleState.PASSTHROUGH:
             return
         else:
@@ -356,9 +361,10 @@ class Module(wrapt.CallableObjectProxy):
             recording = cast(RecordingModule, self._self_wrapper)
             recording.validate_dynamic_shape_paths_recorded()
             backends: OrderedDict[SampleMetadata, Backend] = OrderedDict()
-            strategies = self._get_strategies_for_graph_specs(strategy, recording.graph_specs, dry_run)
+            graph_specs = recording.graph_specs
+            strategies = self._get_strategies_for_graph_specs(strategy, graph_specs, dry_run, device=device)
 
-            for strategy, graph_spec in zip(strategies, recording.graph_specs, strict=True):
+            for index, (strategy, graph_spec) in enumerate(zip(strategies, graph_specs, strict=True), start=1):
                 cache_dir = self._create_graph_cache_dir(graph_spec)
                 samples = recording.samples_for_graph_spec(graph_spec)
 
@@ -380,17 +386,23 @@ class Module(wrapt.CallableObjectProxy):
                         finally:
                             self._proxy_forward()
                             graph_result["strategy_results"] = strategy.backend_results
+                    if index < len(graph_specs):
+                        backend.deactivate()
                 finally:
                     samples.evict_page_cache()
 
             if not dry_run:
-                self._self_prev_recording = recording
-                self._self_state = ModuleState.TUNED
-                self._self_wrapper = TunedModule(
+                tuned = TunedModule(
                     backends,
                     module_name=self._self_name,
                     forward_signature=recording.forward_signature,
                 )
+                # Keep the original weights available for fallback until all runners fit together.
+                if len(backends) > 1:
+                    self._activate_wrapper(tuned)
+                self._self_prev_recording = recording
+                self._self_wrapper = tuned
+                self._self_state = ModuleState.TUNED
                 offload_after_tuning(self.__wrapped__, backends.values(), device=global_config.device_after_tuning)
 
     def _create_graph_cache_dir(self, graph_spec: GraphSpec) -> Path:
@@ -403,11 +415,10 @@ class Module(wrapt.CallableObjectProxy):
         """Return the cache directory identified by the configured module name."""
         return distributed_cache_dir(global_config.cache_dir) / self._self_name
 
-    def _activate_wrapper(self):
+    def _activate_wrapper(self, wrapper: TunedModule) -> None:
         try:
             # revert original forward for activation which may result in jit compilation
             self._restore_original_forward()
-            wrapper = cast(TunedModule, self._self_wrapper)
             wrapper.activate()
         finally:
             self._proxy_forward()
@@ -547,6 +558,8 @@ class Module(wrapt.CallableObjectProxy):
         strategy: StrategyOption | None,
         graph_specs: list[GraphSpec],
         dry_run: bool,
+        *,
+        device: torch.device | None = None,
     ) -> list[TuneStrategy]:
         """Returns strategies for given graph specs.
 
@@ -554,9 +567,8 @@ class Module(wrapt.CallableObjectProxy):
         The function checks if there is sufficient strategies (list/dict).
         """
         if strategy is not None:
-            return [materialize_strategy(strategy, self.__wrapped__) for _ in graph_specs]
-
-        if self._self_strategy_list:
+            options: StrategyList = [strategy] * len(graph_specs)
+        elif self._self_strategy_list:
             if len(self._self_strategy_list) < len(graph_specs):
                 graph_specs_description = "\n\n".join(
                     f"Graph spec {index}:\n{graph_spec}" for index, graph_spec in enumerate(graph_specs)
@@ -567,10 +579,8 @@ class Module(wrapt.CallableObjectProxy):
                     f"Captured graph specs:\n{graph_specs_description}"
                 )
             # Strategies beyond the recorded graphs have no graph to tune.
-            strategy_list = self._self_strategy_list[: len(graph_specs)]
-            return [materialize_strategy(item, self.__wrapped__) for item in strategy_list]
-
-        if self._self_strategy_map:
+            options = self._self_strategy_list[: len(graph_specs)]
+        elif self._self_strategy_map:
             errors = []
             for graph_spec in graph_specs:
                 if graph_spec.input_spec not in self._self_strategy_map:
@@ -578,18 +588,16 @@ class Module(wrapt.CallableObjectProxy):
             if errors:
                 raise RuntimeError("The are following errors:\n" + "\n- ".join(errors))
             # Follow graph order, not dict order, and ignore keys for graphs that were not recorded.
-            return [
-                materialize_strategy(self._self_strategy_map[graph_spec.input_spec], self.__wrapped__)
-                for graph_spec in graph_specs
-            ]
-
-        if self._self_strategy is not None:
-            return [materialize_strategy(self._self_strategy, self.__wrapped__) for _ in graph_specs]
-
-        if dry_run:
+            options = [self._self_strategy_map[graph_spec.input_spec] for graph_spec in graph_specs]
+        elif self._self_strategy is not None:
+            options = [self._self_strategy] * len(graph_specs)
+        elif dry_run:
             return [DummyTuneStrategy()] * len(graph_specs)
+        else:
+            raise RuntimeError("No strategy provided. Cannot tune module.")
 
-        raise RuntimeError("No strategy provided. Cannot tune module.")
+        shared = requires_shared_weights(self.__wrapped__, options, len(graph_specs), device)
+        return [materialize_strategy(option, self.__wrapped__, require_shared_weights=shared) for option in options]
 
 
 def get_object_name(obj: Any) -> str:

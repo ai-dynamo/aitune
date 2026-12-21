@@ -3,6 +3,7 @@
 
 """Unit tests for FirstWinsStrategy."""
 
+import weakref
 from contextlib import contextmanager
 from unittest.mock import MagicMock
 
@@ -14,6 +15,7 @@ from aitune.torch import Module, tune
 from aitune.torch.backend import Backend
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import SampleStore
+from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module.wrapper_module import ModuleState
 from aitune.torch.tune_strategy.first_wins_strategy import FirstWinsStrategy
 from tests.toy_backends import BuildFailsBackend, SleepBackend
@@ -156,6 +158,48 @@ def test_tune_all_backends_fail(mock_module, mock_graph_spec, mock_samples, torc
     expected_error = f"There is no valid backend for a module: test_module, graph_spec: {mock_graph_spec}"
     assert str(exc_info.value) == expected_error
     assert mock_module.to.call_count == 2  # Called after each failed backend
+
+
+def test_failed_build_releases_tensors_before_restoring_module(monkeypatch):
+    """Keep the original error alive while the next candidate runs.
+
+    Args:
+        monkeypatch: Inject a failed build and observe the first subsequent transfer.
+    """
+    projection = nn.Linear(4, 4)
+    value = torch.ones(1, 4)
+    expected = projection(value).detach()
+    error = torch.OutOfMemoryError("building runner")
+    temporary = []
+    live_at_restore = []
+    move = projection.to
+
+    def fail_build(*args, **kwargs):
+        staged = torch.ones(16)
+        temporary.append(weakref.ref(staged))
+        raise error
+
+    def observe_restore(*args, **kwargs):
+        if temporary:
+            live_at_restore.append(temporary[0]() is not None)
+        return move(*args, **kwargs)
+
+    monkeypatch.setattr(BuildFailsBackend, "_build", fail_build)
+    monkeypatch.setattr(projection, "to", observe_restore)
+    strategy = FirstWinsStrategy([BuildFailsBackend(torch.OutOfMemoryError), SleepBackend()])
+    strategy.enable_performance_validation(False)
+    strategy.enable_find_max_batch_size(False)
+    model = Module(projection, "projection", strategy=strategy)
+
+    tune(model, list(value), batch_sizes=[1], device="cpu", ignore_failing_modules=False)
+
+    assert live_at_restore and not live_at_restore[0]
+    assert error.__traceback__ is not None
+    assert model.state == ModuleState.TUNED
+    assert isinstance(model.module, TunedModule)
+    (selected,) = model.module.backends.values()
+    assert type(selected) is SleepBackend
+    torch.testing.assert_close(model(value), expected)
 
 
 def test_failed_backend_preserves_distributed_module_placement(mocker, mock_graph_spec, mock_samples, tmp_path):

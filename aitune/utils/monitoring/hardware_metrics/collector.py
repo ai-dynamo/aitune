@@ -18,7 +18,7 @@ from aitune.utils.monitoring.hardware_metrics.metrics import (
 class NoOpHardwareMetricsCollector:
     """No-op hardware metrics collector used when metric collection is disabled.
 
-    Both methods intentionally do nothing. This is the null-object counterpart to
+    The methods intentionally do nothing. This is the null-object counterpart to
     HardwareMetricsCollector and can be used wherever a collector is required but
     collecting metrics is not desired.
     """
@@ -28,6 +28,9 @@ class NoOpHardwareMetricsCollector:
 
     def end_scope(self) -> None:
         """Ends the current scope."""
+
+    def sample_now(self) -> None:
+        """Skip sampling while collection is disabled."""
 
 
 class HardwareMetricsCollector(NoOpHardwareMetricsCollector):
@@ -75,6 +78,10 @@ class HardwareMetricsCollector(NoOpHardwareMetricsCollector):
             self.scopes.pop()
             if not self.scopes:
                 self._cancel_polling()
+
+    def sample_now(self) -> None:
+        """Record a short-lived change in the current scope without restarting the timer."""
+        self._queue_metrics()
 
     def _poll_stats(self) -> None:
         """Polls the metrics."""

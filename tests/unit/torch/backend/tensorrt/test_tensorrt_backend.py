@@ -820,15 +820,52 @@ def test_tensorrt_backend_deactivate(tmp_path):
 
     # Test deactivation
     backend.deactivate()
-    assert not hasattr(backend, "_context")
-    assert not hasattr(backend, "_io_tensors")
+    assert backend._context is None
+    assert backend._io_tensors is None
     assert backend._input_names is not None
     assert backend._output_names is not None
-    assert not hasattr(backend, "_engine_info")
-    assert not hasattr(backend, "_cuda_stream")
-    assert not hasattr(backend, "_start_time")
-    assert not hasattr(backend, "_end_time")
-    assert not hasattr(backend, "_outputs")
+    assert backend._engine_info is None
+    assert backend._cuda_stream is None
+    assert backend._start_time is None
+    assert backend._end_time is None
+    assert backend._outputs is None
+    assert backend._output_allocator is None
+    assert backend._aliased_outputs == {}
+    assert backend._empty_input_buffers == {}
+
+
+@requires_cuda
+def test_tensorrt_retries_after_partial_reactivation(mock_tensorrt_components, mocker, tmp_path):
+    """Release the new context if stream creation fails after an earlier deactivation.
+
+    Args:
+        mock_tensorrt_components: TensorRT engine and runtime substitutes.
+        mocker: Injects a failure between context and allocator creation.
+        tmp_path: Directory for the engine and optimization profiles.
+    """
+    model = ToyTorchModel().to("cuda").eval()
+    backend = TensorRTBackend().build(
+        model,
+        model.graph_spec(device="cuda"),
+        model.sample_store(tmp_path, device="cuda"),
+        device=torch.device("cuda"),
+        cache_dir=tmp_path,
+    )
+    backend.deactivate()
+    stream = mocker.patch("torch.cuda.Stream", side_effect=torch.OutOfMemoryError("stream creation failed"))
+    with pytest.raises(torch.OutOfMemoryError, match="stream creation failed"):
+        backend.activate()
+
+    assert not backend.is_active
+    assert backend._context is None
+    assert backend._base_context is None
+    assert backend._cuda_stream is None
+    assert backend._output_allocator is None
+
+    mocker.stop(stream)
+    backend.activate()
+    assert backend.is_active
+    backend.deactivate()
 
 
 @requires_cuda

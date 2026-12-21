@@ -31,7 +31,7 @@ from aitune.torch.tune_data.reporting import report_backend_metric, report_graph
 from aitune.torch.tune_strategy.formatting import fmt_speedup_comparison, fmt_speedup_msg
 from aitune.torch.tune_strategy.multi_backend_strategy import MultiBackendStrategy
 from aitune.torch.tune_strategy.performance_validation import PerformanceValidationMode
-from aitune.torch.utils.module import get_default_backend_for_module
+from aitune.torch.utils.module import get_default_backend_for_module, offload_before_activation
 from aitune.utils.logging import log
 
 _MIN_BOUNDARY_SPEEDUP = 0.95
@@ -353,6 +353,7 @@ class ProfilingTuneStrategy(MultiBackendStrategy):
         )
         best = self._run_backends(module, name, graph_spec, samples, device, cache_dir)
         winner = self._resolve_winner(best)
+        offload_before_activation(module, winner.backend)
         winner.backend.activate()
         log("🎯 Strategy %s execution finished:", self.__class__.__name__, sink=self._sink)
         log(

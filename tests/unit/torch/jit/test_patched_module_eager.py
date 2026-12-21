@@ -284,7 +284,7 @@ def test_jit_strategy_resolution_failure_falls_back_and_tunes_child(mocker, tmp_
         def forward(self, x):
             return self.child(x)
 
-    def resolve_for_module(module):
+    def resolve_for_module(module, *, graph_count, device):
         if isinstance(module, ParentWithChild):
             raise RuntimeError("No default backends support parent")
         return DummyTuneStrategy()

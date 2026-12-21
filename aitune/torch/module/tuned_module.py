@@ -3,6 +3,7 @@
 """Tuned module."""
 
 from collections import OrderedDict
+from contextlib import ExitStack
 from typing import Any
 
 import torch
@@ -115,9 +116,17 @@ class TunedModule:
         return backend.infer(*args, **kwargs)
 
     def activate(self):
-        """Activates the module backends."""
-        for backend in self._backends.values():
-            backend.activate()
+        """Activate all graphs or release their runners if any graph fails."""
+        with ExitStack() as rollback:
+            # The last graph can still be active when reloading the first one fails.
+            for backend in self._backends.values():
+                if backend.is_active:
+                    rollback.callback(backend.deactivate)
+            for backend in self._backends.values():
+                if not backend.is_active:
+                    backend.activate()
+                    rollback.callback(backend.deactivate)
+            rollback.pop_all()
 
     def deactivate(self):
         """Deactivates the module backends."""

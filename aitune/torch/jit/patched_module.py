@@ -39,6 +39,7 @@ from aitune.torch.tune_data.reporting import (
 from aitune.torch.tune_strategy.mixin import FindMaxBatchSizeMixin
 from aitune.torch.tune_strategy.tune_strategy import TuneStrategy
 from aitune.torch.utils.graph_break_detector import GraphBreakDetector
+from aitune.torch.utils.memory import release_failed_tuning_memory
 from aitune.torch.utils.module import (
     count_parameters,
     format_num_parameters,
@@ -102,6 +103,7 @@ class PatchedModule:
     module_counter: ClassVar[int] = 0
     # execution devices of tuned modules, whose original weights may be offloaded
     tuned_devices: ClassVar[dict[torch.nn.Module, torch.device]] = {}
+    _wrapper: RecordingModule | TunedModule | PassthroughModule
 
     def __init__(self, module: torch.nn.Module):
         """Initialize the patched module."""
@@ -173,40 +175,51 @@ class PatchedModule:
             coordinator.verify_equal(current.fq_name, "JIT module order")
             recording = cast(RecordingModule, current._wrapper)
             try:
-                with coordinator.raise_if_any_rank_fails(f"JIT tuning for {current.fq_name}"):
-                    strategy = _build_strategy(current.__wrapped__)
-                    with report_module_tune(
+                with (
+                    coordinator.raise_if_any_rank_fails(f"JIT tuning for {current.fq_name}"),
+                    report_module_tune(
                         module_name=current.__wrapped__.__class__.__name__,
                         num_parameters=count_parameters(current.__wrapped__),
                         module_id=current._id,
-                    ):
-                        backends = self._tune_recorded_graphs(strategy, current, recording, device)
-                        if backends:
-                            current._wrapper = TunedModule(
-                                backends,
-                                module_name=current.fq_name,
-                                forward_signature=recording.forward_signature,
-                            )
-                            current._extra_state_info = ", ".join([backend.name for backend in backends.values()])
-                        else:
-                            current._wrapper = PassthroughModule(current.__wrapped__, device=device)
-                            current._extra_state_info = "dry-run tuning success"
-
-                        # Tuning succeeded, so restore the current forward and unpatch its descendants.
-                        current._handle_backend_added_hooks()
-                        current._update_state(ModuleState.TUNED)
-                        current._patch_device_attribute(device)
-                        PatchedModule.tuned_devices[current.__wrapped__] = device
-                        current._unpatch_hierarchy(include_self=False)
-                        _to_hist(f"Model tuned: {str(current)}")
-                        offload_after_tuning(
-                            current.__wrapped__, backends.values(), device=global_config.device_after_tuning
+                    ),
+                ):
+                    strategy = _build_strategy(
+                        current.__wrapped__, graph_count=len(recording.graph_specs), device=device
+                    )
+                    backends = self._tune_recorded_graphs(strategy, current, recording, device)
+                    if backends:
+                        tuned = TunedModule(
+                            backends,
+                            module_name=current.fq_name,
+                            forward_signature=recording.forward_signature,
                         )
+                        if len(backends) > 1:
+                            tuned.activate()
+                        current._wrapper = tuned
+                        current._extra_state_info = ", ".join([backend.name for backend in backends.values()])
+                    else:
+                        current._wrapper = PassthroughModule(current.__wrapped__, device=device)
+                        current._extra_state_info = "dry-run tuning success"
+
+                    # Tuning succeeded, so restore the current forward and unpatch its descendants.
+                    current._handle_backend_added_hooks()
+                    current._update_state(ModuleState.TUNED)
+                    current._patch_device_attribute(device)
+                    PatchedModule.tuned_devices[current.__wrapped__] = device
+                    current._unpatch_hierarchy(include_self=False)
+                    _to_hist(f"Model tuned: {str(current)}")
+                    offload_after_tuning(
+                        current.__wrapped__, backends.values(), device=global_config.device_after_tuning
+                    )
             except Exception as error:
                 current._log_tuning_exception(error)
                 # Out-of-space errors must halt the process — the cache disk is full
                 # and silently falling back to eager would mask the real cause.
                 raise_if_out_of_space(error, path=global_config.cache_dir)
+                if isinstance(current._wrapper, TunedModule):
+                    current._wrapper.deactivate()
+                    current._wrapper = recording
+                release_failed_tuning_memory(error)
                 # A failed backend may leave an ordinarily placed module on CPU.
                 move_module_to_device(current.__wrapped__, device)
                 current._unpatch()
@@ -260,7 +273,8 @@ class PatchedModule:
     ) -> OrderedDict[SampleMetadata, Backend]:
         """Tune each recorded graph and release its samples from the page cache."""
         backends: OrderedDict[SampleMetadata, Backend] = OrderedDict()
-        for graph_spec in recording.graph_specs:
+        graph_specs = recording.graph_specs
+        for index, graph_spec in enumerate(graph_specs, start=1):
             cache_dir = module._create_graph_cache_dir(graph_spec.name)
             samples = recording.samples_for_graph_spec(graph_spec)
             try:
@@ -271,6 +285,8 @@ class PatchedModule:
                     global_context.set(MODULE_CONTEXT_KEY, module.fq_name)
                     backend = self._tune(strategy, module, graph_spec, samples, device, cache_dir)
                 backends[graph_spec.input_spec] = backend
+                if index < len(graph_specs):
+                    backend.deactivate()
             finally:
                 samples.evict_page_cache()
         return backends
@@ -794,7 +810,9 @@ def _to_hist(entry: str):
     PatchedModule.history.append(entry)
 
 
-def _build_strategy(module: torch.nn.Module) -> TuneStrategy:
+def _build_strategy(
+    module: torch.nn.Module, *, graph_count: int = 1, device: torch.device | None = None
+) -> TuneStrategy:
     """Build the per-module tune strategy.
 
     Resolves the strategy and backends for ``module`` and clones it so each module gets
@@ -804,7 +822,7 @@ def _build_strategy(module: torch.nn.Module) -> TuneStrategy:
     Find-max-batch-size profiling is disabled because in JIT we cannot run the original
     module separately; the strategy must work from the recorded samples alone.
     """
-    strategy = config.resolve_strategy(module).clone()
+    strategy = config.resolve_strategy(module, graph_count=graph_count, device=device).clone()
 
     if isinstance(strategy, FindMaxBatchSizeMixin):
         strategy.enable_find_max_batch_size(False)

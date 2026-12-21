@@ -7,6 +7,6 @@
 Benchmarks measure performance separately from correctness tests under `tests/unit/` and functional test suites.
 They are excluded from default pytest discovery.
 
-- [`micro/`](micro/README.md): isolated operation costs, such as tensor flattening
-  and output reconstruction. These measurements exclude model execution and do not
-  establish end-to-end inference latency or GPU throughput improvements.
+- [Microbenchmarks](micro/README.md) measure CPU tensor handling and the memory
+  used by transfers, ONNX export and multi-graph tuning on CUDA. These measurements
+  cover individual operations and cannot establish end-to-end inference throughput.

@@ -155,6 +155,108 @@ def test_dynamic_strategy_returns_fresh_backends():
     assert all(left is not right for left, right in zip(first._backends, second._backends, strict=True))
 
 
+@pytest.mark.parametrize(
+    "device, graph_count, capacity, shared_only",
+    [("cuda:0", 3, 191, True), ("cuda:0", 3, 192, False), ("cuda:0", 1, 63, False), ("cpu", 3, 191, False)],
+)
+def test_multi_graph_dry_run_checks_weight_copies_before_build(mocker, device, graph_count, capacity, shared_only):
+    """Three signatures need three 64-byte copies if each runner owns its weights."""
+    model = Module(torch.nn.Linear(4, 4, bias=False, dtype=torch.float32), "projection")
+    model.enable_recording()
+    for rank in range(1, graph_count + 1):
+        model(torch.ones((1,) * rank + (4,)))
+    assert len(model.graph_specs) == graph_count
+    mocker.patch.object(torch.cuda, "get_device_properties", return_value=Mock(total_memory=capacity))
+    dry_run = mocker.spy(MaxThroughputStrategy, "tune_dry_run")
+
+    model.tune(device=device, dry_run=True)
+
+    expected = [TorchInductorJitBackend().describe()]
+    if not shared_only:
+        expected = materialize_strategy(resolve_strategy(), torch.nn.Identity()).to_json_dict()["backends"]
+    assert [call.args[0].to_json_dict()["backends"] for call in dry_run.call_args_list] == [expected] * graph_count
+
+
+def test_jit_resolution_keeps_only_shared_weights_when_copies_exceed_capacity(mocker, caplog):
+    """Reproduce the 38 GiB transformer estimate without allocating its weights."""
+    module = torch.nn.Module()
+    weights = torch.empty(19 * 1024**3, dtype=torch.bfloat16, device="meta")
+    module.register_parameter("weight", torch.nn.Parameter(weights))
+    mocker.patch.object(torch.cuda, "get_device_properties", return_value=Mock(total_memory=95 * 1024**3))
+    config = Config()
+
+    strategy = config.resolve_strategy(module, graph_count=3, device=torch.device("cuda:1"))
+
+    assert strategy.to_json_dict()["backends"] == [TorchInductorJitBackend().describe()]
+    assert "Skipping automatic backends with separate weight copies" in caplog.text
+    assert "3 graphs" in caplog.text
+    assert "38.00 GiB" in caplog.text
+    assert "95.00 GiB" in caplog.text
+    # The same request can be reused for a smaller set of graphs.
+    caplog.clear()
+    smaller = config.resolve_strategy(module, graph_count=2, device=torch.device("cuda:1"))
+    assert TorchInductorAotBackend().describe() in smaller.to_json_dict()["backends"]
+    assert "Skipping automatic backends" not in caplog.text
+
+
+def test_multi_graph_capacity_check_preserves_explicit_backends(mocker):
+    strategy = FirstWinsStrategy([TorchInductorAotBackend()])
+    module = torch.nn.Linear(4, 4, bias=False)
+    config = Config(strategy=strategy)
+    properties = mocker.patch.object(torch.cuda, "get_device_properties", return_value=Mock(total_memory=80))
+
+    assert config.resolve_strategy(module, graph_count=3, device=torch.device("cuda:0")) is strategy
+    properties.assert_not_called()
+
+
+def test_per_graph_strategy_keeps_user_backend_and_filters_automatic_candidates(mocker):
+    explicit = FirstWinsStrategy([TorchInductorAotBackend()])
+    model = Module(torch.nn.Linear(4, 4, bias=False), "projection", strategies=[explicit, resolve_strategy()])
+    model.enable_recording()
+    model(torch.ones(1, 4))
+    model(torch.ones(1, 1, 4))
+    mocker.patch.object(torch.cuda, "get_device_properties", return_value=Mock(total_memory=80))
+
+    first, second = model._get_strategies_for_graph_specs(
+        None, model.graph_specs, dry_run=False, device=torch.device("cuda:0")
+    )
+
+    assert first is explicit
+    assert first.to_json_dict()["backends"] == [TorchInductorAotBackend().describe()]
+    assert second.to_json_dict()["backends"] == [TorchInductorJitBackend().describe()]
+
+
+def test_multi_graph_resolution_skips_application_managed_placement(mocker):
+    model = torch.nn.Sequential(DistributedModule(), torch.nn.Linear(4, 4))
+    properties = mocker.patch.object(torch.cuda, "get_device_properties")
+
+    strategy = Config().resolve_strategy(model, graph_count=3, device=torch.device("cuda:0"))
+
+    assert TorchInductorAotBackend().describe() in strategy.to_json_dict()["backends"]
+    properties.assert_not_called()
+
+
+def test_replicated_weights_must_fit_on_the_smallest_gpu(mocker):
+    module = torch.nn.Linear(4, 4, bias=False)
+    mocker.patch.object(torch.cuda, "get_device_properties", return_value=Mock(total_memory=256))
+    mocker.patch("aitune.torch.tune_strategy.resolver.coordinator.collect", return_value=[256, 128])
+
+    strategy = Config().resolve_strategy(module, graph_count=3, device=torch.device("cuda:0"))
+
+    assert strategy.to_json_dict()["backends"] == [TorchInductorJitBackend().describe()]
+
+
+def test_automatic_aot_only_request_reports_insufficient_capacity(mocker):
+    model = Module(torch.nn.Linear(4, 4, bias=False), "projection", strategy=resolve_strategy(compilation="aot"))
+    model.enable_recording()
+    model(torch.ones(1, 4))
+    model(torch.ones(1, 1, 4))
+    mocker.patch.object(torch.cuda, "get_device_properties", return_value=Mock(total_memory=80))
+
+    with pytest.raises(RuntimeError, match="compilation='aot'.*shared weights"):
+        model.tune(device="cuda:0", dry_run=True)
+
+
 def test_aot_wrapper_materializes_strategy_for_each_module():
     request = resolve_strategy()
     ordinary = Module(torch.nn.Identity(), "ordinary", strategy=request)

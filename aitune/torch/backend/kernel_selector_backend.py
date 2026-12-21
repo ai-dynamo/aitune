@@ -301,7 +301,8 @@ class KernelSelectorBackend(Backend[KernelSelectorBackendConfig | None]):
 
     def _deactivate(self) -> None:
         """Deactivate the delegate and runtime."""
-        self._delegate_backend.deactivate()
+        if self._delegate_backend.state in (BackendState.ACTIVE, BackendState.DEPLOYED):
+            self._delegate_backend.deactivate()
         if self._runtime is not None:
             self._runtime.deactivate()
 

@@ -13,7 +13,7 @@ from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.utils.torch_compile import TorchCompileMode
 from tests.toy_models import ToyTorchModel
-from tests.utilities.helpers import make_sample_store, requires_cuda
+from tests.utilities.helpers import make_recorded_graph_spec, make_sample_store, requires_cuda
 
 IN_FEATURES = 32
 OUT_FEATURES = 5
@@ -229,6 +229,45 @@ def do_test_backend(backend, dtype, model, sample_data, tmp_path):
     loaded_backend.deploy(torch.device("cuda"))
     loaded_output = loaded_backend.infer(*args, **kwargs)
     assert output.dtype == loaded_output.dtype
+
+
+@requires_cuda
+@torch.no_grad()
+def test_graph_runners_share_original_weight_storage(tmp_path):
+    """All compiled signatures must see the same weights even after reactivation.
+
+    Args:
+        tmp_path: Separate sample and build directories for the three signatures.
+    """
+    device = torch.device("cuda:0")
+    projection = torch.nn.Linear(32, 16, bias=False, device=device).eval()
+    inputs = [torch.ones(shape, device=device) for shape in ((2, 32), (2, 1, 32), (2, 1, 1, 32))]
+    runners = []
+    try:
+        for index, value in enumerate(inputs):
+            cache = tmp_path / str(index)
+            cache.mkdir()
+            sample = ((value,), {})
+            spec = make_recorded_graph_spec(projection, sample)
+            runner = TorchInductorJitBackend().build(
+                projection, spec, make_sample_store([sample], cache), device, cache
+            )
+            runners.append(runner)
+            if index < len(inputs) - 1:
+                runner.deactivate()
+
+        for runner in runners:
+            runner.activate()
+            weight = runner.to_dict()[runner.STATE_ORIG_MODULE]["weight"]
+            assert weight.data_ptr() == projection.weight.data_ptr()
+
+        # A runner using a private copy could still serialize the original state.
+        projection.weight.fill_(0.25)
+        for runner, value in zip(runners, inputs, strict=True):
+            torch.testing.assert_close(runner.infer(value), projection(value))
+    finally:
+        for runner in runners:
+            runner.deactivate()
 
 
 @requires_cuda

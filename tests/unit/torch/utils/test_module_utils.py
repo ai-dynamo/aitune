@@ -4,6 +4,7 @@
 """Unit tests for PyTorch module utilities."""
 
 import gc
+import weakref
 from collections import UserDict
 
 import pytest
@@ -14,6 +15,7 @@ from torch.nn.parallel import DistributedDataParallel
 from aitune.torch.backend.backend import BuildMode
 from aitune.torch.distributed import has_distributed_placement, is_distributed_module
 from aitune.torch.module.locator import Locator
+from aitune.torch.utils.memory import cpu_cleanup
 from aitune.torch.utils.module import (
     count_parameters,
     format_num_parameters,
@@ -21,6 +23,7 @@ from aitune.torch.utils.module import (
     move_tensors_to_device,
     offload,
     offload_after_tuning,
+    offload_before_activation,
 )
 from tests.utilities.helpers import requires_cuda
 
@@ -36,6 +39,34 @@ def test_gc_collect_skips_collection_during_pytest(mocker, monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST")
     gc_collect()
     collect.assert_called_once()
+
+
+@pytest.mark.parametrize("host_cache", ["missing", "uninitialized", "available", "failed"])
+def test_cpu_cleanup_always_attempts_heap_trim(host_cache, monkeypatch, mocker):
+    """Heap trimming remains available independently of pinned allocator support.
+
+    Args:
+        host_cache: Simulated PyTorch host allocator capability.
+        monkeypatch: Expose the selected allocator API.
+        mocker: Observe allocator and heap cleanup without touching real CUDA state.
+    """
+    trim = mocker.patch("aitune.torch.utils.memory.cpu_cleanup_low_level")
+    release = mocker.Mock()
+    if host_cache == "missing":
+        monkeypatch.delattr(torch.accelerator, "empty_host_cache", raising=False)
+    else:
+        monkeypatch.setattr(torch.accelerator, "empty_host_cache", release, raising=False)
+    if host_cache == "failed":
+        release.side_effect = RuntimeError("pinned allocator unavailable")
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: host_cache != "uninitialized")
+
+    cpu_cleanup()
+
+    trim.assert_called_once_with()
+    if host_cache in {"available", "failed"}:
+        release.assert_called_once_with()
+    else:
+        release.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -61,6 +92,33 @@ def test_format_num_parameters(num_params, expected):
     result = format_num_parameters(num_params)
 
     assert result == expected
+
+
+@requires_cuda
+@pytest.mark.parametrize("buffer_only", [False, True], ids=["parameter", "buffer"])
+def test_restore_to_cuda_releases_cyclic_host_references(monkeypatch, device, buffer_only):
+    """A completed CPU transfer should not leave unreachable weight aliases in memory."""
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    module = nn.Module()
+    if buffer_only:
+        module.register_buffer("weight", torch.ones(8, 8))
+    else:
+        module.register_parameter("weight", nn.Parameter(torch.ones(8, 8)))
+    alias = module.get_buffer("weight").detach() if buffer_only else module.get_parameter("weight").detach()
+    reference = weakref.ref(alias)
+    cycle: list[object] = [alias]
+    cycle.append(cycle)
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        del alias, cycle
+        move_module_to_device(module, device)
+        assert module.weight.is_cuda
+        assert reference() is None
+        torch.testing.assert_close(module.weight.cpu(), torch.ones(8, 8))
+    finally:
+        if was_enabled:
+            gc.enable()
 
 
 def test_ordinary_module_is_not_distributed():
@@ -270,6 +328,29 @@ def test_offload_moves_to_cpu_device(simple_model, device):
     # Verify all parameters are now CPU tensors
     for param in simple_model.parameters():
         assert param.device.type == "cpu"
+
+
+@requires_cuda
+@pytest.mark.parametrize(
+    "build_mode, expected_device",
+    [(BuildMode.AHEAD_OF_TIME, "cpu"), (BuildMode.JUST_IN_TIME, "cuda")],
+)
+def test_offload_before_activation_preserves_original_weights(mocker, device, build_mode, expected_device):
+    """Keep weights recoverable for fallback and on CUDA for a JIT winner.
+
+    Args:
+        mocker: Fixture for the selected backend's build mode.
+        device: CUDA device used during profiling.
+        build_mode: How the selected backend builds the module.
+        expected_device: Expected location of the original weights before activation.
+    """
+    model = nn.Linear(8, 8, device=device)
+    original = model.weight.detach().cpu()
+
+    offload_before_activation(model, mocker.Mock(build_mode=build_mode))
+
+    assert model.weight.device.type == expected_device
+    torch.testing.assert_close(model.weight.cpu(), original)
 
 
 def test_offload_after_tuning_offloads_aot_module(mocker):

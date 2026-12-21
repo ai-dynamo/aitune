@@ -171,6 +171,37 @@ def test_backend_build_rejects_unsupported_onnx_module(backend_cls, tmp_path):
     assert not (tmp_path / "config.json").exists()
 
 
+@pytest.mark.parametrize("reactivate", [False, True], ids=["build", "reactivate"])
+def test_failed_runner_initialization_releases_resources_and_can_retry(tmp_path, mocker, reactivate):
+    """Both initial build and reactivation can allocate resources before the backend becomes active."""
+    backend = DummyBackend()
+    samples = make_sample_store([], tmp_path)
+
+    def build():
+        return backend.build(nn.Identity(), Mock(), samples, torch.device("cpu"), tmp_path)
+
+    if reactivate:
+        build()
+        backend.deactivate()
+    initialize = backend.activate if reactivate else build
+    resources = []
+
+    def fail_initialization(*args, **kwargs):
+        resources.append(torch.ones(8))
+        raise torch.OutOfMemoryError("runner initialization failed")
+
+    failure = mocker.patch.object(backend, "_activate" if reactivate else "_build", side_effect=fail_initialization)
+    mocker.patch.object(backend, "_deactivate", side_effect=resources.clear)
+    with pytest.raises(torch.OutOfMemoryError, match="initialization"):
+        initialize()
+
+    assert not resources
+    assert backend.state == (BackendState.INACTIVE if reactivate else BackendState.INIT)
+    mocker.stop(failure)
+    initialize()
+    assert backend.is_active
+
+
 def test_backend_build_releases_unused_memory(mocker, tmp_path):
     collect = mocker.patch("aitune.torch.utils.memory.gc_collect")
     mocker.patch("aitune.torch.utils.memory.torch.cuda.is_available", return_value=True)
