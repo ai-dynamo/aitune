@@ -13,8 +13,9 @@ Main tune function.
 | Name | Description |
 |------|-------------|
 | [`_activate_tuned_modules`](#aitune-torch-tuning-_activate_tuned_modules) | Activate all tuned modules after tuning is complete. |
-| [`_clear_cache`](#aitune-torch-tuning-_clear_cache) | Clear the cache. |
+| [`_clear_cache`](#aitune-torch-tuning-_clear_cache) | Keep the lock file so competing runs cannot lock a new inode during cleanup. |
 | [`_describe_module`](#aitune-torch-tuning-_describe_module) | - |
+| [`_lock_tuning_cache`](#aitune-torch-tuning-_lock_tuning_cache) | Lock the cache from sample gathering through the final report. |
 | [`_log_module_tuning_exception`](#aitune-torch-tuning-_log_module_tuning_exception) | Log a module-level tuning exception to the console and cache. |
 | [`_reject_already_tuned_modules`](#aitune-torch-tuning-_reject_already_tuned_modules) | Reject loaded or previously tuned modules before recording samples. |
 | [`_validate_and_normalize_batch_sizes`](#aitune-torch-tuning-_validate_and_normalize_batch_sizes) | Validate and normalize batch sizes for tuning. |
@@ -28,6 +29,8 @@ Main tune function.
 [`LOG_FORMAT`](#aitune-torch-tuning-LOG_FORMAT)
 
 [`T`](#aitune-torch-tuning-T)
+
+[`_CACHE_LOCK_FILE`](#aitune-torch-tuning-_CACHE_LOCK_FILE)
 
 [`logger`](#aitune-torch-tuning-logger)
 
@@ -64,7 +67,7 @@ aitune.torch.tuning._clear_cache()
 
 <Indent>
 
-Clear the cache.
+Keep the lock file so competing runs cannot lock a new inode during cleanup.
 
 
 </Indent>
@@ -83,6 +86,24 @@ aitune.torch.tuning._describe_module(
 </Anchor>
 
 <Indent>
+
+
+</Indent>
+
+<Anchor id="aitune-torch-tuning-_lock_tuning_cache">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.tuning._lock_tuning_cache() -> collections.abc.Generator[None, None, None]
+```
+
+</CodeBlock>
+</Anchor>
+
+<Indent>
+
+Lock the cache from sample gathering through the final report.
 
 
 </Indent>
@@ -369,6 +390,18 @@ aitune.torch.tuning.LOG_FORMAT = '%(asctime)s - %(levelname)s - %(message)s'
 
 ```python
 aitune.torch.tuning.T = TypeVar('T', bound=(torch.nn.Module | Module | Callable[..., Any]))
+```
+
+</CodeBlock>
+</Anchor>
+
+
+<Anchor id="aitune-torch-tuning-_CACHE_LOCK_FILE">
+
+<CodeBlock showLineNumbers={false} wordWrap={true}>
+
+```python
+aitune.torch.tuning._CACHE_LOCK_FILE = '.aitune.lock'
 ```
 
 </CodeBlock>

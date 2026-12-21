@@ -14,12 +14,6 @@ PyTorch-based TensorRT output allocator.
 |------|-------------|
 | [`TorchOutputAllocator`](#aitune-torch-backend-tensorrt-torch_output_allocator-TorchOutputAllocator) | PyTorch-based output allocator for TensorRT. |
 
-### Functions
-
-| Name | Description |
-|------|-------------|
-| [`_get_trt_to_torch_dtype_mapping`](#aitune-torch-backend-tensorrt-torch_output_allocator-_get_trt_to_torch_dtype_mapping) | - |
-
 ### Data
 
 [`DTYPE_ELEMENT_SIZE`](#aitune-torch-backend-tensorrt-torch_output_allocator-DTYPE_ELEMENT_SIZE)
@@ -32,11 +26,11 @@ PyTorch-based TensorRT output allocator.
 
 <Anchor id="aitune-torch-backend-tensorrt-torch_output_allocator-TorchOutputAllocator">
 
-<CodeBlock showLineNumbers={false} wordWrap={true}>
+<CodeBlock links={{"aitune.torch.backend.tensorrt.tensorrt_engine_info.TensorRTEngineInfo":"./tensorrt_engine_info.mdx#aitune-torch-backend-tensorrt-tensorrt_engine_info-TensorRTEngineInfo"}} showLineNumbers={false} wordWrap={true}>
 
 ```python
 class aitune.torch.backend.tensorrt.torch_output_allocator.TorchOutputAllocator(
-    engine_info = None
+    engine_info: aitune.torch.backend.tensorrt.tensorrt_engine_info.TensorRTEngineInfo | None = None
 )
 ```
 
@@ -172,22 +166,6 @@ Memory pointer to the allocated tensor data
 
 
 </Indent>
-</Indent>
-
-<Anchor id="aitune-torch-backend-tensorrt-torch_output_allocator-_get_trt_to_torch_dtype_mapping">
-
-<CodeBlock showLineNumbers={false} wordWrap={true}>
-
-```python
-aitune.torch.backend.tensorrt.torch_output_allocator._get_trt_to_torch_dtype_mapping()
-```
-
-</CodeBlock>
-</Anchor>
-
-<Indent>
-
-
 </Indent>
 
 <Anchor id="aitune-torch-backend-tensorrt-torch_output_allocator-DTYPE_ELEMENT_SIZE">

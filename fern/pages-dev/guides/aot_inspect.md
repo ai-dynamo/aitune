@@ -526,7 +526,8 @@ behave as before.
 The call tree has these limits:
 
 - It only knows the paths the recording ran. A weight read or a device lookup on another path (another branch,
-  another input size) is not seen.
+  another input size) is not seen. If an eager module needs those weights after loading a checkpoint, see
+  [Keep shared weights on the device](deployment/checkpoints.md#keep-shared-weights-on-the-device).
 - It assumes the model runs on one thread, like the rest of AITune: weight reads on other threads are not seen,
   and a `.to()` on another thread during recording can hide reads.
 - It keeps following a parameter that gets new storage without `.to()`, for example through `param.data = ...` or
