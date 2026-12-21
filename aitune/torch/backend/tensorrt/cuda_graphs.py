@@ -78,16 +78,16 @@ class TensorRTCudaGraphCache:
     def select(
         self, index: int, engine, stream, create_output_allocator: Callable[[Any], TorchOutputAllocator]
     ) -> CudaGraphProfile | None:
-        """Select a cached profile, or return None to execute without capture when admission is denied."""
+        """Return a cached profile or None to run on the engine's base context."""
         self.active = None
         if self.policy == "lfu":
             self._record_access(index)
         if index not in self.profiles:
             if not self._admit(index, stream):
                 return None
-            context = engine.create_execution_context()
+            context = self._create_graph_context(index, engine, stream)
             if context is None:
-                raise RuntimeError(f"Failed to create TensorRT execution context for profile {index}")
+                return None
             if not context.set_optimization_profile_async(index, stream.cuda_stream):
                 raise RuntimeError(f"TensorRT rejected optimization profile {index}")
             self.profiles[index] = CudaGraphProfile(context, create_output_allocator(context))
@@ -129,6 +129,36 @@ class TensorRTCudaGraphCache:
         self.static_profile_indices.clear()
         self._frequencies.clear()
         self._requests_since_decay = 0
+
+    def _create_graph_context(self, index: int, engine, stream):
+        """Disable capture for this instance if TensorRT cannot allocate the extra context."""
+        try:
+            context = engine.create_execution_context()
+        except (RuntimeError, MemoryError) as error:
+            reason = str(error)
+        else:
+            if context is not None:
+                return context
+            reason = "TensorRT returned no execution context"
+
+        self.capture_failed = True
+        try:
+            free, total = torch.cuda.mem_get_info(stream.device)
+            memory = f"{free} bytes free of {total} on {stream.device}"
+        except Exception as error:
+            memory = f"GPU memory query failed: {error}"
+        logger.warning(
+            "Could not create CUDA graph context for TensorRT profile %d (%s, %s). "
+            "Disabling CUDA graphs for this backend and using the base execution context.",
+            index,
+            reason,
+            memory,
+        )
+        # No inputs have been bound for this request. Release earlier captures before ordinary inference.
+        if self.profiles:
+            stream.synchronize()
+        self.clear()
+        return None
 
     def _record_access(self, index: int):
         """Count cached and uncached requests, halving history every 1024 eligible requests."""

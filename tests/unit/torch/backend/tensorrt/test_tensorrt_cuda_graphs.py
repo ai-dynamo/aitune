@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 
+from aitune.torch.backend.backend import BackendState
 from aitune.torch.backend.tensorrt.cuda_graphs import CudaGraphProfile, TensorRTCudaGraphCache
 from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackend, TensorRTBackendConfig
 from tests.utilities.helpers import requires_cuda
@@ -516,15 +517,75 @@ def test_capture_failure_releases_cached_profiles_after_execution(profile_backen
     assert backend._base_context.engine.create_execution_context.call_count == 2
 
 
-@pytest.mark.parametrize("failure", ["context", "profile"])
-def test_profile_context_setup_failure_propagates(profile_backend, failure):
+@pytest.fixture
+def active_profile_backend(profile_backend, mocker):
+    """Run the real profile selection and enqueue paths with CPU inputs."""
+    backend = profile_backend
+    backend.state = BackendState.ACTIVE
+    backend._context = backend._base_context
+    backend._cuda_stream.device = torch.device("cuda:1")
+    backend._start_time = Mock()
+    backend._end_time = Mock()
+    backend._start_time.elapsed_time.return_value = 1.0
+    mocker.patch("torch.cuda.stream")
+    mocker.patch("torch.cuda.current_stream")
+    mocker.patch.object(backend, "_prepare_inputs", side_effect=[{"x": torch.empty(n, 3)} for n in (2, 4)])
+    mocker.patch.object(backend, "_set_input_tensors")
+    mocker.patch.object(backend, "_prepare_outputs_for_return")
+    return backend
+
+
+@pytest.mark.parametrize("failure", [None, torch.OutOfMemoryError("context OOM")], ids=["null", "oom"])
+def test_graph_context_failure_uses_base_engine_across_profiles(active_profile_backend, mocker, caplog, failure):
+    """A missing graph context must not prevent a loaded engine from serving the request."""
+    backend = active_profile_backend
+    memory = mocker.patch("torch.cuda.mem_get_info", return_value=(1024, 4096))
+    backend._set_optimization_profiles({"x": torch.empty(4, 3)})
+    cached = backend._cuda_graphs.profiles[1]
+    cached.graph = Mock()
+    cached.inputs["x"] = torch.empty(4, 3)
+    create = backend._base_context.engine.create_execution_context
+    create.reset_mock()
+    create.side_effect = [failure]
+    stream = backend._cuda_stream
+    graph_lifetimes = []
+    stream.synchronize.side_effect = lambda: graph_lifetimes.append(cached.graph is not None)
+
+    backend.infer()
+    assert graph_lifetimes[0]  # The previous capture must survive until the stream is synchronized.
+    backend._base_context.execute_async_v3.assert_called_once_with(stream.cuda_stream)
+    backend.infer()
+
+    create.assert_called_once_with()
+    memory.assert_called_once_with(backend._cuda_stream.device)
+    assert caplog.text.count("profile 0") == 1
+    assert "1024 bytes free" in caplog.text
+    assert not backend._cuda_graphs.profiles
+    assert cached.graph is None and not cached.inputs
+    assert backend._output_allocator is backend._base_output_allocator
+    assert backend._base_context.execute_async_v3.call_count == 2
+    backend._base_context.set_optimization_profile_async.assert_called_once_with(1, backend._cuda_stream.cuda_stream)
+
+
+def test_base_execution_failure_after_context_failure_propagates(active_profile_backend, mocker):
+    backend = active_profile_backend
+    backend._base_context.engine.create_execution_context.side_effect = [None]
+    backend._base_context.execute_async_v3.return_value = False
+    mocker.patch("torch.cuda.mem_get_info", side_effect=RuntimeError("memory query failed"))
+    mocker.patch("torch.cuda.synchronize")
+    mocker.patch("torch.cuda.empty_cache")
+
+    with pytest.raises(RuntimeError, match="TensorRT execution failed"):
+        backend.infer()
+    backend._base_context.execute_async_v3.assert_called_once()
+
+
+def test_rejected_optimization_profile_propagates(profile_backend):
     backend = profile_backend
     create = backend._base_context.engine.create_execution_context
     create.side_effect = None
-    create.return_value = None if failure == "context" else Mock()
-    if failure == "profile":
-        create.return_value.set_optimization_profile_async.return_value = False
-    with pytest.raises(RuntimeError, match="execution context|rejected optimization profile"):
+    create.return_value.set_optimization_profile_async.return_value = False
+    with pytest.raises(RuntimeError, match="rejected optimization profile"):
         backend._set_optimization_profiles({"x": torch.empty(2, 3)})
     assert not backend._cuda_graphs.profiles
     assert not backend._cuda_graphs.capture_failed

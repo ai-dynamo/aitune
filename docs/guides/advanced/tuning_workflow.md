@@ -181,6 +181,11 @@ AITune moves eligible weights to CPU before reloading its runner. This avoids ho
 on the GPU and keeps the original weights available for fallback. Application-managed distributed
 placements and tensors marked with `keep_on_device` are preserved.
 
+At INFO level, AITune logs memory in GiB on each source GPU before offloading and after cleanup.
+`CUDA parameters` counts the module's parameters on that GPU. `PyTorch allocated` and `PyTorch reserved`
+cover the process's PyTorch allocator on that GPU. `GPU free` covers the whole device.
+Compare the two entries for the same module and GPU to see how much memory became available for the runner.
+
 With hardware metrics enabled, compare `process_rss` before and after ONNX export or CPU-to-CUDA
 transfers. On Linux, `process_rss_anon` and `process_rss_file` separate anonymous and file-backed
 resident pages. Where available, `cgroup_anon` and `cgroup_file` cover the entire cgroup, and

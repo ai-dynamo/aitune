@@ -366,9 +366,12 @@ normally to preserve frequently used graphs and avoid repeated capture. The opti
 admits uncached profiles, releasing the least recently used graph when full. All TensorRT profiles remain available.
 Deactivation releases the cache and usage history; activation starts with an empty cache.
 
-If capture fails, the backend logs a warning, releases the graph cache after execution finishes, and runs the current
-and subsequent calls without CUDA graphs. It does not retry capture on shape changes after a failure.
-Normal TensorRT execution errors still propagate. A newly loaded backend attempts capture again.
+Each captured profile needs an extra TensorRT execution context. If TensorRT cannot create it, the backend
+logs a warning, releases cached graphs after synchronizing the stream, and runs the current request on the
+engine's existing base context. If capture itself fails, the backend releases cached graphs after execution
+finishes. In both cases, subsequent calls on this backend instance run without CUDA graphs.
+A newly loaded backend attempts capture again. Engine loading, base context creation, invalid optimization
+profiles and ordinary execution errors still propagate.
 
 Results are copied out of reusable CUDA graph buffers, including outputs used to update
 mutable input state. This keeps independent caches isolated when they use the same backend,

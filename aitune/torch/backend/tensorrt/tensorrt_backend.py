@@ -102,7 +102,8 @@ class TensorRTBackendConfig(BackendConfig):
         device: The device to use for the TensorRT engine.
         quantization_config: The quantization configuration for the TensorRT engine.
         enable_tf32: Whether to enable TF32 hardware acceleration.
-        use_cuda_graphs: Cache CUDA graphs for static profiles (enabled by default), falling back on capture failure.
+        use_cuda_graphs: Cache CUDA graphs for static profiles. Use ordinary execution if the extra context
+            cannot be created or capture fails. Enabled by default.
         max_cuda_graphs: Maximum cached CUDA graphs per backend.
         cuda_graph_cache_policy: Aged LFU admission and eviction by default, or unconditional LRU admission.
     """
@@ -753,7 +754,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
                 # Wait for inference to complete
                 self._cuda_stream.synchronize()
-                if self._cuda_graphs.capture_failed:
+                if self._cuda_graphs.capture_failed and self._cuda_graphs.active is not None:
                     self._cuda_graphs.clear()
 
                 if debug_timing:

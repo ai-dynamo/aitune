@@ -4,6 +4,7 @@
 """Unit tests for PyTorch module utilities."""
 
 import gc
+import logging
 import weakref
 from collections import UserDict
 
@@ -12,6 +13,7 @@ import torch
 import torch.nn as nn
 from torch.nn.parallel import DistributedDataParallel
 
+from aitune.global_context import MODULE_CONTEXT_KEY, global_context
 from aitune.torch.backend.backend import BuildMode
 from aitune.torch.distributed import has_distributed_placement, is_distributed_module
 from aitune.torch.module.locator import Locator
@@ -19,11 +21,13 @@ from aitune.torch.utils.memory import cpu_cleanup
 from aitune.torch.utils.module import (
     count_parameters,
     format_num_parameters,
+    keep_on_device,
     move_module_to_device,
     move_tensors_to_device,
     offload,
     offload_after_tuning,
     offload_before_activation,
+    release_kept_on_device,
 )
 from tests.utilities.helpers import requires_cuda
 
@@ -353,6 +357,69 @@ def test_offload_before_activation_preserves_original_weights(mocker, device, bu
     torch.testing.assert_close(model.weight.cpu(), original)
 
 
+@requires_cuda
+def test_offload_logs_retained_cuda_weights_before_activation(device, mocker, caplog):
+    """Report retained parameters separately from allocator and device memory.
+
+    Args:
+        device: CUDA device used during profiling.
+        mocker: Supply deterministic memory counters and an AOT winner.
+        caplog: Capture the offload diagnostics.
+    """
+    model = nn.Sequential(nn.Linear(512, 512, bias=False), nn.Linear(512, 512, bias=False)).to(device, torch.float32)
+    gib = 1024**3
+    mocker.patch("torch.cuda.memory_allocated", side_effect=[3 * gib, gib])
+    mocker.patch("torch.cuda.memory_reserved", side_effect=[4 * gib, 2 * gib])
+    mocker.patch("torch.cuda.mem_get_info", side_effect=[(5 * gib, 10 * gib), (7 * gib, 10 * gib)])
+    keep_on_device([model[0].weight], owner=model)
+    try:
+        with global_context, caplog.at_level(logging.INFO, logger="aitune.torch.utils.module"):
+            global_context.set(MODULE_CONTEXT_KEY, "text_encoder")
+            offload_before_activation(model, mocker.Mock(build_mode=BuildMode.AHEAD_OF_TIME))
+    finally:
+        release_kept_on_device(model)
+
+    assert model[0].weight.is_cuda and model[1].weight.device.type == "cpu"
+    before, after = (message for message in caplog.messages if "offloading text_encoder to cpu" in message)
+    assert "Before offloading" in before and "After offloading" in after
+    assert "cuda:0" in before and "cuda:0" in after
+    assert "CUDA parameters 0.002 GiB" in before and "CUDA parameters 0.001 GiB" in after
+    assert "PyTorch allocated 3.000 GiB" in before and "PyTorch allocated 1.000 GiB" in after
+    assert "PyTorch reserved 4.000 GiB" in before and "PyTorch reserved 2.000 GiB" in after
+    assert "GPU free 5.000 GiB" in before and "GPU free 7.000 GiB" in after
+
+
+@requires_cuda
+def test_offload_continues_when_memory_query_fails(device, mocker, caplog):
+    """A failed diagnostic must not block a weight transfer.
+
+    Args:
+        device: CUDA device holding the original weights.
+        mocker: Simulate an unavailable device memory counter.
+        caplog: Capture the diagnostic warning.
+    """
+    model = nn.Linear(2, 2, device=device)
+    mocker.patch("torch.cuda.mem_get_info", side_effect=RuntimeError("memory query failed"))
+
+    offload(model, device="cpu")
+
+    assert model.weight.device.type == "cpu"
+    assert "memory query failed" in caplog.text
+
+
+def test_offload_before_activation_reports_no_cuda_parameters(mocker, caplog):
+    """Explain why an AOT winner needs no additional CPU offload.
+
+    Args:
+        mocker: Supply the selected backend's build mode.
+        caplog: Capture the reason for skipping offload.
+    """
+    with caplog.at_level(logging.INFO, logger="aitune.torch.utils.module"):
+        offload_before_activation(nn.Linear(2, 2), mocker.Mock(build_mode=BuildMode.AHEAD_OF_TIME))
+
+    assert "Skipping offload of Linear" in caplog.text and "no CUDA parameters" in caplog.text
+
+
 def test_offload_after_tuning_offloads_aot_module(mocker):
     model = mocker.Mock(spec=nn.Module)
     backend = mocker.Mock(build_mode=BuildMode.AHEAD_OF_TIME)
@@ -373,13 +440,21 @@ def test_offload_after_tuning_skips_jit_module(mocker):
     offload_mock.assert_not_called()
 
 
-def test_offload_preserves_distributed_module_placement(mocker):
+def test_offload_preserves_distributed_module_placement(mocker, caplog):
+    """Explain why AITune preserves the application's placement.
+
+    Args:
+        mocker: Simulate distributed placement and track cleanup.
+        caplog: Capture the reason for skipping offload.
+    """
     model = mocker.Mock(spec=nn.Module)
     mocker.patch("aitune.torch.utils.module.has_distributed_placement", return_value=True)
     cleanup = mocker.patch("aitune.torch.utils.module.cleanup_memory")
 
-    offload(model, device="meta")
+    with caplog.at_level(logging.INFO, logger="aitune.torch.utils.module"):
+        offload(model, device="meta")
 
+    assert "application manages distributed placement" in caplog.text
     model.to.assert_not_called()
     cleanup.assert_not_called()
 

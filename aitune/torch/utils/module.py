@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """PyTorch module utilities for parameter counting, device management, and memory offloading."""
 
+import logging
 import weakref
 from collections.abc import Iterable
 from itertools import chain
@@ -11,6 +12,7 @@ import torch
 import torch.nn as nn
 from torch.distributed.tensor import DTensor
 
+from aitune.global_context import MODULE_CONTEXT_KEY, global_context
 from aitune.torch.distributed import has_distributed_placement
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
@@ -20,6 +22,8 @@ from aitune.utils.monitoring.setup_hardware_metrics import get_default_collector
 
 if TYPE_CHECKING:
     from aitune.torch.backend.backend import Backend
+
+logger = logging.getLogger(__name__)
 
 
 def format_num_parameters(num: int) -> str:
@@ -172,10 +176,19 @@ def offload(model: nn.Module, device: str | torch.device = "meta") -> None:
         model: Model to offload, including any nested ONNX Runtime sessions.
         device: Device to offload to. ONNX modules use CPU for meta.
     """
+    name = global_context.get(MODULE_CONTEXT_KEY, type(model).__name__)
     if has_distributed_placement(model):
+        logger.info("Skipping offload of %s to %s because the application manages distributed placement", name, device)
         return
 
     with annotate("Offloading module"):
+        # Keep only device identifiers so diagnostics do not retain the original CUDA storage.
+        sources: set[torch.device] = set()
+        if logger.isEnabledFor(logging.INFO):
+            sources = {t.device for t in chain(model.parameters(), model.buffers()) if t.is_cuda}
+        for source in sources:
+            _log_offload_memory("Before", model, name, source, device)
+
         kept = {id(t) for t in (*model.parameters(), *model.buffers()) if is_kept_on_device(t)}
         if kept:
             # Same conversion as ``model.to(device)``, which goes through ``_apply`` too, minus the kept tensors.
@@ -185,13 +198,15 @@ def offload(model: nn.Module, device: str | torch.device = "meta") -> None:
 
         if isinstance(model, OnnxModule):
             model.offload(device)
-            return
+        else:
+            # TODO(kn): go deeper?
+            for module in model.modules():
+                if isinstance(module, OnnxModule):
+                    module.offload(device)
+            cleanup_memory()
 
-        # TODO(kn): go deeper?
-        for module in model.modules():
-            if isinstance(module, OnnxModule):
-                module.offload(device)
-        cleanup_memory()
+        for source in sources:
+            _log_offload_memory("After", model, name, source, device)
 
 
 def offload_before_activation(model: nn.Module, backend: "Backend") -> None:
@@ -206,8 +221,13 @@ def offload_before_activation(model: nn.Module, backend: "Backend") -> None:
     """
     from aitune.torch.backend.backend import BuildMode
 
-    if backend.build_mode == BuildMode.AHEAD_OF_TIME and any(parameter.is_cuda for parameter in model.parameters()):
-        offload(model, device="cpu")
+    if backend.build_mode != BuildMode.AHEAD_OF_TIME:
+        return
+    if not any(parameter.is_cuda for parameter in model.parameters()):
+        name = global_context.get(MODULE_CONTEXT_KEY, type(model).__name__)
+        logger.info("Skipping offload of %s before activation because it has no CUDA parameters", name)
+        return
+    offload(model, device="cpu")
 
 
 def offload_after_tuning(
@@ -230,3 +250,39 @@ def get_default_backend_for_module(module: nn.Module) -> "Backend":
     from aitune.torch.backend import ONNXRuntimeBackend, TorchEagerBackend
 
     return ONNXRuntimeBackend() if isinstance(module, OnnxModule) else TorchEagerBackend()
+
+
+def _log_offload_memory(
+    phase: str, model: nn.Module, name: str, source: torch.device, target: str | torch.device
+) -> None:
+    """Compare module parameters, PyTorch allocator usage and device-wide free memory.
+
+    Args:
+        phase: Whether this sample precedes or follows the transfer and cleanup.
+        model: Module being offloaded.
+        name: Module name in the tuning workflow.
+        source: Original CUDA device, also sampled after the move.
+        target: Requested offload destination.
+    """
+    try:
+        parameters = sum(p.numel() * p.element_size() for p in model.parameters() if p.device == source)
+        allocated = torch.cuda.memory_allocated(source)
+        reserved = torch.cuda.memory_reserved(source)
+        free, _ = torch.cuda.mem_get_info(source)
+    except RuntimeError as error:
+        logger.warning("%s offloading %s to %s, could not read memory on %s (%s)", phase, name, target, source, error)
+        return
+
+    gib = 1024**3
+    logger.info(
+        "%s offloading %s to %s (source %s), CUDA parameters %.3f GiB, PyTorch allocated %.3f GiB, "
+        "PyTorch reserved %.3f GiB, GPU free %.3f GiB",
+        phase,
+        name,
+        target,
+        source,
+        parameters / gib,
+        allocated / gib,
+        reserved / gib,
+        free / gib,
+    )
