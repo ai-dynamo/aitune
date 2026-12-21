@@ -10,6 +10,7 @@ from wrapt import lazy_import
 
 from aitune.global_context import LIBRARY_LOGGING_KEY, global_context
 from aitune.torch.backend.tensorrt.tensorrt_engine_info import TensorRTEngineInfo
+from aitune.torch.backend.tensorrt.torch_output_allocator import TorchOutputAllocator
 from aitune.utils.monitoring import annotate
 
 trt = lazy_import("tensorrt")
@@ -19,6 +20,26 @@ LOGGING_PREFIX = "[TRT]"
 
 # Setup logger
 logger = logging.getLogger(__name__)
+
+
+def execute_engine(context: Any, stream: int, allocator: TorchOutputAllocator, *, phase: str = "") -> None:
+    """Check the allocator for the original error before reporting an enqueue failure.
+
+    Args:
+        context: TensorRT execution context.
+        stream: CUDA stream handle.
+        allocator: Output allocator registered on this context.
+        phase: Optional CUDA graph phase for the generic TensorRT error.
+    """
+    try:
+        success = context.execute_async_v3(stream)
+    except Exception:
+        allocator.raise_if_failed()
+        raise
+    if not success:
+        allocator.raise_if_failed()
+        suffix = f" during {phase}" if phase else ""
+        raise RuntimeError(f"TensorRT execution failed{suffix}")
 
 
 def _get_log_level_mapping():

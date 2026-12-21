@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Integration tests for TensorRT backend with IOutputAllocator."""
 
+from collections import OrderedDict
+from traceback import format_exception_only
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,9 +12,10 @@ import torch.nn as nn
 
 from aitune.torch.backend import ArtifactPath
 from aitune.torch.backend.backend import BackendState
-from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackend
+from aitune.torch.backend.tensorrt.tensorrt_backend import TensorRTBackend, TensorRTBackendConfig
 from aitune.torch.backend.tensorrt.torch_output_allocator import TorchOutputAllocator
-from tests.utilities.helpers import requires_cuda
+from aitune.torch.module.tuned_module import TunedModule
+from tests.utilities.helpers import make_recorded_graph_spec, requires_cuda
 
 
 # Simple test model
@@ -171,6 +174,74 @@ def test_output_allocator_inference_flow(tmp_path):
 
         # Verify _prepare_outputs_for_return was called (which uses the allocator)
         backend._prepare_outputs_for_return.assert_called_once()
+
+
+@pytest.mark.parametrize("use_cuda_graphs", [False, True], ids=["normal", "graph-setup"])
+@pytest.mark.parametrize("raise_on_failure", [False, True], ids=["returns-false", "raises"])
+@pytest.mark.parametrize("error_type", [torch.OutOfMemoryError, ValueError])
+def test_inference_preserves_output_allocation_failure(mocker, use_cuda_graphs, raise_on_failure, error_type):
+    """Report the original callback failure once, regardless of how TensorRT reports it.
+
+    Args:
+        mocker: Simulate the TensorRT execution context and device without exhausting a GPU.
+        use_cuda_graphs: Exercise ordinary inference or the first CUDA graph warmup.
+        raise_on_failure: Raise a runtime error or return false when the callback returns null.
+        error_type: Distinguish CUDA memory exhaustion from other callback failures.
+    """
+    value = torch.ones(1, 10)
+    spec = make_recorded_graph_spec(SimpleModel(), ((value,), {}), name="decoder-2")
+    backend = TensorRTBackend(TensorRTBackendConfig(use_cuda_graphs=use_cuda_graphs))
+    backend.state = BackendState.ACTIVE
+    backend._device = torch.device("cuda:1")
+    backend._graph_spec = spec
+    backend._engine_info = MagicMock(input_names=["input_x"], output_dtypes={"output": torch.float32})
+    backend._output_names = ["output"]
+    context = MagicMock()
+    backend._base_context = backend._context = context
+    context.engine.create_execution_context.return_value = context
+    backend._base_output_allocator = backend._create_output_allocator(context)
+    backend._cuda_graphs.static_profile_indices = {0}
+    backend._cuda_stream = MagicMock()
+    backend._start_time = backend._end_time = MagicMock()
+    mocker.patch.object(backend, "_set_input_tensors")
+    mocker.patch("torch.cuda.current_stream")
+    mocker.patch("torch.cuda.stream")
+    synchronize = mocker.patch("torch.cuda.synchronize")
+    mocker.patch("torch.cuda.empty_cache")
+    memory = mocker.patch("torch.cuda.mem_get_info", return_value=(512, 8192))
+    model = TunedModule(OrderedDict([(spec.input_spec, backend)]), "vae.decoder", spec.forward_signature)
+    failure = error_type("allocation rejected")
+
+    def enqueue(stream):
+        allocator = context.set_output_allocator.call_args.args[1]
+        with patch("torch.empty", side_effect=failure):
+            pointer = allocator.reallocate_output("output", 0, 4096, 16)
+        if not pointer and raise_on_failure:
+            raise RuntimeError("TensorRT rejected the output address")
+        return bool(pointer)
+
+    context.execute_async_v3.side_effect = enqueue
+    with pytest.raises(error_type, match="allocation rejected") as caught:
+        model(value)
+
+    assert caught.value is failure
+    diagnostic = "".join(format_exception_only(caught.value))
+    for detail in ("vae.decoder", "decoder-2", "'output'", "4096 bytes", "cuda:1", "512 bytes free"):
+        assert detail in diagnostic
+    memory.assert_called_once_with(backend.device)
+
+    # A subsequent engine failure with no allocator error must keep its own cause.
+    context.execute_async_v3.side_effect = None
+    context.execute_async_v3.return_value = False
+    memory.side_effect = RuntimeError("memory query failed")
+    synchronize.side_effect = RuntimeError("synchronization failed")
+    with pytest.raises(RuntimeError, match="TensorRT execution failed") as second:
+        model(value)
+    diagnostic = "".join(format_exception_only(second.value))
+    assert "allocation rejected" not in diagnostic
+    assert "4096 bytes" not in diagnostic
+    assert "memory query failed" in diagnostic
+    assert "synchronization failed" in diagnostic
 
 
 @requires_cuda

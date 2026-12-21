@@ -281,20 +281,6 @@
       "severity": "error"
     },
     {
-      "column": 16,
-      "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `execute_async_v3`",
-      "severity": "error"
-    },
-    {
-      "column": 47,
-      "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `cuda_stream`",
-      "severity": "error"
-    },
-    {
       "column": 36,
       "path": "aitune/torch/backend/tensorrt/tensorrt_backend.py",
       "name": "missing-attribute",
@@ -327,13 +313,6 @@
       "path": "aitune/torch/backend/tensorrt/tensorrt_profile.py",
       "name": "bad-override",
       "concise_description": "Class member `TensorRTProfile.__eq__` overrides parent class `object` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "aitune/torch/backend/tensorrt/torch_output_allocator.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `__name__`",
       "severity": "error"
     },
     {

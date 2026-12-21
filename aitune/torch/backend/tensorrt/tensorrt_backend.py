@@ -18,6 +18,7 @@ from polygraphy.backend.trt import Profile
 from polygraphy.logger import G_LOGGER
 
 from aitune.exceptions import AITuneUserInputError
+from aitune.global_context import MODULE_CONTEXT_KEY, global_context
 from aitune.records import BoundedTensorSpec, DeploymentArtifact, ModelFiles, RuntimeConfig, TensorSample
 from aitune.torch.artifact import artifact_input_sample, bounded_tensor_specs
 from aitune.torch.backend.backend import (
@@ -34,7 +35,7 @@ from aitune.torch.backend.tensorrt.onnx_autocast import ONNXAutoCast, ONNXAutoCa
 from aitune.torch.backend.tensorrt.onnx_quantization import ONNXQuantizationConfig, ONNXQuantizer
 from aitune.torch.backend.tensorrt.tensorrt_builder import TensorRTBuilder
 from aitune.torch.backend.tensorrt.tensorrt_profile import TensorRTProfile
-from aitune.torch.backend.tensorrt.tensorrt_runtime import TensorRTRuntime
+from aitune.torch.backend.tensorrt.tensorrt_runtime import TensorRTRuntime, execute_engine
 from aitune.torch.backend.tensorrt.torch_output_allocator import TorchOutputAllocator
 from aitune.torch.backend.tensorrt.torch_quantization import TorchQuantizationConfig, TorchQuantizer
 from aitune.torch.checkpoint.artifact import ArtifactPath
@@ -718,7 +719,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         """
         with torch.no_grad():
             try:
-                if self._context is None:
+                if self._context is None or self._cuda_stream is None:
                     raise RuntimeError("Engine not loaded. Call build() first.")
                 graph_spec = self._graph_spec
                 if graph_spec is None:
@@ -746,7 +747,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                     if self._use_cuda_graphs:
                         self._cuda_graphs.execute(self._cuda_stream)
                     else:
-                        self._execute_engine()
+                        execute_engine(self._context, self._cuda_stream.cuda_stream, self._output_allocator)
                     if debug_timing:
                         self._end_time.record(stream=self._cuda_stream)
 
@@ -762,10 +763,32 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 # Restore the outputs and observable input state.
                 return self._prepare_outputs_for_return(arguments)
 
-            except Exception:
-                torch.cuda.synchronize()
-                torch.cuda.empty_cache()
+            except Exception as error:
+                self._handle_inference_failure(error)
                 raise
+
+    def _handle_inference_failure(self, error: Exception) -> None:
+        """Report memory before cleanup and preserve the original error when profiling silences logs.
+
+        Args:
+            error: Inference error that will be propagated to the caller.
+        """
+        module = global_context.get(MODULE_CONTEXT_KEY, "unknown")
+        graph = self._graph_spec.name if self._graph_spec is not None else "unknown"
+        error.add_note(f"TensorRT inference failed for module {module!r}, graph {graph!r}.")
+        if self._device is not None:
+            try:
+                free, total = torch.cuda.mem_get_info(self._device)
+            except Exception as query_error:
+                error.add_note(f"Could not query free memory on {self._device}: {query_error}")
+            else:
+                error.add_note(f"GPU memory on {self._device} before cleanup: {free} bytes free of {total} bytes.")
+
+        try:
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+        except Exception as cleanup_error:
+            error.add_note(f"CUDA cleanup also failed: {cleanup_error}")
 
     def _activate(self):
         """Activate the TensorRT engine."""
@@ -1358,11 +1381,6 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             and not self._cuda_graphs.capture_failed
             and self._cuda_graphs.active is not None
         )
-
-    def _execute_engine(self):
-        """Execute TensorRT normally, propagating engine execution failures."""
-        if not self._context.execute_async_v3(self._cuda_stream.cuda_stream):
-            raise RuntimeError("TensorRT execution failed")
 
     def to_dict(self):
         """Returns the state_dict of the backend."""

@@ -6,8 +6,6 @@ from __future__ import annotations
 
 import logging
 import math
-import sys
-import traceback
 from typing import TYPE_CHECKING
 
 import torch
@@ -53,6 +51,7 @@ class TorchOutputAllocator(trt.IOutputAllocator):
         self._raw_outputs = {}
         self._output_shapes = {}
         self._engine_info = engine_info
+        self._allocation_error: Exception | None = None
         logger.debug("Initialized TorchOutputAllocator")
 
     def reallocate_output(self, tensor_name: str, memory: int, size: int, alignment: int) -> int | None:
@@ -95,17 +94,20 @@ class TorchOutputAllocator(trt.IOutputAllocator):
 
             return ptr
 
-        except Exception as e:
-            exc_type, _, exc_traceback = sys.exc_info()
-            logger.debug(
-                "Failed to reallocate output tensor '%s': %s\nException type: %s\nTraceback:\n%s",
-                tensor_name,
-                e,
-                exc_type.__name__,
-                "".join(traceback.format_tb(exc_traceback)),
-            )
-
+        except Exception as error:
+            # TensorRT expects a null pointer on failure. Keep the first cause until
+            # execution returns to Python, where it is safe to raise it.
+            if self._allocation_error is None:
+                error.add_note(f"TensorRT output {tensor_name!r} requested {size} bytes.")
+                self._allocation_error = error
             return 0
+
+    def raise_if_failed(self) -> None:
+        """Propagate a callback failure once without retaining its traceback on the allocator."""
+        error = self._allocation_error
+        self._allocation_error = None
+        if error is not None:
+            raise error
 
     def notify_shape(self, tensor_name: str, shape: trt.Dims) -> None:
         """Notify the allocator of the actual output shape.
@@ -170,6 +172,7 @@ class TorchOutputAllocator(trt.IOutputAllocator):
         logger.debug("Clearing output allocator")
         self._raw_outputs.clear()
         self._output_shapes.clear()
+        self._allocation_error = None
 
     @property
     def output_shapes(self) -> dict[str, tuple[int, ...]]:

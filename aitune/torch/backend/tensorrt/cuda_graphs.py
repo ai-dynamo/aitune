@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 import torch
 
+from aitune.torch.backend.tensorrt.tensorrt_runtime import execute_engine
 from aitune.torch.backend.tensorrt.torch_output_allocator import TorchOutputAllocator
 
 logger = logging.getLogger(__name__)
@@ -163,21 +164,20 @@ class TensorRTCudaGraphCache:
 
     def _capture(self, profile: CudaGraphProfile, stream):
         """Warm up, capture, and replay; fall back only when capture itself fails."""
-        if not profile.context.execute_async_v3(stream.cuda_stream):
-            raise RuntimeError("TensorRT execution failed during CUDA graph setup")
+        execute_engine(profile.context, stream.cuda_stream, profile.output_allocator, phase="CUDA graph setup")
 
         try:
             profile.graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(profile.graph, stream=stream):
-                if not profile.context.execute_async_v3(stream.cuda_stream):
-                    raise RuntimeError("TensorRT execution failed during CUDA graph capture")
+                execute_engine(
+                    profile.context, stream.cuda_stream, profile.output_allocator, phase="CUDA graph capture"
+                )
         except Exception as error:
             self.capture_failed = True
             profile.graph = None
             logger.warning("CUDA graph capture failed; continuing without CUDA graphs: %s", error)
             # Keep static inputs alive until the backend synchronizes fallback execution.
-            if not profile.context.execute_async_v3(stream.cuda_stream):
-                raise RuntimeError("TensorRT execution failed") from error
+            execute_engine(profile.context, stream.cuda_stream, profile.output_allocator)
             return
 
         profile.graph.replay()
