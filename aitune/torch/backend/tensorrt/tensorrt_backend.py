@@ -457,9 +457,6 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
             onnx_path_quantized = self._export_onnx(module, graph_spec, samples[0], cache_dir, suffix="ptq")
 
-            with annotate("build: Offloading model to cpu device"):
-                offload(module, device="cpu")
-
             step = TensorRTBuildStep.TENSORRT_ENGINE_BUILD
             with annotate(step.annotation), self._track_build_step(step) as result:
                 # Initialize TensorRT builder
@@ -513,9 +510,6 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         """
         try:
             onnx_path = self._export_onnx(module, graph_spec, samples[0], cache_dir)
-
-            with annotate("build: Offloading model to cpu device"):
-                offload(module, device="cpu")
 
             step = TensorRTBuildStep.MODELOPT_ONNX_QUANTIZATION
             with annotate(step.annotation), self._track_build_step(step) as result:
@@ -584,9 +578,6 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         """
         try:
             onnx_path = self._export_onnx(module, graph_spec, samples[0], cache_dir)
-
-            with annotate("build: Offloading model to cpu device"):
-                offload(module, device="cpu")
 
             step = TensorRTBuildStep.ONNX_AUTOCAST
             with annotate(step.annotation), self._track_build_step(step) as result:
@@ -658,6 +649,11 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
             result["onnx_size_bytes"] = size
 
+        # Dynamo already offloaded the module before ONNX optimization.
+        if isinstance(module, OnnxModule) or not self._config.use_dynamo:
+            with annotate("build: Offloading model to cpu device"):
+                offload(module, device="cpu")
+
         return path
 
     def _build_standard(
@@ -676,9 +672,6 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         """
         try:
             onnx_path = self._export_onnx(module, graph_spec, samples[0], cache_dir)
-
-            with annotate("build: Offloading model to cpu device"):
-                offload(module, device="cpu")
 
             step = TensorRTBuildStep.TENSORRT_ENGINE_BUILD
             with annotate(step.annotation), self._track_build_step(step) as result:

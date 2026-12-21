@@ -366,12 +366,13 @@ def test_offload_logs_retained_cuda_weights_before_activation(device, mocker, ca
         mocker: Supply deterministic memory counters and an AOT winner.
         caplog: Capture the offload diagnostics.
     """
-    model = nn.Sequential(nn.Linear(512, 512, bias=False), nn.Linear(512, 512, bias=False)).to(device, torch.float32)
+    retained = nn.Linear(512, 512, bias=False, device=device, dtype=torch.float32)
+    model = nn.Sequential(retained, nn.Linear(512, 512, bias=False, device=device, dtype=torch.float32))
     gib = 1024**3
     mocker.patch("torch.cuda.memory_allocated", side_effect=[3 * gib, gib])
     mocker.patch("torch.cuda.memory_reserved", side_effect=[4 * gib, 2 * gib])
     mocker.patch("torch.cuda.mem_get_info", side_effect=[(5 * gib, 10 * gib), (7 * gib, 10 * gib)])
-    keep_on_device([model[0].weight], owner=model)
+    keep_on_device([retained.weight], owner=model)
     try:
         with global_context, caplog.at_level(logging.INFO, logger="aitune.torch.utils.module"):
             global_context.set(MODULE_CONTEXT_KEY, "text_encoder")
@@ -387,6 +388,23 @@ def test_offload_logs_retained_cuda_weights_before_activation(device, mocker, ca
     assert "PyTorch allocated 3.000 GiB" in before and "PyTorch allocated 1.000 GiB" in after
     assert "PyTorch reserved 4.000 GiB" in before and "PyTorch reserved 2.000 GiB" in after
     assert "GPU free 5.000 GiB" in before and "GPU free 7.000 GiB" in after
+
+
+@requires_cuda
+def test_offload_warns_when_cuda_storage_remains_live(device, caplog):
+    """A detached alias can keep CUDA storage alive after a successful transfer.
+
+    Args:
+        device: CUDA device for the original weight.
+        caplog: Capture the allocation warning.
+    """
+    model = nn.Linear(512, 512, bias=False, device=device)
+    retained = model.weight.detach()
+    with caplog.at_level(logging.WARNING, logger="aitune.torch.utils.module"):
+        offload(model, device="cpu")
+
+    assert model.weight.device.type == "cpu" and retained.is_cuda
+    assert "PyTorch allocated memory did not decrease" in caplog.text
 
 
 @requires_cuda

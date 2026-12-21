@@ -58,7 +58,9 @@ class ONNXRuntimeBackendConfig(BackendConfig):
 
 ### use_dynamo
 
-When `True`, AITune exports through `torch.onnx.export(dynamo=True)`, which uses the newer torch export path internally. Set it to `False` to use the classic trace-based exporter when that provides better coverage for a specific model.
+When `True`, AITune captures the module with `torch.export.export(strict=False)` and passes the
+captured program to `torch.onnx.export(dynamo=True)`. AITune [offloads eligible weights to CPU](../advanced/tuning_workflow.md#export-memory)
+before ONNX optimization. Set `use_dynamo=False` to use the legacy tracer if Dynamo capture fails.
 
 ### execution_provider
 

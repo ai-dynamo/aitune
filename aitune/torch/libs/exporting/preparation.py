@@ -3,6 +3,7 @@
 """Prepare flat tensor inputs shared by AITune exporters."""
 
 import inspect
+import logging
 from dataclasses import dataclass
 from functools import cache
 
@@ -10,11 +11,14 @@ import torch
 import torch.nn as nn
 from packaging.version import Version
 
+from aitune.torch.distributed import is_distributed_module
 from aitune.torch.libs.exporting.dynamic_shapes import prepare_export_sample
 from aitune.torch.libs.exporting.tensor_export_adapter import TensorExportAdapter
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
-from aitune.torch.utils.module import move_tensors_to_device
+from aitune.torch.utils.module import local_parameter_bytes, move_tensors_to_device
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,45 @@ def prepare_tensor_export(
 def export_needs_named_inputs() -> bool:
     """Return whether Torch Export needs named parameters to retain input guards."""
     return Version(torch.__version__).release[:2] == (2, 9)
+
+
+def has_room_for_weight_copy(module: nn.Module, device: torch.device | str | None) -> bool | None:
+    """Estimate whether strict tracing can clone the module's parameters on CUDA.
+
+    Args:
+        module: Module already placed for export.
+        device: Requested export device. If omitted, use the CUDA parameters' device.
+
+    Returns:
+        True for CPU or when a copy fits, False when it would exhaust the GPU,
+        or None when a local reading cannot establish available memory.
+    """
+    if device is None:
+        device = next((p.device for p in module.parameters() if p.is_cuda), None)
+    if device is None or torch.device(device).type != "cuda":
+        return True
+    # A rank-local memory reading must not change tracing across a collective.
+    if is_distributed_module(module):
+        return None
+    size = local_parameter_bytes(module)
+    if not size:
+        return True
+    try:
+        free, _ = torch.cuda.mem_get_info(device)
+    except RuntimeError as error:
+        logger.warning("Cannot estimate export memory on %s (%s)", device, error)
+        return None
+    if size < free:
+        return True
+
+    logger.info(
+        "Strict Torch Export could exhaust %s for %s with %.2f GiB of parameters and %.2f GiB free",
+        device,
+        type(module).__name__,
+        size / 2**30,
+        free / 2**30,
+    )
+    return False
 
 
 @cache

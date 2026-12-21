@@ -118,7 +118,9 @@ class TensorRTBackendConfig(BackendConfig):
 
 ### use_dynamo
 
-Use `torch.dynamo` for ONNX export (recommended).
+With Dynamo enabled, AITune captures the module with `torch.export.export(strict=False)` and
+translates it to ONNX. AITune [offloads eligible weights to CPU](../advanced/tuning_workflow.md#export-memory)
+before ONNX optimization, including during quantization builds that use Dynamo.
 
 ```python
 # Use Dynamo export (recommended)

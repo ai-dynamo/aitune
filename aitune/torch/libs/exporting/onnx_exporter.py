@@ -31,6 +31,7 @@ from aitune.torch.libs.exporting.preparation import (
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
 from aitune.torch.utils.memory import release_transient_memory
+from aitune.torch.utils.module import offload
 from aitune.torch.utils.tensor import format_tensor_name
 from aitune.utils.monitoring import annotate
 
@@ -92,6 +93,8 @@ class ONNXExporter:
 
         ``verbose`` controls Torch exporter output; AITune diagnostics use logger configuration.
         ``device`` moves sample tensors only, so the caller must place the module separately.
+        Dynamo uses non-strict Torch Export on that device and offloads eligible weights to CPU
+        before ONNX optimization. Callers must restore placement before using the module again.
         """
         logger.info("Exporting PyTorch module to ONNX: %s", self.output_path)
 
@@ -140,22 +143,31 @@ class ONNXExporter:
         log_dynamic_shapes(dynamic_shapes)
         input_names = self._input_names(graph_spec)
         output_names = list(graph_spec.output_names())
+        shapes = dynamic_shapes["flat_inputs"] if use_named_inputs and dynamic_shapes else dynamic_shapes
         # Torch 2.8 rejects mutated inputs while grad mode is enabled; the exported graph is inference-only.
         with torch.no_grad():
+            # Capture device-dependent branches before offload. Passing a captured program
+            # prevents ONNX from retrying with a strict trace that can clone all the weights.
+            program = torch.export.export(
+                preparation.adapter, preparation.flat_inputs, dynamic_shapes=shapes, strict=False
+            )
             onnx_program = torch.onnx.export(
-                preparation.adapter,
+                program,
                 args=preparation.flat_inputs,
                 kwargs=None,
                 dynamo=True,
                 opset_version=self.opset_version,
                 input_names=input_names,
                 output_names=output_names,
-                dynamic_shapes=dynamic_shapes["flat_inputs"] if use_named_inputs and dynamic_shapes else dynamic_shapes,
-                custom_translation_table=self.custom_translation_table | merge_dynamo_translations(),
+                dynamic_shapes=shapes,
+                optimize=False,
+                custom_translation_table={**self.custom_translation_table, **merge_dynamo_translations()},
                 verbose=verbose,
             )
-        if onnx_program is None:
-            raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
+            if onnx_program is None:
+                raise RuntimeError("Dynamo ONNX export did not return an ONNX program; cannot save the artifact.")
+            offload(preparation.adapter.module, device="cpu")
+            onnx_program.optimize()
         _name_optimized_graph_interface(onnx_program.model, input_names, output_names)
         rewrite_onnx_model(onnx_program.model)
         # onnxscript 0.5.x optimizer can emit unbind's Split after its consumers; re-sort before saving.
@@ -252,8 +264,8 @@ class ONNXExporter:
 def _name_optimized_graph_interface(model: ir.Model, input_names: list[str], output_names: list[str]) -> None:
     """Repair and restore the optimized graph interface when upstream does not.
 
-    ONNX Script 0.6.0 added output alias separation and name deduplication. Torch 2.11
-    moved interface naming after optimization.
+    ONNX Script 0.6.0 added output alias separation and name deduplication. AITune runs
+    optimization after Torch names the interface, so restore unique names on every Torch version.
 
     Args:
         model: Optimized ONNX model to update in place.
@@ -264,12 +276,6 @@ def _name_optimized_graph_interface(model: ir.Model, input_names: list[str], out
         RuntimeError: The graph input or output count does not match the corresponding names.
     """
     repair_names = Version(onnxscript.__version__) < Version("0.6.0")
-    restore_names = Version(torch.__version__).release[:2] < (2, 11)
-    if not repair_names and (
-        not restore_names or len(set(input_names)) != len(input_names) or len(set(output_names)) != len(output_names)
-    ):
-        return
-
     graph = model.graph
     interface = (
         ("inputs", graph.inputs, input_names),
@@ -282,12 +288,11 @@ def _name_optimized_graph_interface(model: ir.Model, input_names: list[str], out
     if repair_names:
         _separate_aliased_outputs(graph)
 
-    if restore_names:
-        for _, values, names in interface:
-            if len(set(names)) != len(names):
-                continue
-            for value, name in zip(values, names, strict=True):
-                value.name = name
+    for _, values, names in interface:
+        if len(set(names)) != len(names):
+            continue
+        for value, name in zip(values, names, strict=True):
+            value.name = name
 
     interface_names = {value.name for values in (graph.inputs, graph.outputs) for value in values}
     if repair_names and len(interface_names) != len(graph.inputs) + len(graph.outputs):

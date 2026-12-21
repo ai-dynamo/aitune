@@ -5,6 +5,7 @@
 import torch
 
 from aitune.torch.libs.exporting import prepare_tensor_export
+from aitune.torch.libs.exporting.preparation import has_room_for_weight_copy
 from aitune.torch.module.recording_module import RecordingModule
 from tests.toy_models import TOY_EXPORT_MODELS
 
@@ -17,6 +18,39 @@ class CountingModule(torch.nn.Module):
     def forward(self, x):
         self.call_count += 1
         return x + 1
+
+
+def test_export_memory_decision_uses_target_device_and_counts_tied_weights_once(mocker):
+    """A second copy fits when free space exceeds the unique parameter size.
+
+    Args:
+        mocker: Supply GPU memory readings without allocating on CUDA.
+    """
+    projection = torch.nn.Linear(8, 8, bias=False, dtype=torch.float32)
+    model = torch.nn.Sequential(projection, projection)
+    target = torch.device("cuda:1")
+    memory = mocker.patch("torch.cuda.mem_get_info", side_effect=[(257, 1024), (256, 1024)])
+
+    assert has_room_for_weight_copy(model, target) is True
+    assert has_room_for_weight_copy(model, target) is False
+    assert memory.call_args_list == [mocker.call(target), mocker.call(target)]
+
+
+def test_export_memory_preserves_distributed_tracing_and_handles_unavailable_counters(mocker, caplog):
+    """Report unknown capacity for collectives and unavailable memory counters.
+
+    Args:
+        mocker: Simulate distributed execution and a failed CUDA query.
+        caplog: Capture the diagnostic for the unavailable reading.
+    """
+    model = torch.nn.Linear(8, 8)
+    memory = mocker.patch("torch.cuda.mem_get_info", side_effect=RuntimeError("query unavailable"))
+    distributed = mocker.patch("aitune.torch.libs.exporting.preparation.is_distributed_module", return_value=True)
+    assert has_room_for_weight_copy(model, "cuda") is None
+    memory.assert_not_called()
+    distributed.return_value = False
+    assert has_room_for_weight_copy(model, "cuda") is None
+    assert "query unavailable" in caplog.text
 
 
 def test_prepare_moves_nested_tensor_leaves_to_device(mocker):

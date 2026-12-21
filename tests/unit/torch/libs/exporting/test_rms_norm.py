@@ -89,11 +89,12 @@ def test_export_matches_torch_rms_norm(tmp_path, device, use_dynamo, dtype, norm
     """On CPU, Dynamo decomposes RMSNorm. On CUDA, it keeps ``aten._fused_rms_norm``, which needs the translation."""
     model = RMSNorm(normalized_shape, elementwise_affine, eps).to(device, dtype).eval()
     x = torch.randn(2, 4, 16, dtype=dtype, device=device)
+    expected = model(x).detach().cpu()
 
     actual = _export_and_run(tmp_path, model, x, use_dynamo)
 
     assert actual.dtype == dtype
-    torch.testing.assert_close(actual, model(x).cpu())
+    torch.testing.assert_close(actual, expected)
 
 
 @pytest.mark.parametrize("opset_version", [15, 17])

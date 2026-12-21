@@ -18,7 +18,7 @@ from aitune.torch.libs.exporting.patches.onnx.einsum import lower_bf16_einsum_pe
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.utils.tensor import format_tensor_name
 from tests.toy_models import ToyNestedInputModel
-from tests.utilities.helpers import make_graph_spec, make_recorded_graph_spec, update_input_spec
+from tests.utilities.helpers import make_graph_spec, make_recorded_graph_spec, requires_cuda, update_input_spec
 
 
 class NestedModule(torch.nn.Module):
@@ -121,7 +121,6 @@ def test_dynamo_export_rejects_incomplete_graph_interface(missing, mocker, tmp_p
     sample = ((x,), {})
     graph_spec = make_graph_spec(model.forward, sample, model(x))
     export = mocker.patch("torch.onnx.export")
-    mocker.patch("torch.__version__", "2.10.0")
     graph = export.return_value.model.graph
     graph.inputs = [ir.Value()]
     graph.outputs = [ir.Value()]
@@ -153,6 +152,62 @@ def test_dynamo_export_preserves_nested_dynamic_shapes(tmp_path):
     )
 
 
+@requires_cuda
+def test_dynamo_offloads_after_cuda_capture_before_optimization(monkeypatch, tmp_path):
+    """Keep the CUDA branch and its weights when optimizing ONNX on the host.
+
+    Args:
+        monkeypatch: Check module placement during real ONNX optimization.
+        tmp_path: Directory for the serialized model.
+    """
+
+    class DeviceProjection(torch.nn.Linear):
+        def forward(self, input):  # noqa: A002 - match nn.Linear.forward
+            return super().forward(input) + (1 if input.is_cuda else -1)
+
+    model = DeviceProjection(4, 4, device="cuda").eval()
+    x = torch.randn(2, 4, device="cuda")
+    expected = model(x).detach().cpu()
+    sample = ((x,), {})
+    graph_spec = make_recorded_graph_spec(model, sample)
+    optimize = torch.onnx.ONNXProgram.optimize
+    placements = []
+
+    def observe_optimization(program):
+        placements.append(model.weight.device.type)
+        optimize(program)
+
+    monkeypatch.setattr(torch.onnx.ONNXProgram, "optimize", observe_optimization)
+    path = ONNXExporter(tmp_path / "projection.onnx", use_dynamo=True).export(
+        model, sample, graph_spec, device=x.device
+    )
+
+    assert placements == ["cpu"]
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    (actual,) = session.run(None, {session.get_inputs()[0].name: x.cpu().numpy()})
+    torch.testing.assert_close(torch.from_numpy(actual), expected)
+
+
+def test_dynamo_capture_failure_does_not_retry_with_strict_tracing(mocker, tmp_path):
+    """Propagate the capture error without attempting a second weight copy.
+
+    Args:
+        mocker: Simulate an unsupported operation during capture.
+        tmp_path: Directory for the export attempt.
+    """
+    model = torch.nn.Linear(4, 4).eval()
+    sample = ((torch.ones(2, 4),), {})
+    graph_spec = make_recorded_graph_spec(model, sample)
+    capture = mocker.patch("torch.export.export", side_effect=RuntimeError("capture failed"))
+    path = tmp_path / "projection.onnx"
+
+    with pytest.raises(RuntimeError, match="capture failed"):
+        ONNXExporter(path, use_dynamo=True).export(model, sample, graph_spec)
+
+    assert [call.kwargs["strict"] for call in capture.call_args_list] == [False]
+    assert not path.exists()
+
+
 def test_dynamo_export_sorts_program_before_saving(mocker, tmp_path):
     """Keep the ONNX graph in dependency order before writing the artifact."""
     model = torch.nn.Identity().eval()
@@ -166,15 +221,18 @@ def test_dynamo_export_sorts_program_before_saving(mocker, tmp_path):
     sort = mocker.patch("aitune.torch.libs.exporting.onnx_exporter.TopologicalSortPass")
     mocker.patch("onnx.checker.check_model")
     operations = mocker.Mock()
+    operations.attach_mock(export.return_value.optimize, "optimize")
     operations.attach_mock(sort.return_value, "sort")
     operations.attach_mock(export.return_value.save, "save")
 
     ONNXExporter(output_path, use_dynamo=True).export(model, sample, graph_spec)
 
     assert operations.mock_calls == [
+        mocker.call.optimize(),
         mocker.call.sort(export.return_value.model),
         mocker.call.save(output_path, external_data=True),
     ]
+    assert export.call_args.kwargs["optimize"] is False
     assert "f" not in export.call_args.kwargs
 
 

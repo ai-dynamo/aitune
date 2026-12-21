@@ -20,9 +20,14 @@ from aitune.torch.libs.exporting.dynamic_shapes import (
     build_dynamic_shapes,
     log_dynamic_shapes,
 )
-from aitune.torch.libs.exporting.preparation import export_needs_named_inputs, prepare_tensor_export
+from aitune.torch.libs.exporting.preparation import (
+    export_needs_named_inputs,
+    has_room_for_weight_copy,
+    prepare_tensor_export,
+)
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.sample_store import Sample
+from aitune.torch.utils.memory import is_out_of_memory_error, release_transient_memory
 
 logger = logging.getLogger(__name__)
 
@@ -50,15 +55,16 @@ class TorchExporter:
     Mutating modules can return additional state tensors described by the graph's forward effects specification;
     backends consume these internally to restore input changes before returning user outputs.
 
-    Default tracing tries strict export, then non-strict export for modules that strict tracing cannot
-    capture. An explicit strict setting or a PyTorch out-of-memory error disables this retry.
+    Default tracing tries non-strict export first. After a capture failure it retries with strict
+    tracing only if there is room for another copy of the CUDA weights. An explicit strict setting
+    disables retries across modes. Allocation failures never trigger a retry.
     Each attempt prepares fresh sample containers and an adapter. The original module is shared,
     so this does not roll back changes to module state.
 
     Args:
         use_dynamic: Use DYNAMIC hints to infer constraints while requiring varying axes to stay dynamic.
             If False, use named bounded dimensions; inferred dimensions with matching bounds share a dimension.
-        strict: Select strict or non-strict export. ``None`` tries strict export first and then falls back.
+        strict: Pin the tracing mode. ``None`` tries non-strict export first.
         fallback_to_dynamic_hints: Retry rejected explicit constraints with bounded ``Dim.DYNAMIC`` hints.
     """
 
@@ -89,8 +95,8 @@ class TorchExporter:
             _register_dtensor_spec_as_constant()
 
         use_named_inputs = dynamic_shapes is not None and export_needs_named_inputs()
-        strict_modes = (True, False) if self.strict is None else (self.strict,)
-        strict_error: Exception | None = None
+        strict_modes = (False, True) if self.strict is None else (self.strict,)
+        non_strict_error: Exception | None = None
         for strict in strict_modes:
             # Dynamo still uses the variadic bytecode names in strict-mode guards on PyTorch 2.9.
             export_options = (
@@ -118,29 +124,51 @@ class TorchExporter:
                             strict=strict,
                             **export_options,
                         )
-                except torch.OutOfMemoryError:
-                    # Let backend recovery release the failed trace before another allocation attempt.
-                    raise
                 except Exception as error:
+                    if is_out_of_memory_error(error):
+                        raise
                     if attempt == 0 and can_fallback_to_hints and _is_constraint_violation(error):
                         logger.warning(
                             "Explicit dynamic-shape constraints were rejected; retrying export with bounded "
                             "dynamic hints."
                         )
                         continue
-                    if strict_error is not None:
-                        raise error from strict_error
-                    if self.strict is not None:
+                    if non_strict_error is not None:
+                        raise error from non_strict_error
+                    if not self._can_retry_strict(module, device):
                         raise
-                    strict_error = error
-                    logger.warning("Strict Torch Export failed; retrying with non-strict tracing: %s", error)
+                    non_strict_error = error
+                    logger.warning("Non-strict Torch Export failed (%s). Retrying with strict tracing.", error)
                     break
                 else:
                     return TorchExportResult(exported_program=exported_program, dynamic_shapes=attempt_shapes)
 
         raise AssertionError("Torch Export tracing modes must not be empty")
 
+    def _can_retry_strict(self, module: nn.Module, device: torch.device | str | None) -> bool:
+        """Check memory after the failed non-strict trace has released its temporaries.
 
+        Args:
+            module: Module placed for capture.
+            device: Export target.
+
+        Returns:
+            Whether the caller permits a strict retry and its weight copy fits.
+        """
+        if self.strict is not None:
+            return False
+        # Dynamo's strict trace can clone real CUDA weights into its real_value_cache.
+        if has_room_for_weight_copy(module, device):
+            return True
+        logger.warning(
+            "Skipping strict Torch Export retry for %s because available GPU memory for a weight copy "
+            "is insufficient or unknown.",
+            type(module).__name__,
+        )
+        return False
+
+
+@release_transient_memory(release_host=True)
 def _export_program(*args: Any, **kwargs: Any) -> torch.export.ExportedProgram:
     try:
         return torch.export.export(*args, **kwargs)

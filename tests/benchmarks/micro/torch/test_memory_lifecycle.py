@@ -38,7 +38,7 @@ if __name__ == "__main__":
 import aitune.torch as ait
 from aitune.torch.backend import Backend, TorchInductorAotBackend
 from aitune.torch.config import config
-from aitune.torch.libs.exporting import ONNXExporter
+from aitune.torch.libs.exporting import ONNXExporter, TorchExporter
 from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module.wrapper_module import ModuleState
 from aitune.torch.module_registry import MODULE_REGISTRY
@@ -46,7 +46,7 @@ from aitune.torch.utils.module import move_module_to_device
 from tests.toy_backends import BuildFailsBackend
 from tests.utilities.helpers import make_recorded_graph_spec
 
-_SCENARIOS = ("transfer", "dynamo", "legacy", "failed-export", "graphs", "fallback")
+_SCENARIOS = ("transfer", "torch-export", "dynamo", "legacy", "failed-export", "graphs", "fallback")
 _MIB = 1024**2
 _PROCESS = psutil.Process()
 
@@ -122,6 +122,27 @@ class FailingProjection(nn.Linear):
         return super().forward(input)
 
 
+def _torch_export(rows: dict[str, dict[str, float]], weight_mib: int, device: torch.device) -> None:
+    """Compare tracing peaks with the same CUDA weights and inputs.
+
+    Args:
+        rows: Measurements for each capture.
+        weight_mib: Size of the projection weights in MiB.
+        device: CUDA target for both modes.
+    """
+    model = nn.Linear(4096, 64 * weight_mib, bias=False, device=device).eval()
+    value = torch.randn(2, 4096, device=device)
+    sample = ((value,), {})
+    spec = make_recorded_graph_spec(model, sample)
+    expected = model(value)
+    for iteration in range(1, 6):
+        for strict, label in ((True, "strict"), (False, "non-strict")):
+            with _measure(rows, f"{label}/{iteration}"):
+                result = TorchExporter(strict=strict).export(model, sample, spec, device=device)
+            torch.testing.assert_close(result.exported_program.module()(value), (expected,))
+            del result
+
+
 def _export(
     rows: dict[str, dict[str, float]], scenario: str, weight_mib: int, directory: Path, device: torch.device
 ) -> None:
@@ -142,6 +163,9 @@ def _export(
             del failure
             assert not path.exists()
         else:
+            # Start each measurement on CUDA, including when the previous export offloaded the model.
+            if model.weight.device != device:
+                move_module_to_device(model, device)
             with _measure(rows, label):
                 exporter.export(model, sample, spec, device=device)
             assert path.stat().st_size > 0
@@ -221,6 +245,8 @@ def _run(scenario: str, weight_mib: int, directory: Path, device: torch.device) 
         torch.manual_seed(0)
         if scenario == "transfer":
             _transfer(rows, weight_mib, device)
+        elif scenario == "torch-export":
+            _torch_export(rows, weight_mib, device)
         elif scenario in {"graphs", "fallback"}:
             _tune(rows, scenario, weight_mib, device)
         else:
@@ -244,7 +270,7 @@ def _summarize(rows: dict[str, dict[str, float]], scenario: str) -> None:
             current["device_released"] = current["device_active"] - following["device_end"]
         return
 
-    phases = ("to-cuda", "to-cpu") if scenario == "transfer" else (scenario,)
+    phases = {"transfer": ("to-cuda", "to-cpu"), "torch-export": ("strict", "non-strict")}.get(scenario, (scenario,))
     for phase in phases:
         samples = [row for label, row in rows.items() if label.startswith(f"{phase}/")]
         # Keep iteration 1 separately so a persistent allocation on the first export is visible.

@@ -38,12 +38,14 @@ python "$probe" --scenario dynamo --baseline /tmp/aitune-main.json --output /tmp
 The script prints the imported AITune path, absolute measurements and candidate
 minus baseline differences. It checks the scenario, weight size, GPU model and
 software versions before comparison. Use `--weight-mib` to change the default
-64 MiB of weights in both commands. Omitting `--scenario` runs all six in order.
+64 MiB of weights in both commands. Omitting `--scenario` runs every scenario in order.
+Use individual scenarios supported by both checkouts when comparing revisions.
 
 | Scenario | What to compare |
 | --- | --- |
 | `transfer` | Ten CPU to CUDA round trips. Check RSS after moving to CUDA and device memory after moving back to CPU. |
-| `dynamo`, `legacy` | Five ONNX exports with each exporter. Compare peak RSS and the memory remaining after each export. |
+| `torch-export` | Compare strict and non-strict capture on identical CUDA weights. Subtract `allocated_start` from `allocated_peak` for each mode to estimate additional PyTorch memory. Both programs must match eager. |
+| `dynamo`, `legacy` | Five ONNX exports with each exporter. Every measurement starts with weights on CUDA. Compare peak GPU allocation, memory at return and host RSS across revisions. Dynamo offloads weights before ONNX optimization. |
 | `failed-export` | Five failed legacy exports. `staged_live` gives the MiB of staged weights still reachable while the exception is held. |
 | `graphs` | Three AOTInductor builds. Check the count of earlier runners still alive before each build and device memory released between builds. |
 | `fallback` | The second build fails. Check memory after returning to eager inference with the original weights. |

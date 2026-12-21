@@ -398,6 +398,7 @@ def test_build_calls_export_and_compile(
     backend.build(model, graph_spec, sample_data, device=torch_device, cache_dir=tmp_path)
 
     export_mock.assert_called_once()
+    assert export_mock.call_args.kwargs["strict"] is False
     compile_mock.assert_called_once()
     _, call_kwargs = compile_mock.call_args
     assert call_kwargs["package_path"] == str(tmp_path / "model.pt2")

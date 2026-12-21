@@ -18,6 +18,11 @@ Requires **PyTorch ≥ 2.6**.
 - **No Python Overhead**: Inference runs through a compiled runner with no Python graph tracing
 - **Save / Load**: Artifact persists across sessions via `ait.save` / `ait.load`
 
+The backend tries non-strict Torch Export first to reduce memory use during capture. If capture
+fails, AITune checks whether another weight copy fits before attempting strict tracing.
+See [Export memory](../advanced/tuning_workflow.md#export-memory) for the retry rules.
+Validate the compiled output against eager execution when the model depends on mutable Python state.
+
 ## Quick Start
 
 ```python

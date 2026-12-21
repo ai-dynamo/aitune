@@ -17,6 +17,18 @@ from aitune.utils.monitoring.setup_hardware_metrics import get_default_collector
 logger = logging.getLogger(__name__)
 
 
+def is_out_of_memory_error(error: BaseException) -> bool:
+    """Detect allocation failures even when a compiler wraps the original exception.
+
+    Args:
+        error: Exception raised during capture.
+
+    Returns:
+        Whether the exception chain contains a PyTorch or host allocation failure.
+    """
+    return any(isinstance(cause, (torch.OutOfMemoryError, MemoryError)) for cause in _exception_chain(error))
+
+
 def release_failed_tuning_memory(error: BaseException | None) -> None:
     """Recover memory before restoring the original module for eager inference.
 
@@ -107,6 +119,20 @@ def _clear_traceback_frames(error: BaseException) -> None:
         error: A failed export or tuning attempt. Chained exceptions can retain
             intermediate tensors even after the outer exception has been logged.
     """
+    for current in _exception_chain(error):
+        if current.__traceback__ is not None:
+            traceback.clear_frames(current.__traceback__)
+
+
+def _exception_chain(error: BaseException) -> Generator[BaseException, None, None]:
+    """Walk both explicit and implicit exception chains.
+
+    Args:
+        error: Outermost exception.
+
+    Yields:
+        Each reachable exception once, even when the chain contains cycles.
+    """
     seen = set()
     pending = [error]
     while pending:
@@ -114,8 +140,7 @@ def _clear_traceback_frames(error: BaseException) -> None:
         if id(current) in seen:
             continue
         seen.add(id(current))
-        if current.__traceback__ is not None:
-            traceback.clear_frames(current.__traceback__)
+        yield current
         if current.__cause__ is not None:
             pending.append(current.__cause__)
         if current.__context__ is not None:

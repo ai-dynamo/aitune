@@ -237,7 +237,9 @@ class ONNXRuntimeBackend(Backend[ONNXRuntimeBackendConfig]):
                 self._onnx_data_artifact = ArtifactPath.from_existing(data_file, root=self._onnx_model_artifact.root)
 
         self._samples = samples
-        offload(module, device="cpu")
+        # Dynamo already offloaded the module before ONNX optimization.
+        if isinstance(module, OnnxModule) or not self._config.use_dynamo:
+            offload(module, device="cpu")
         self._activate()
 
         return self

@@ -185,6 +185,26 @@ At INFO level, AITune logs memory in GiB on each source GPU before offloading an
 `CUDA parameters` counts the module's parameters on that GPU. `PyTorch allocated` and `PyTorch reserved`
 cover the process's PyTorch allocator on that GPU. `GPU free` covers the whole device.
 Compare the two entries for the same module and GPU to see how much memory became available for the runner.
+If parameter memory falls while PyTorch allocation stays flat or increases, AITune warns about possible
+retained storage or concurrent allocations. It still attempts to load the runner.
+
+#### Export memory
+
+Torch Inductor AOT tries non-strict Torch Export first. Strict tracing can clone real weights.
+After a capture failure, AITune retries with strict tracing on CPU or when free GPU memory exceeds
+the parameter size. An out-of-memory error ends the attempt immediately. AITune skips the strict
+retry if it cannot read GPU memory or the module uses distributed CUDA execution, since one rank's
+memory reading cannot establish that the copy fits on every rank. The original weights stay on the
+target device through compilation.
+
+TensorRT and ONNX Runtime use non-strict Torch Export for Dynamo ONNX export. AITune captures
+the module on its target device, translates the graph to ONNX, then moves eligible weights to CPU
+before optimization and serialization. This also applies to TensorRT quantization builds that
+use Dynamo. If capture fails, the backend reports the error without retrying strict tracing.
+Legacy tracing still offloads weights after export.
+
+Torch Export tracing mode is independent of AITune's graph matching rules. The memory estimate
+excludes activations and compiler workspaces, so a build can still run out of memory.
 
 With hardware metrics enabled, compare `process_rss` before and after ONNX export or CPU-to-CUDA
 transfers. On Linux, `process_rss_anon` and `process_rss_file` separate anonymous and file-backed

@@ -4,7 +4,7 @@
 
 import inspect
 import socket
-from functools import partial
+import weakref
 
 import pytest
 import torch
@@ -19,7 +19,7 @@ from torch.utils import _pytree
 from aitune.torch.dynamic_shapes import DynamicDim
 from aitune.torch.libs.exporting import TorchExporter
 from tests.toy_models import ToyNestedInputModel
-from tests.utilities.helpers import make_graph_spec, update_input_spec
+from tests.utilities.helpers import make_graph_spec, requires_cuda, update_input_spec
 
 # PyTorch 2.8 lacks check_guards; inspect the API because CI also uses prerelease builds.
 _MODULE_GUARD_KWARGS = (
@@ -75,59 +75,152 @@ def test_export_preserves_dynamic_spatial_axes_with_divisibility_guards(strict):
         torch.testing.assert_close(exported_module(x), (model(x),))
 
 
-def fail_strict_export(real_export, *args, **kwargs):
-    if kwargs["strict"]:
-        raise RuntimeError("strict export failed")
-    return real_export(*args, **kwargs)
+@pytest.mark.parametrize("strict", [None, False, True])
+def test_export_uses_non_strict_by_default_and_respects_explicit_mode(mocker, strict):
+    """Successful capture needs only the requested mode and no fallback check.
 
-
-@pytest.mark.parametrize("strict", [True, False], ids=["strict", "non-strict"])
-def test_export_supports_both_tracing_modes(strict):
-    model = torch.nn.Identity().eval()
-    x = torch.ones(2)
+    Args:
+        mocker: Observe the real export.
+        strict: Automatic mode or the explicit tracing request.
+    """
+    model = torch.nn.Linear(8, 8).eval()
+    x = torch.randn(2, 8)
     sample = ((x,), {})
     graph_spec = make_graph_spec(model.forward, sample, model(x))
+    capture = mocker.spy(torch.export, "export")
 
-    export_result = TorchExporter(strict=strict).export(model, sample, graph_spec)
-    output = export_result.exported_program.module()(x)
+    result = TorchExporter(strict=strict).export(model, sample, graph_spec, device=x.device)
 
-    torch.testing.assert_close(output, (x,))
+    assert [call.kwargs["strict"] for call in capture.call_args_list] == [strict is True]
+    torch.testing.assert_close(result.exported_program.module()(x), (model(x),))
 
 
-def test_export_falls_back_to_non_strict_mode(mocker):
-    model = torch.nn.Identity().eval()
-    x = torch.ones(2)
+@requires_cuda
+@pytest.mark.parametrize(
+    "free,retry", [(1, False), (1024, True), (None, False)], ids=["limited", "sufficient", "unknown"]
+)
+def test_cuda_strict_retry_requires_available_memory(mocker, free, retry):
+    """Only retry a failed non-strict capture when a second weight copy fits.
+
+    Args:
+        mocker: Inject the capture failure and simulate available memory.
+        free: Free GPU bytes, or None if the CUDA query fails.
+        retry: Whether a strict attempt should follow the failed non-strict capture.
+    """
+    model = torch.nn.Linear(8, 8, device="cuda").eval()
+    x = torch.randn(2, 8, device="cuda")
     sample = ((x,), {})
     graph_spec = make_graph_spec(model.forward, sample, model(x))
-    real_export = torch.export.export
+    error = RuntimeError("non-strict capture failed")
+    export = torch.export.export
+    memory = mocker.patch("torch.cuda.mem_get_info", return_value=(free, 4096))
+    if free is None:
+        memory.side_effect = RuntimeError("query unavailable")
 
-    export = mocker.patch("torch.export.export", side_effect=partial(fail_strict_export, real_export))
+    def capture(*args, **kwargs):
+        if not kwargs["strict"]:
+            memory.assert_not_called()
+            raise error
+        return export(*args, **kwargs)
 
-    export_result = TorchExporter().export(model, sample, graph_spec)
-    output = export_result.exported_program.module()(x)
+    calls = mocker.patch("torch.export.export", side_effect=capture)
+    if retry:
+        result = TorchExporter().export(model, sample, graph_spec, device=x.device)
+        torch.testing.assert_close(result.exported_program.module()(x), (model(x),))
+        assert [call.kwargs["strict"] for call in calls.call_args_list] == [False, True]
+    else:
+        with pytest.raises(RuntimeError) as failure:
+            TorchExporter().export(model, sample, graph_spec, device=x.device)
+        assert failure.value is error
+        assert [call.kwargs["strict"] for call in calls.call_args_list] == [False]
 
-    assert [call.kwargs["strict"] for call in export.call_args_list] == [True, False]
-    torch.testing.assert_close(output, (x,))
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_explicit_tracing_failure_does_not_change_modes(mocker, strict):
+    """Explicit export requests never retry with the other mode.
+
+    Args:
+        mocker: Fail the requested capture.
+        strict: Requested tracing mode.
+    """
+    model = torch.nn.Identity()
+    sample = ((torch.ones(2),), {})
+    spec = make_graph_spec(model.forward, sample, model(*sample[0]))
+    capture = mocker.patch("torch.export.export", side_effect=RuntimeError("capture failed"))
+    with pytest.raises(RuntimeError, match="capture failed"):
+        TorchExporter(strict=strict).export(model, sample, spec)
+    assert [call.kwargs["strict"] for call in capture.call_args_list] == [strict]
 
 
-def test_export_propagates_out_of_memory_without_retry(mocker):
-    """Let backend recovery handle the original OOM after a single strict attempt.
+def test_export_releases_failed_trace_before_retry(monkeypatch):
+    """A retained exception must not pin the failed trace's temporary weight copy.
+
+    Args:
+        monkeypatch: Inject a failure into non-strict tracing.
+    """
+    model = torch.nn.Linear(4, 4)
+    sample = ((torch.ones(2, 4),), {})
+    spec = make_graph_spec(model.forward, sample, model(*sample[0]))
+    export = torch.export.export
+    references = []
+
+    def fail_non_strict(*args, **kwargs):
+        if not kwargs["strict"]:
+            clone = model.weight.detach().clone()
+            references.append(weakref.ref(clone))
+            raise RuntimeError("trace failed")
+        assert references[0]() is None
+        return export(*args, **kwargs)
+
+    monkeypatch.setattr(torch.export, "export", fail_non_strict)
+    result = TorchExporter().export(model, sample, spec)
+    torch.testing.assert_close(result.exported_program.module()(*sample[0]), (model(*sample[0]),))
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("error_type", [torch.OutOfMemoryError, MemoryError])
+def test_export_propagates_out_of_memory_without_retry(mocker, error_type, wrapped):
+    """Let backend recovery handle the original OOM after a single non-strict attempt.
 
     Args:
         mocker: Inject an allocation failure without exhausting device memory.
+        error_type: CUDA or host allocation failure.
+        wrapped: Whether the exporter wrapped the allocation error in a tracing error.
     """
     model = torch.nn.Identity().eval()
     x = torch.ones(2)
     sample = ((x,), {})
     graph_spec = make_graph_spec(model.forward, sample, model(x))
-    error = torch.OutOfMemoryError("CUDA out of memory")
+    error = error_type("out of memory")
+    if wrapped:
+        wrapper = RuntimeError("trace failed")
+        wrapper.__cause__ = error
+        error = wrapper
     export = mocker.patch("torch.export.export", side_effect=error)
 
-    with pytest.raises(torch.OutOfMemoryError) as failure:
+    with pytest.raises(type(error)) as failure:
         TorchExporter().export(model, sample, graph_spec)
 
     assert failure.value is error
-    assert [call.kwargs["strict"] for call in export.call_args_list] == [True]
+    assert [call.kwargs["strict"] for call in export.call_args_list] == [False]
+
+
+def test_export_preserves_both_capture_errors(mocker):
+    """Keep the original non-strict failure available when strict tracing also fails.
+
+    Args:
+        mocker: Supply distinct errors from each mode.
+    """
+    model = torch.nn.Identity()
+    sample = ((torch.ones(2),), {})
+    spec = make_graph_spec(model.forward, sample, model(*sample[0]))
+    first = RuntimeError("non-strict failure")
+    second = ValueError("strict failure")
+    capture = mocker.patch("torch.export.export", side_effect=[first, second])
+    with pytest.raises(ValueError) as failure:
+        TorchExporter().export(model, sample, spec)
+    assert failure.value is second and failure.value.__cause__ is first
+    assert [call.kwargs["strict"] for call in capture.call_args_list] == [False, True]
 
 
 def test_export_retries_rejected_constraints_with_bounded_dynamic_hints(mocker):
