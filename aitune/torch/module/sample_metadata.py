@@ -497,11 +497,14 @@ class SampleMetadata:
             Bound inputs with all tensors having the specified batch size
         """
         inputs = copy.deepcopy(inputs)
+        replacements = []
         for locator, tensor_spec in self._tensor_data:
             tensor = cast(torch.Tensor, locator.get_value(inputs))
-            inputs = cast(dict[str, Any], locator.set_value(inputs, batch_tensor(tensor, tensor_spec, batch_size)))
+            batched_tensor = batch_tensor(tensor, tensor_spec, batch_size)
+            if batched_tensor is not tensor:
+                replacements.append((locator, batched_tensor))
 
-        return inputs
+        return cast(dict[str, Any], Locator.set_values(inputs, replacements))
 
     def update_shapes_seen(self, other: "SampleMetadata"):
         """Update shapes seen from other SampleMetadata."""
