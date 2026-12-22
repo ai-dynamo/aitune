@@ -236,6 +236,102 @@ def test_dynamo_export_sorts_program_before_saving(mocker, tmp_path):
     assert "f" not in export.call_args.kwargs
 
 
+@pytest.mark.parametrize("use_dynamo", [False, True], ids=["trace", "dynamo"])
+@pytest.mark.parametrize("fail_export", [False, True], ids=["success", "failure"])
+def test_export_releases_legacy_shape_inference_weights(tmp_path, monkeypatch, use_dynamo, fail_export):
+    """Release initializer storage even when the legacy exporter hides a shape inference error.
+
+    Args:
+        tmp_path: Directory for the exported model.
+        monkeypatch: Simulate the native pass retaining an initializer without a 2 GiB model.
+        use_dynamo: Check that Dynamo leaves the legacy exporter's state alone.
+        fail_export: Fail serialization after the shape inference error.
+    """
+    model = torch.nn.Linear(4, 4).eval()
+    sample = ((torch.ones(2, 4),), {})
+    graph_spec = make_recorded_graph_spec(model, sample)
+    exporter = ONNXExporter(tmp_path / "linear.onnx", use_dynamo=use_dynamo)
+    export = torch.onnx.export
+    infer = getattr(torch._C, "_jit_pass_onnx_graph_shape_type_inference", None)
+    if infer is None:
+        pytest.skip("This PyTorch build has no legacy ONNX shape inference pass")
+    retained = {}
+
+    def infer_shapes(graph, params, opset):
+        """Mirror the native map lifetime while exercising the installed PyTorch binding."""
+        infer(graph, params, opset)
+        retained.clear()
+
+    def export_with_retained_weight(*args, **kwargs):
+        """Simulate an initializer that survives the last shape inference pass."""
+        result = export(*args, **kwargs)
+        retained["weight"] = model.weight.detach()
+        if fail_export:
+            raise RuntimeError("serialization failed")
+        return result
+
+    monkeypatch.setattr(torch._C, "_jit_pass_onnx_graph_shape_type_inference", infer_shapes)
+    monkeypatch.setattr(torch.onnx, "export", export_with_retained_weight)
+    if fail_export:
+        with pytest.raises(RuntimeError, match="serialization failed"):
+            exporter.export(model, sample, graph_spec)
+        assert not exporter.output_path.exists()
+    else:
+        path = exporter.export(model, sample, graph_spec)
+        assert path.is_file()
+    assert bool(retained) == use_dynamo
+
+
+def test_trace_export_keeps_valid_model_without_cleanup_api(tmp_path, monkeypatch, caplog):
+    """Keep the exported model usable when the native cleanup binding is unavailable.
+
+    Args:
+        tmp_path: Directory for the verified model.
+        monkeypatch: Hide the private API after PyTorch finishes tracing.
+        caplog: Capture the cleanup warning.
+    """
+    model = torch.nn.Linear(4, 4).eval()
+    x = torch.ones(2, 4)
+    sample = ((x,), {})
+    graph_spec = make_recorded_graph_spec(model, sample)
+    export = torch.onnx.export
+
+    def export_without_cleanup_api(*args, **kwargs):
+        """Allow the installed exporter to use its own bindings before hiding one."""
+        result = export(*args, **kwargs)
+        monkeypatch.delattr(torch._C, "_jit_pass_onnx_graph_shape_type_inference", raising=False)
+        return result
+
+    monkeypatch.setattr(torch.onnx, "export", export_without_cleanup_api)
+    path = ONNXExporter(tmp_path / "linear.onnx").export(model, sample, graph_spec)
+
+    assert "Could not clear legacy ONNX shape inference constants" in caplog.text
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    (actual,) = session.run(None, {session.get_inputs()[0].name: x.numpy()})
+    torch.testing.assert_close(torch.from_numpy(actual), model(x))
+
+
+def test_trace_cleanup_failure_preserves_export_error(tmp_path, mocker, caplog):
+    """Report a broken native cleanup API without masking the original export failure.
+
+    Args:
+        tmp_path: Directory for the export attempt.
+        mocker: Fail both export and the native cleanup call.
+        caplog: Capture the secondary diagnostic.
+    """
+    model = Add()
+    sample = ((torch.ones(2), torch.ones(2)), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(*sample[0]))
+    mocker.patch("torch.onnx.export", side_effect=RuntimeError("serialization failed"))
+    mocker.patch.object(
+        torch._C, "_jit_pass_onnx_graph_shape_type_inference", side_effect=RuntimeError("cleanup failed"), create=True
+    )
+
+    with pytest.raises(RuntimeError, match="serialization failed"):
+        ONNXExporter(tmp_path / "model.onnx").export(model, sample, graph_spec)
+    assert "cleanup failed" in caplog.text
+
+
 def test_trace_export_uses_explicit_dynamic_axis_names(tmp_path):
     model = Add().eval()
     sample = ((torch.ones(2, 4), torch.ones(2, 4)), {})

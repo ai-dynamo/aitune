@@ -3,6 +3,7 @@
 """Export modules to ONNX through a flat tensor interface."""
 
 import logging
+import threading
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
@@ -36,6 +37,9 @@ from aitune.torch.utils.tensor import format_tensor_name
 from aitune.utils.monitoring import annotate
 
 logger = logging.getLogger(__name__)
+
+# Legacy tracing and its cleanup both modify PyTorch's process-wide ONNX constant map.
+_legacy_export_lock = threading.RLock()
 
 
 class ONNXExporter:
@@ -183,19 +187,22 @@ class ONNXExporter:
         """Export the prepared adapter with the legacy ONNX tracer."""
         # Torch's annotation separates list and dict forms; our mapping can contain both.
         dynamic_axes = cast(dict[str, list[int]] | dict[str, dict[int, str]], self._create_dynamic_axes(graph_spec))
-        with register_legacy_symbolics():
-            torch.onnx.export(
-                preparation.adapter,
-                args=preparation.flat_inputs,
-                kwargs=None,
-                f=self.output_path.as_posix(),
-                dynamo=False,
-                input_names=self._input_names(graph_spec),
-                output_names=list(graph_spec.output_names()),
-                opset_version=self.opset_version,
-                dynamic_axes=dynamic_axes,
-                verbose=verbose,
-            )
+        with _legacy_export_lock, register_legacy_symbolics():
+            try:
+                torch.onnx.export(
+                    preparation.adapter,
+                    args=preparation.flat_inputs,
+                    kwargs=None,
+                    f=self.output_path.as_posix(),
+                    dynamo=False,
+                    input_names=self._input_names(graph_spec),
+                    output_names=list(graph_spec.output_names()),
+                    opset_version=self.opset_version,
+                    dynamic_axes=dynamic_axes,
+                    verbose=verbose,
+                )
+            finally:
+                _clear_legacy_onnx_constants()
 
     @staticmethod
     def _input_names(graph_spec: GraphSpec) -> list[str]:
@@ -259,6 +266,24 @@ class ONNXExporter:
             ):
                 if min_size != max_size:
                     dynamic_axes[format_tensor_name(mutation.locator.path, "state")].append(axis)
+
+
+def _clear_legacy_onnx_constants() -> None:
+    """Release weights retained by PyTorch's native ONNX shape inference pass.
+
+    PyTorch can swallow a shape inference error (for example, the 2 GiB protobuf limit)
+    after the native pass stores initializers in ConstantValueMap. The pass clears the map
+    on entry, so running it on an empty graph releases those tensors on either export outcome.
+    """
+    try:
+        if torch.onnx.is_in_onnx_export():
+            # A rejected nested export must leave the outer trace's constants intact.
+            return
+        # The private API requires an opset, but the empty graph has no operators.
+        torch._C._jit_pass_onnx_graph_shape_type_inference(torch._C.Graph(), {}, 18)
+    except Exception as error:
+        # A missing or changed private API must not replace the export result.
+        logger.warning("Could not clear legacy ONNX shape inference constants. Weights may remain allocated: %s", error)
 
 
 def _name_optimized_graph_interface(model: ir.Model, input_names: list[str], output_names: list[str]) -> None:

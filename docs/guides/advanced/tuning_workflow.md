@@ -201,7 +201,11 @@ TensorRT and ONNX Runtime use non-strict Torch Export for Dynamo ONNX export. AI
 the module on its target device, translates the graph to ONNX, then moves eligible weights to CPU
 before optimization and serialization. This also applies to TensorRT quantization builds that
 use Dynamo. If capture fails, the backend reports the error without retrying strict tracing.
-Legacy tracing still offloads weights after export.
+Legacy tracing offloads weights after a successful export. PyTorch's native ONNX shape inference
+can retain the original weight storage when it encounters an error, even if export succeeds.
+AITune serializes legacy ONNX exports within the process and clears the native constant map after
+each attempt. If the installed PyTorch version cannot run this cleanup, AITune logs a warning
+and preserves the export result.
 
 Torch Export tracing mode is independent of AITune's graph matching rules. The memory estimate
 excludes activations and compiler workspaces, so a build can still run out of memory.
