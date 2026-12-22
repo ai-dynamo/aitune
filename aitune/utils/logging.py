@@ -9,9 +9,10 @@ import os
 import sys
 import traceback
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TextIO
 
 from aitune.global_context import LIBRARY_LOGGING_KEY, global_context
 from aitune.utils.env_vars import CONSOLE_OUTPUT_ENABLE
@@ -252,50 +253,6 @@ def log_to_file(log_file: str | Path | None, message: str, exception: Exception 
         f.write(f"Full traceback:\n{''.join(traceback.format_exception(exception))}")
 
 
-class _TeeFile:
-    """File-like object that writes to multiple destinations (tee functionality)."""
-
-    def __init__(self, *files):
-        """Initialize with multiple file objects to write to."""
-        self.files = files
-
-    def write(self, data: str) -> int:
-        """Write data to all file objects."""
-        for f in self.files:
-            f.write(data)
-            f.flush()
-        return len(data)
-
-    def flush(self) -> None:
-        """Flush all file objects."""
-        for f in self.files:
-            f.flush()
-
-    def isatty(self) -> bool:
-        """Return whether this is an interactive stream."""
-        # Check if any of the underlying files is a tty
-        return any(hasattr(f, "isatty") and f.isatty() for f in self.files)
-
-    def fileno(self) -> int:
-        """Return file descriptor of first file."""
-        # Return the first file's fileno if available
-        for f in self.files:
-            if hasattr(f, "fileno"):
-                try:
-                    return f.fileno()
-                except (AttributeError, OSError):
-                    continue
-        raise OSError("No file descriptor available")
-
-    def readable(self) -> bool:
-        """Return whether object supports reading."""
-        return False
-
-    def writable(self) -> bool:
-        """Return whether object supports writing."""
-        return True
-
-
 def _redirect_low_level_output(target_fd):
     """Redirect low-level file descriptors to target and return cleanup info."""
     save_fds = [os.dup(1), os.dup(2)]
@@ -313,69 +270,87 @@ def _restore_low_level_output(save_fds):
             os.close(fd)
 
 
-def _try_redirect_handler(handler, target_file, original_stdout, original_stderr):
-    """Try to redirect a single handler to target file.
+def _console_stream(stream: TextIO, saved_fds: list[int], stack: contextlib.ExitStack) -> TextIO:
+    """Keep warnings visible while native writes to stdout and stderr go to the build log.
 
     Args:
-        handler: The logging handler to redirect
-        target_file: File object to redirect to
-        original_stdout: Original sys.stdout reference
-        original_stderr: Original sys.stderr reference
+        stream: Console stream used by the original handler.
+        saved_fds: Original stdout and stderr descriptors saved before redirection.
+        stack: Capture scope that closes temporary console streams.
 
     Returns:
-        Tuple of (handler, original_stream) if successful, None otherwise
+        The original Python stream or a stream backed by its saved descriptor.
     """
-    if not isinstance(handler, logging.StreamHandler):
-        return None
-    if handler.stream not in (original_stdout, original_stderr):
-        return None
-    if not hasattr(handler, "setStream"):
-        return None
-
     try:
-        original_stream = handler.stream
-        handler.setStream(target_file)
-        return (handler, original_stream)
-    except (AttributeError, TypeError):
-        return None
+        fd = stream.fileno()
+    except (AttributeError, OSError):
+        return stream
+    if fd not in (1, 2):
+        return stream
+    # The descriptor belongs to the outer capture and is needed to restore stdout/stderr.
+    return stack.enter_context(open(saved_fds[fd - 1], "w", encoding=stream.encoding, closefd=False))
 
 
-def _redirect_logging_handlers(target_file, original_stdout, original_stderr):
-    """Redirect all logging StreamHandlers to target file.
+def _redirect_logging_handlers(target: TextIO, saved_fds: list[int], stack: contextlib.ExitStack) -> None:
+    """Keep backend log records in the file and optionally mirror warnings and errors.
 
     Args:
-        target_file: File object to redirect to
-        original_stdout: Original sys.stdout reference
-        original_stderr: Original sys.stderr reference
-
-    Returns:
-        List of (handler, original_stream) tuples for restoration
+        target: Destination for console handlers during capture.
+        saved_fds: Original stdout and stderr descriptors.
+        stack: Capture scope that restores handlers even when the backend fails.
     """
-    saved_handler_streams = []
-    for handler in _all_logging_handlers():
-        result = _try_redirect_handler(handler, target_file, original_stdout, original_stderr)
-        if result:
-            saved_handler_streams.append(result)
+    root = logging.getLogger()
+    root_redirected = False
+    for logger, handler in _all_logging_handlers():
+        if not isinstance(handler, logging.StreamHandler):
+            continue
+        stream = handler.stream
+        if stream is not sys.stdout and stream is not sys.stderr:
+            continue
+        try:
+            handler.setStream(target)
+        except (AttributeError, TypeError):
+            continue
+        stack.callback(handler.setStream, stream)
+        if logger is root:
+            root_redirected = True
+        if CONSOLE_OUTPUT_ENABLE:
+            console = logging.StreamHandler(_console_stream(stream, saved_fds, stack))
+            console.setLevel(max(logging.WARNING, handler.level))
+            console.setFormatter(handler.formatter)
+            for record_filter in handler.filters:
+                console.addFilter(record_filter)
+            logger.addHandler(console)
+            stack.callback(logger.removeHandler, console)
 
-    return saved_handler_streams
+    # Applications can configure file-only logging. Keep a build log even without
+    # a root console handler to redirect, without adding console output for them.
+    if CONSOLE_OUTPUT_ENABLE and not root_redirected:
+        capture = logging.StreamHandler(target)
+        root.addHandler(capture)
+        stack.callback(root.removeHandler, capture)
 
 
-def _all_logging_handlers():
-    """Yield handlers of all loggers, including the root logger."""
-    # Snapshot: other threads can register loggers while the caller handles a yielded handler
-    for logger_obj in list(logging.root.manager.loggerDict.values()):
-        if isinstance(logger_obj, logging.Logger):
-            yield from logger_obj.handlers
-    yield from logging.getLogger().handlers
+def _all_logging_handlers() -> Iterator[tuple[logging.Logger, logging.Handler]]:
+    """Enumerate existing handlers without revisiting those added during capture.
+
+    Yields:
+        Each logger and one of its handlers.
+    """
+    loggers = [logging.getLogger(), *logging.root.manager.loggerDict.values()]
+    for logger in loggers:
+        if isinstance(logger, logging.Logger):
+            for handler in list(logger.handlers):
+                yield logger, handler
 
 
-def _rebind_late_handlers(stream_fallbacks):
+def _rebind_late_handlers(stream_fallbacks: list[tuple[TextIO, TextIO]]) -> None:
     """Move handlers created during capture off the temporary streams before they close.
 
     Args:
         stream_fallbacks: Pairs of (temporary stream, enclosing stream that replaces it)
     """
-    for handler in _all_logging_handlers():
+    for _, handler in _all_logging_handlers():
         if not isinstance(handler, logging.StreamHandler):
             continue
         # Compare by identity: application streams are not always hashable
@@ -385,111 +360,40 @@ def _rebind_late_handlers(stream_fallbacks):
                 break
 
 
-def _restore_logging_handlers(saved_handler_streams):
-    """Restore logging StreamHandlers to their original streams.
-
-    Args:
-        saved_handler_streams: List of (handler, original_stream) tuples
-    """
-    for handler, original_stream in saved_handler_streams:
-        handler.setStream(original_stream)
-
-
 @contextmanager
-def control_output(log_file: str | Path | None = None):
-    """Silences or redirects stdout, stderr, and logs within the invoked context.
+def control_output(log_file: str | Path | None = None) -> Generator[None, None, None]:
+    """Route backend output to a file while tuning reports progress outside this scope.
+
+    With AITUNE_CONSOLE_OUTPUT enabled, console handlers also show warnings and errors
+    with their tracebacks. Raw compiler output, including native graph dumps, stays in
+    the file. Without a file, enabled output passes through and disabled output is discarded.
 
     Args:
-        log_file: Optional file path to log output to
+        log_file: Backend log to append to, or None when no log is requested.
 
-    Behavior matrix based on CONSOLE_OUTPUT_ENABLE environment variable and log_file:
-        CONSOLE_OUTPUT_ENABLE=False, log_file=None       → Complete suppression (to /dev/null)
-        CONSOLE_OUTPUT_ENABLE=False, log_file="file.log" → Redirect to file only, no console
-        CONSOLE_OUTPUT_ENABLE=True, log_file=None      → Normal console output
-        CONSOLE_OUTPUT_ENABLE=True, log_file="file.log"→ Tee mode: console AND file
-
-    Example usage:
-        # Suppress all output
-        with control_output():
-            print("Not shown anywhere")
-
-        # Redirect output to file only
-        with control_output(log_file="output.log"):
-            print("Goes to file, not console")
+    Yields:
+        The backend operation with temporary output routing.
     """
-    # If no suppression and no log file, do nothing
     if CONSOLE_OUTPUT_ENABLE and not log_file:
         yield
         return
 
-    # Determine target file
+    target = Path(log_file) if log_file else Path(os.devnull)
     if log_file:
-        log_file = Path(log_file)
-        log_dir = log_file.parent
-        if log_dir and not log_dir.exists():
-            log_dir.mkdir(parents=True, exist_ok=True)
-        target_file = str(log_file)
-        mode = "a"
-    else:
-        target_file = os.devnull
-        mode = "w"
+        target.parent.mkdir(parents=True, exist_ok=True)
 
-    # Save state
-    save_fds = None
-    tqdm_ctx = None
-    saved_handler_streams = []
-    stream_fallbacks = []
-
-    # Open target file
-    with open(target_file, mode) as f:
+    with open(target, "a" if log_file else "w", encoding="utf-8", buffering=1) as output:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        saved_fds = _redirect_low_level_output(output.fileno())
         try:
-            # Store original stdout/stderr before any redirection
-            original_stdout = sys.stdout
-            original_stderr = sys.stderr
-
-            if not CONSOLE_OUTPUT_ENABLE:
-                # Redirect low-level fds (1,2) - catches C++/Fortran output
-                save_fds = _redirect_low_level_output(f.fileno())
-
-                # Redirect logging handlers - critical for Python logging output
-                saved_handler_streams = _redirect_logging_handlers(f, original_stdout, original_stderr)
-                # stdout and stderr share one target here, so stderr is the logging fallback
-                stream_fallbacks = [(f, original_stderr)]
-
-                # Redirect Python-level stdout/stderr to file only
-                with contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
+            with contextlib.ExitStack() as stack:
+                # Keep the streams distinct so handlers installed during a build can be
+                # rebound to the correct console stream before the temporary files close.
+                stderr = stack.enter_context(open(output.fileno(), "w", encoding="utf-8", buffering=1, closefd=False))
+                stack.callback(_rebind_late_handlers, [(output, sys.stdout), (stderr, sys.stderr)])
+                _redirect_logging_handlers(output, saved_fds, stack)
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(stderr):
                     yield
-
-            else:
-                # CONSOLE_OUTPUT_ENABLE set to True with log_file: tee mode (console AND file)
-                # Add a FileHandler for logging (keeps console handlers active)
-                file_handler = logging.FileHandler(str(log_file), mode="a")
-                # Copy formatter from existing handler if available
-                for handler in logging.getLogger().handlers:
-                    if isinstance(handler, logging.StreamHandler) and handler.formatter:
-                        file_handler.setFormatter(handler.formatter)
-                        break
-                logging.getLogger().addHandler(file_handler)
-
-                try:
-                    # For print() statements, use Tee to write to both console and file
-                    tee_stdout = _TeeFile(original_stdout, f)
-                    tee_stderr = _TeeFile(original_stderr, f)
-                    stream_fallbacks = [(tee_stdout, original_stdout), (tee_stderr, original_stderr)]
-                    with contextlib.redirect_stdout(tee_stdout), contextlib.redirect_stderr(tee_stderr):  # type: ignore[arg-type]
-                        yield
-                finally:
-                    # Remove the temporary file handler
-                    logging.getLogger().removeHandler(file_handler)
-                    file_handler.close()
-
         finally:
-            if tqdm_ctx:
-                tqdm_ctx.__exit__(None, None, None)
-
-            # Restore all redirections; descriptors must be restored even if a handler flush fails
-            try:
-                _restore_logging_handlers(saved_handler_streams)
-                _rebind_late_handlers(stream_fallbacks)
-            finally:
-                _restore_low_level_output(save_fds)
+            _restore_low_level_output(saved_fds)

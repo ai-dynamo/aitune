@@ -93,16 +93,75 @@ def test_write_exception_log_uses_cache_directory(tmp_path):
     assert "RuntimeError: tuning failed" in error_log.read_text()
 
 
-@pytest.mark.parametrize("console_output_enabled", [False, True], ids=["file-only", "tee"])
-def test_control_output_preserves_late_stream_handlers(tmp_path, monkeypatch, capsys, console_output_enabled):
-    """A handler attached to the captured stdout keeps working after the capture closes."""
+@pytest.mark.parametrize("enabled", [False, True], ids=["file-only", "console-diagnostics"])
+def test_backend_output_keeps_graphs_in_file_and_preserves_tracebacks(tmp_path, monkeypatch, capfd, caplog, enabled):
+    """Capture native graph dumps and low-level logs without losing chained exceptions.
+
+    Args:
+        tmp_path: Directory for backend logs.
+        monkeypatch: Restore the logging configuration after the test.
+        capfd: Capture console output including native writes.
+        caplog: Enable debug records for the exporter.
+        enabled: Whether to show warnings and errors during the build.
+    """
+    monkeypatch.setattr(aitune_logging, "CONSOLE_OUTPUT_ENABLE", enabled)
+    logger = logging.getLogger("onnx_ir.passes.common.initializer_deduplication")
+    caplog.set_level(logging.DEBUG, logger=logger.name)
+    monkeypatch.setattr(logging.getLogger(), "handlers", [logging.StreamHandler(sys.stdout)])
+    build_log = tmp_path / "build.log"
+    with control_output(build_log):
+        logger.debug("operator details")
+        logger.info("Replaced initializer 'val_41'")
+        logging.getLogger("aitune.torch.backend").info("low-level profile details")
+        print("ONNX graph being constructed during exception:")
+        os.write(2, b"Torch IR graph at exception: graph(%input)\n")
+        logger.warning("export warning")
+        try:
+            try:
+                raise ValueError("unsupported operator")
+            except ValueError as cause:
+                raise RuntimeError("export failed") from cause
+        except RuntimeError:
+            logger.exception("backend build failed")
+
+    console = "".join(capfd.readouterr())
+    details = build_log.read_text(encoding="utf-8")
+    for text in ("operator details", "Replaced initializer", "low-level profile details", "ONNX graph", "Torch IR"):
+        assert text in details
+        assert text not in console
+    for text in (
+        "export warning",
+        "backend build failed",
+        "ValueError: unsupported operator",
+        "RuntimeError: export failed",
+    ):
+        assert details.count(text) == 1
+        assert console.count(text) == int(enabled)
+    assert details.count("Traceback (most recent call last):") == 2
+    assert console.count("Traceback (most recent call last):") == (2 if enabled else 0)
+
+
+@pytest.mark.parametrize("stream_name", ["stdout", "stderr"])
+@pytest.mark.parametrize("console_output_enabled", [False, True], ids=["file-only", "console-diagnostics"])
+def test_control_output_preserves_late_stream_handlers(
+    tmp_path, monkeypatch, capsys, console_output_enabled, stream_name
+):
+    """Keep handlers installed during a build usable across subsequent builds.
+
+    Args:
+        tmp_path: Directory for backend logs.
+        monkeypatch: Restore the logging configuration after the test.
+        capsys: Capture the enclosing Python streams.
+        console_output_enabled: Whether to mirror warnings during capture.
+        stream_name: Original console stream to restore.
+    """
     monkeypatch.setattr(aitune_logging, "CONSOLE_OUTPUT_ENABLE", console_output_enabled)
     logger = logging.getLogger("tests.unit.utils.late_stream_handler")
     monkeypatch.setattr(logger, "propagate", False)
     handler = None
     try:
         with control_output(tmp_path / "first.log"):
-            handler = logging.StreamHandler(sys.stdout)
+            handler = logging.StreamHandler(getattr(sys, stream_name))
             logger.addHandler(handler)
 
         second_log = tmp_path / "second.log"
@@ -111,8 +170,10 @@ def test_control_output_preserves_late_stream_handlers(tmp_path, monkeypatch, ca
 
         captured = capsys.readouterr()
         log_text = second_log.read_text(encoding="utf-8")
-        # File-only capture redirects the rebound handler into the log; tee keeps it on stdout
-        assert "late handler warning" in (captured.out if console_output_enabled else log_text)
+        assert "late handler warning" in log_text
+        console = captured.out if stream_name == "stdout" else captured.err
+        assert ("late handler warning" in console) == console_output_enabled
+        assert handler.stream is getattr(sys, stream_name)
         output = log_text + captured.out + captured.err
         assert "--- Logging error ---" not in output
     finally:
@@ -120,13 +181,14 @@ def test_control_output_preserves_late_stream_handlers(tmp_path, monkeypatch, ca
             logger.removeHandler(handler)
 
 
-def test_control_output_restores_descriptors_when_handler_cleanup_fails(tmp_path, monkeypatch):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_control_output_restores_descriptors_when_handler_cleanup_fails(tmp_path, monkeypatch, enabled):
     """A failing handler cleanup does not leave fds 1 and 2 redirected to the capture file."""
 
     def fail_rebind(stream_fallbacks):
         raise OSError("disk full")
 
-    monkeypatch.setattr(aitune_logging, "CONSOLE_OUTPUT_ENABLE", False)
+    monkeypatch.setattr(aitune_logging, "CONSOLE_OUTPUT_ENABLE", enabled)
     monkeypatch.setattr(aitune_logging, "_rebind_late_handlers", fail_rebind)
     descriptors_before = [os.fstat(fd) for fd in (1, 2)]
 

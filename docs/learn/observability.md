@@ -26,27 +26,26 @@ With INFO (or DEBUG for more detail), you will see messages such as:
 
 ## Backend build output
 
-During tuning, backend builds (e.g. TensorRT) run inside an **output control** context. By default, their stdout, stderr, and logging are **not** printed to the console; they are redirected to a build log file (e.g. `build.log` in the backend cache directory). That keeps the terminal quiet and avoids flooding it with compiler/build logs.
+AITune appends backend build and validation diagnostics to `build.log` in each backend's cache
+directory. The tuning strategy reports progress, build and validation status, profiling results,
+and backend selection separately at INFO level.
 
-To see that backend output **live on the console** as well, set:
+To also see logged warnings and errors, including full exception tracebacks for failed candidates,
+set this variable before importing AITune.
 
 ```bash
 export AITUNE_CONSOLE_OUTPUT=1
 ```
 
-Accepted values (case-insensitive): `1`, `true`, `yes`. If unset or any other value, console output from the build phase remains disabled (output only in the log file).
+| Backend output | Default console | Console with `AITUNE_CONSOLE_OUTPUT=1` | `build.log` |
+|---|---|---|---|
+| Logged warnings, errors and exception tracebacks | Hidden | Shown | Saved |
+| Backend and library INFO and DEBUG records | Hidden | Hidden | Saved |
+| Raw stdout and stderr, including compiler graph dumps | Hidden | Hidden | Saved |
 
-**Behavior summary:**
-
-| `AITUNE_CONSOLE_OUTPUT` | Console during backend build | Build log file        |
-|-------------------------|-----------------------------|------------------------|
-| Unset / 0 / false        | No backend output           | Yes (e.g. `build.log`) |
-| 1 / true / yes           | Backend output shown        | Yes (tee: console + file) |
-
-So:
-
-- **Default (unset):** Cleaner terminal; inspect `build.log` under the backend cache dir if you need build details.
-- **Set to 1:** More verbose terminal; same content is also written to the log file.
+The configured logging level still determines which records are emitted. For example, enable DEBUG
+logging before tuning to capture more detail in the build log. AITune redirects native stdout and
+stderr at the process level, so unrelated output from other threads can also appear in the file.
 
 ## Tuning telemetry
 
@@ -122,7 +121,7 @@ See [Performance Profile](../guides/advanced/performance_profile.md) for the ful
 | `AITUNE_JIT_CACHE_DIR` | JIT build-artifact and log directory, defaulting to `~/.cache/aitune.jit` |
 | `AITUNE_CACHE_MIN_FREE_BYTES` | Minimum free-space warning threshold for cache writes, defaulting to 50 GiB |
 | `AITUNE_KERNEL_GENERATION_TIMEOUT` | Maximum time in seconds to wait for kernel generators, defaulting to 21600 (six hours) |
-| `AITUNE_CONSOLE_OUTPUT=1` | Mirror backend build stdout/stderr to the console while still writing build logs |
+| `AITUNE_CONSOLE_OUTPUT=1` | Show logged backend warnings, errors and full tracebacks on the console |
 | `AITUNE_TUNING_DATA_PATH` | Override the tuning telemetry JSON output path |
 | `AITUNE_NVTX_EVENTS=1` | Enable NVTX profiling annotations |
 | `AITUNE_HARDWARE_METRICS=1` | Collect hardware metrics during annotated regions |
@@ -137,7 +136,7 @@ See [Performance Profile](../guides/advanced/performance_profile.md) for the ful
 For the most visible tuning process:
 
 1. Set the logging level to INFO (or DEBUG) in your script so AITune’s own messages are shown.
-2. Set `AITUNE_CONSOLE_OUTPUT=1` so backend build output is shown on the console and still captured in the build log.
+2. Set `AITUNE_CONSOLE_OUTPUT=1` for backend warnings and errors. See `build.log` for detailed compiler output.
 3. Set `AITUNE_TUNING_DATA_PATH` when you want a predictable telemetry report path.
 4. Set `AITUNE_NVTX_EVENTS=1` and `AITUNE_HARDWARE_METRICS=1` for profiling runs.
 

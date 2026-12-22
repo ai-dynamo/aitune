@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import logging
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -345,6 +347,7 @@ def test_correctness_extension_torch_eager_backend_with_wrong_shapes(torch_devic
 def test_correctness_failure_is_written_to_console_and_build_log(mocker, capfd, caplog, torch_device, tmp_path):
     """Validation failures should be written to both console output and the backend build log."""
     mocker.patch("aitune.utils.logging.CONSOLE_OUTPUT_ENABLE", True)
+    mocker.patch.object(logging.getLogger(), "handlers", [logging.StreamHandler(sys.stdout), caplog.handler])
     backend, module, strategy, samples, graph_spec = _mock_backend_validation_context(mocker, tmp_path)
     mocker.patch.object(strategy, "_check_correctness", side_effect=RuntimeError("correctness failed"))
 
@@ -369,20 +372,40 @@ def test_correctness_failure_is_written_to_console_and_build_log(mocker, capfd, 
         "Traceback (most recent call last):",
         "RuntimeError: correctness failed",
     ):
+        assert expected in console_text
         assert expected in caplog.text
         assert expected in log_text
 
 
-def test_build_failure_is_not_logged_again_by_strategy(mocker, capfd, torch_device, tmp_path):
-    """Build diagnostics captured from a backend should not be repeated by the strategy."""
+def test_build_failure_keeps_graph_dump_in_file_and_shows_traceback_once(mocker, capfd, torch_device, tmp_path):
+    """Keep the backend exception visible when the strategy continues to the next candidate.
+
+    Args:
+        mocker: Configure the backend and console handler.
+        capfd: Capture console output.
+        torch_device: Device used by the strategy.
+        tmp_path: Backend cache directory.
+    """
     mocker.patch("aitune.utils.logging.CONSOLE_OUTPUT_ENABLE", True)
-    backend, module, strategy, samples, graph_spec = _mock_backend_validation_context(mocker, tmp_path)
+    mocker.patch.object(logging.getLogger(), "handlers", [logging.StreamHandler(sys.stdout)])
+    backend = TorchEagerBackend()
+    module = ToyTorchModel()
+    graph_spec = module.graph_spec()
+    samples = module.sample_store(tmp_path, device=torch_device, batch_sizes=[1])
+    strategy = TuneStrategyTestCorrectness()
+    strategy.backend_results = []
 
     def fail_build(*args, **kwargs):
-        print("compiler build error")
+        """Simulate an exporter printing a graph before failing.
+
+        Args:
+            *args: Backend build arguments.
+            **kwargs: Backend build options.
+        """
+        print("Torch IR graph at exception")
         raise RuntimeError("build failed")
 
-    backend.build.side_effect = fail_build
+    mocker.patch.object(TorchEagerBackend, "_build", side_effect=fail_build)
 
     result = strategy._build_and_validate_backend(
         backend,
@@ -396,12 +419,15 @@ def test_build_failure_is_not_logged_again_by_strategy(mocker, capfd, torch_devi
 
     assert result is None
     console_text = "".join(capfd.readouterr())
-    log_text = (tmp_path / "mock_backend_key" / "build.log").read_text(encoding="utf-8")
-    assert console_text.count("compiler build error") == 1
-    assert log_text.count("compiler build error") == 1
+    log_text = (tmp_path / backend.key() / "build.log").read_text(encoding="utf-8")
+    assert "Torch IR graph" not in console_text
+    assert "Torch IR graph" in log_text
+    for output in (console_text, log_text):
+        assert output.count("Failed to build backend(") == 1
+        assert output.count("Traceback (most recent call last):") == 1
+        assert output.count("RuntimeError: build failed") == 1
+        assert "Failed to validate backend" not in output
     assert "backend build failed" in console_text
-    assert "Failed to validate backend" not in console_text
-    assert "Failed to validate backend" not in log_text
 
 
 def test_status_remains_on_console_when_backend_output_is_disabled(mocker, capfd, torch_device, tmp_path):
