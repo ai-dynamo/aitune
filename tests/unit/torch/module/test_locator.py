@@ -562,3 +562,12 @@ def test_attribute_access_rejects_integer_accessor(obj_type, operation):
             locator.set_value(obj, 2)
         else:
             Locator.set_values(obj, ((locator, 2),))
+
+
+# ---------
+def test_find_leaves_cyclic_list():
+    x = []
+    x.append(x)
+
+    leaves = list(Locator.find_leaves(x))
+    assert leaves == []
