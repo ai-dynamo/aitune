@@ -482,8 +482,9 @@ class Module(wrapt.CallableObjectProxy):
 
         We need to disable hooks, otherwise they will be called twice.
         """
-        self._current_forward_pre_hooks = OrderedDict(self.__wrapped__._forward_pre_hooks)
-        self._current_forward_hooks = OrderedDict(self.__wrapped__._forward_hooks)
+        # Keep the original dictionaries, not copies, because PyTorch hook handles remove their hooks from them.
+        self._current_forward_pre_hooks = self.__wrapped__._forward_pre_hooks
+        self._current_forward_hooks = self.__wrapped__._forward_hooks
         self.__wrapped__._forward_pre_hooks = OrderedDict()
         self.__wrapped__.forward = self._self_orig_forward
         self.__wrapped__._forward_hooks = OrderedDict()
@@ -492,13 +493,16 @@ class Module(wrapt.CallableObjectProxy):
         """Handle new hooks if added by a backend.
 
         Before tuning hooks are cleared (empty OrderedDict). If there are new hooks added by a backend,
-        they should be added to the existing ones but before the original hooks so that application layer hooks
+        they should be added in place to the existing ones but before the original hooks so that application layer hooks
         (like HF post processing hooks) are called after the backend hooks.
         """
-        if self.__wrapped__._forward_pre_hooks:
-            self._current_forward_pre_hooks = self.__wrapped__._forward_pre_hooks | self._current_forward_pre_hooks
-        if self.__wrapped__._forward_hooks:
-            self._current_forward_hooks = self.__wrapped__._forward_hooks | self._current_forward_hooks
+        for hooks, backend_hooks in (
+            (self._current_forward_pre_hooks, self.__wrapped__._forward_pre_hooks),
+            (self._current_forward_hooks, self.__wrapped__._forward_hooks),
+        ):
+            merged_hooks = backend_hooks | hooks
+            hooks.clear()
+            hooks.update(merged_hooks)
 
     def _reset(self):
         """Resets the module to initial state."""
