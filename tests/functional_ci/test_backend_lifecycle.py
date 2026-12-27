@@ -7,6 +7,7 @@ from importlib import import_module
 
 import pytest
 import torch
+from torch.multiprocessing.reductions import StorageWeakRef
 
 import aitune.torch as ait
 from aitune.records import DType
@@ -21,7 +22,13 @@ from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.utils.tensor import format_tensor_name
 from tests.functional_ci.artifacts import run_exported_artifact
 from tests.functional_ci.backends import BackendCase, tensorrt_backend, with_backends
-from tests.functional_ci.lifecycle import TENSORRT_FP32, assert_matches_eager, pinned_strategy, run_lifecycle
+from tests.functional_ci.lifecycle import (
+    TENSORRT_FP32,
+    assert_matches_eager,
+    pinned_strategy,
+    run_lifecycle,
+    selected_backend,
+)
 from tests.functional_ci.models import IN_FEATURES, OUT_FEATURES, make_image_model, make_input, make_mlp, seeded
 from tests.functional_ci.test_jit import JitMLP
 
@@ -41,6 +48,32 @@ from tests.functional_ci.test_jit import JitMLP
 def test_backend_lifecycle(case: BackendCase, device: torch.device, tmp_path):
     """Tune, infer, save, and reload the toy MLP."""
     run_lifecycle(case.factory(), partial(make_mlp, device), make_input(device), tmp_path / "model.ait", case.tolerance)
+
+
+@pytest.mark.matrix("aot_tuning.models.static-shapes/tensorrt")
+@pytest.mark.parametrize("use_cuda_graphs", [False, True], ids=["ordinary", "cuda-graph"])
+def test_tensorrt_releases_discarded_output_storage(device: torch.device, use_cuda_graphs: bool):
+    """Keep the runner active while the caller drops each result between requests.
+
+    Args:
+        device: CUDA device for the model and inputs.
+        use_cuda_graphs: Also check that replay buffers stay independent of caller results.
+    """
+    backend = tensorrt_backend(use_cuda_graphs=use_cuda_graphs)
+    reference = make_mlp(device)
+    tuned = ait.Module(make_mlp(device), "mlp", strategy=pinned_strategy(backend))
+    sample = make_input(device)
+    ait.tune(tuned, list(sample.unbind(0)), batch_sizes=[sample.shape[0]], device=device)
+    selected_backend(tuned, type(backend))
+
+    with torch.no_grad():
+        for seed in (5, 6):
+            value = make_input(device, seed=seed)
+            output = tuned(value)
+            TENSORRT_FP32.assert_close(output, reference(value))
+            storage = StorageWeakRef(output.untyped_storage())
+            del output
+            assert storage.expired()
 
 
 @pytest.mark.matrix("jit_tuning.models.static-shapes")

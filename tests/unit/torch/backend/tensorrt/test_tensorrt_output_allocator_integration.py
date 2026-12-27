@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import torch
 import torch.nn as nn
+from torch.multiprocessing.reductions import StorageWeakRef
 
 from aitune.torch.backend import ArtifactPath
 from aitune.torch.backend.backend import BackendState
@@ -174,6 +175,53 @@ def test_output_allocator_inference_flow(tmp_path):
 
         # Verify _prepare_outputs_for_return was called (which uses the allocator)
         backend._prepare_outputs_for_return.assert_called_once()
+
+
+def test_inference_releases_discarded_output_storage(mocker):
+    """An idle engine without CUDA graph replay should release the caller's discarded output.
+
+    Args:
+        mocker: Simulate the TensorRT enqueue and CUDA stream on CPU.
+    """
+    value = torch.ones(1, 10)
+    spec = make_recorded_graph_spec(SimpleModel(), ((value,), {}))
+    (name,) = spec.output_names()
+    backend = TensorRTBackend(TensorRTBackendConfig(use_cuda_graphs=False))
+    backend.state = BackendState.ACTIVE
+    backend._graph_spec = spec
+    backend._engine_info = MagicMock(input_names=["input_x"], output_dtypes={name: torch.float32})
+    backend._output_names = [name]
+    context = MagicMock()
+    backend._base_context = backend._context = context
+    backend._base_output_allocator = backend._create_output_allocator(context)
+    backend._cuda_stream = MagicMock()
+    backend._start_time = backend._end_time = MagicMock()
+    mocker.patch.object(backend, "_set_input_tensors")
+    mocker.patch("torch.cuda.current_stream")
+    mocker.patch("torch.cuda.stream")
+
+    def enqueue(stream):
+        """Allocate one ordinary output through the registered callback.
+
+        Args:
+            stream: Simulated inference stream.
+
+        Returns:
+            Whether the allocation succeeded.
+        """
+        allocator = context.set_output_allocator.call_args.args[1]
+        with patch("torch.empty", new=lambda size, dtype, device: torch.zeros(size, dtype=dtype)):
+            pointer = allocator.reallocate_output(name, 0, 5 * value.element_size(), 16)
+        allocator.notify_shape(name, (1, 5))
+        return bool(pointer)
+
+    context.execute_async_v3.side_effect = enqueue
+    output = backend.infer(value)
+    torch.testing.assert_close(output, torch.zeros(1, 5))
+    # A reshaped view can disappear while another tensor still owns its storage.
+    storage = StorageWeakRef(output.untyped_storage())
+    del output
+    assert storage.expired()
 
 
 @pytest.mark.parametrize("use_cuda_graphs", [False, True], ids=["normal", "graph-setup"])
