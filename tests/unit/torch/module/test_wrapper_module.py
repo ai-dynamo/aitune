@@ -754,6 +754,23 @@ def test_external_pre_hook_preserved_after_restore_proxy_cycle():
     assert len(inner._forward_pre_hooks) == 1
 
 
+def test_removed_hooks_stop_firing_after_wrapped_call():
+    """Hook handles returned by PyTorch must still remove their hooks after a call through the wrapper."""
+    module = Module(_SimpleHookModule(), "hook-removal-aot", strategy=DummyTuneStrategy())
+
+    hook_calls = []
+    handles = [
+        module.register_forward_pre_hook(lambda mod, args: hook_calls.append("pre hook")),
+        module.register_forward_hook(lambda mod, args, kwargs, out: hook_calls.append("hook"), with_kwargs=True),
+    ]
+
+    module(torch.ones(1))
+    for handle in handles:
+        handle.remove()
+    module(torch.ones(1))
+    assert hook_calls == ["pre hook", "hook"]
+
+
 def test_first_proxy_forward_without_prior_restore_does_not_crash():
     """_proxy_forward before any _restore_original_forward must not raise and uses init-time hooks."""
     inner = _SimpleHookModule()
@@ -789,8 +806,10 @@ def test_backend_added_hooks():
             return {"type": "test_strategy_which_adds_hooks"}
 
     module = Module(_SimpleHookModule(), "backend-added-hooks-aot", strategy=DummyTuneStrategy())
-    module.register_forward_pre_hook(lambda mod, inp: hook_calls.append("module pre hook"))
-    module.register_forward_hook(lambda mod, inp, out: hook_calls.append("module hook"))
+    handles = [
+        module.register_forward_pre_hook(lambda mod, inp: hook_calls.append("module pre hook")),
+        module.register_forward_hook(lambda mod, inp, out: hook_calls.append("module hook")),
+    ]
 
     module(1)
 
@@ -799,6 +818,12 @@ def test_backend_added_hooks():
 
     module(1)
     assert hook_calls == ["backend pre hook", "module pre hook", "backend hook", "module hook"]
+
+    hook_calls.clear()
+    for handle in handles:
+        handle.remove()
+    module(1)
+    assert hook_calls == ["backend pre hook", "backend hook"]
 
 
 def test_serialization_persists_kept_on_device_names(torch_device):
