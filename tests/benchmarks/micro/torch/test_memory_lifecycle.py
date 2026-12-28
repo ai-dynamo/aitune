@@ -114,6 +114,16 @@ def _transfer(rows: dict[str, dict[str, float]], weight_mib: int, device: torch.
 class FailingProjection(nn.Linear):
     """Leave a host copy in a failed trace so a retained exception can keep it alive."""
 
+    def __init__(self, *args, **kwargs) -> None:
+        """Initialize the projection before tracing.
+
+        Args:
+            *args: Positional arguments for nn.Linear.
+            **kwargs: Keyword arguments for nn.Linear.
+        """
+        super().__init__(*args, **kwargs)
+        self.staged: weakref.ReferenceType[torch.Tensor] | None = None
+
     def forward(self, input: torch.Tensor) -> torch.Tensor:  # noqa: A002 - match nn.Linear.forward
         if torch.jit.is_tracing():
             staged = self.weight.detach().cpu()
@@ -155,10 +165,12 @@ def _export(
     for iteration in range(1, 6):
         label = f"{scenario}/{iteration}"
         if isinstance(model, FailingProjection):
+            model.staged = None
             with _measure(rows, label):
                 with pytest.raises(RuntimeError, match="Injected export failure") as failure:
                     exporter.export(model, sample, spec, device=device)
             # Keep the error available for diagnostics through the end measurement.
+            assert model.staged is not None, "The failed trace did not record a staged tensor"
             rows[label]["staged_live"] = weight_mib if model.staged() is not None else 0
             del failure
             assert not path.exists()

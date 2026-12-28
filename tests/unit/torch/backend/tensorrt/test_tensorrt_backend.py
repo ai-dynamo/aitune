@@ -183,7 +183,6 @@ def test_tensorrt_backend_init():
     assert backend._cuda_stream is None
     assert backend._start_time is None
     assert backend._end_time is None
-    assert backend._outputs is None
 
 
 def test_tensorrt_backend_init_with_custom_parameters():
@@ -206,7 +205,6 @@ def test_tensorrt_backend_init_with_custom_parameters():
     assert backend._cuda_stream is None
     assert backend._start_time is None
     assert backend._end_time is None
-    assert backend._outputs is None
 
 
 def test_tensorrt_timing_cache_path_is_rank_isolated(mocker, tmp_path):
@@ -840,7 +838,6 @@ def test_tensorrt_backend_deactivate(tmp_path):
     assert backend._cuda_stream is None
     assert backend._start_time is None
     assert backend._end_time is None
-    assert backend._outputs is None
     assert backend._output_allocator is None
     assert backend._aliased_outputs == {}
     assert backend._empty_input_buffers == {}

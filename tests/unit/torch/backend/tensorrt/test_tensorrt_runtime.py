@@ -129,12 +129,19 @@ def test_last_tuned_engine_joins_without_reloading_or_changing_config(decoder):
     last._base_context.set_device_memory.assert_called_once()
 
 
-def test_single_engine_keeps_private_context(decoder):
+def test_single_engine_shares_memory_with_its_cuda_graph(decoder):
     decoder.backends.popitem()
     decoder.activate()
     (runner,) = decoder.backends.values()
-    runner._base_context.engine.create_execution_context.assert_called_once_with()
-    runner._base_context.set_device_memory.assert_not_called()
+    base = runner._base_context
+    pointer, size = base.set_device_memory.call_args.args
+    assert size == 512
+    runner._set_optimization_profiles({"x": torch.ones(1)})
+    assert runner._context is not base
+    runner._context.set_device_memory.assert_called_once_with(pointer, size)
+    decoder.activate()
+    assert runner._base_context is base
+    base.set_device_memory.assert_called_once()
 
 
 def test_shared_allocation_failure_rolls_back_all_graphs(decoder, mocker):

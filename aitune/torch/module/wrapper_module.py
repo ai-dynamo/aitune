@@ -404,8 +404,7 @@ class Module(wrapt.CallableObjectProxy):
                     forward_signature=recording.forward_signature,
                 )
                 # Keep the original weights available for fallback until all runners fit together.
-                if len(backends) > 1:
-                    self._activate_wrapper(tuned)
+                self._activate_wrapper(tuned)
                 self._self_prev_recording = recording
                 self._self_wrapper = tuned
                 self._self_state = ModuleState.TUNED

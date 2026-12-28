@@ -3,15 +3,15 @@
 """Tuned module."""
 
 from collections import OrderedDict
-from collections.abc import Generator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from typing import Any
 
 import torch
 
 from aitune.global_context import MODULE_CONTEXT_KEY, global_context
 from aitune.records import DeploymentArtifact
-from aitune.torch.backend.backend import Backend, BuildMode
+from aitune.torch.backend.activation import ActivationContext
+from aitune.torch.backend.backend import Backend, BackendState, BuildMode
 from aitune.torch.config import AITuneConfig
 from aitune.torch.config import config as global_config
 from aitune.torch.module.forward_effects_spec import identity_mismatch_hint
@@ -57,6 +57,7 @@ class TunedModule:
             config: Configuration for the module, if not provided, global config is used.
         """
         self._backends = backends
+        self._activation_context: ActivationContext | None = None
         self._module_name = module_name
         self._check_graph = check_graph
         self._forward_signature = forward_signature
@@ -118,16 +119,23 @@ class TunedModule:
 
     def activate(self):
         """Activate all graphs or release their runners if any graph fails."""
-        with self._load_runners() as rollback:
-            for backend in self._backends.values():
-                if not backend.is_active:
-                    backend.activate()
-                    rollback.callback(backend.deactivate)
+        if self._activation_context is not None:
+            if all(backend.is_active for backend in self._backends.values()):
+                return
+            if any(backend.state == BackendState.DEPLOYED for backend in self._backends.values()):
+                raise RuntimeError("Cannot activate an already deployed module")
+            # A caller released only some runners. Drop the old allocation before rebuilding it.
+            self.deactivate()
+        self._load_runners(deploy=False)
 
     def deactivate(self):
         """Deactivates the module backends."""
-        for backend in self._backends.values():
-            backend.deactivate()
+        try:
+            with ExitStack() as cleanup:
+                for backend in reversed(self._backends.values()):
+                    cleanup.callback(backend.deactivate)
+        finally:
+            self._activation_context = None
 
     def artifact(self) -> DeploymentArtifact:
         """Return the artifact for a module backed by one compiled graph.
@@ -147,10 +155,9 @@ class TunedModule:
 
     def deploy(self, device: torch.device | None):
         """Deploys the module backends."""
-        with self._load_runners(device) as rollback:
-            for backend in self._backends.values():
-                backend.deploy(device=device)
-                rollback.callback(backend.deactivate)
+        if self._activation_context is not None:
+            raise RuntimeError("Cannot deploy a module that already has active runners")
+        self._load_runners(deploy=True, device=device)
 
     @staticmethod
     def from_dict(module: torch.nn.Module, state_dict: dict):
@@ -195,16 +202,27 @@ class TunedModule:
             self.FORWARD_SIGNATURE_KEY: self._forward_signature.to_dict(),
         }
 
-    @contextmanager
-    def _load_runners(self, device: torch.device | None = None) -> Generator[ExitStack, None, None]:
+    def _load_runners(self, *, deploy: bool, device: torch.device | None = None) -> None:
         """Roll back every runner if engine loading or shared memory allocation fails."""
-        from aitune.torch.backend.tensorrt.tensorrt_backend import share_activation_memory
-
+        context = ActivationContext()
         with ExitStack() as rollback:
-            # The last graph can still be active when reloading the first one fails.
-            for backend in self._backends.values():
-                if backend.is_active:
+            if not deploy:
+                # The last tuned runner can still be active. It must join the new context
+                # and be released if any other runner fails to load.
+                active = [backend for backend in self._backends.values() if backend.is_active]
+                for backend in active:
                     rollback.callback(backend.deactivate)
-            with share_activation_memory(self._backends.values(), device):
-                yield rollback
+                for backend in active:
+                    backend.activate(context=context)
+
+            for backend in self._backends.values():
+                if not deploy and backend.is_active:
+                    continue
+                if deploy:
+                    backend.deploy(device=device, context=context)
+                else:
+                    backend.activate(context=context)
+                rollback.callback(backend.deactivate)
+            context.finalize()
+            self._activation_context = context
             rollback.pop_all()

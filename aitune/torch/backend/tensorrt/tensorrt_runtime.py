@@ -11,6 +11,7 @@ import torch
 from wrapt import lazy_import
 
 from aitune.global_context import LIBRARY_LOGGING_KEY, global_context
+from aitune.torch.backend.activation import ActivationContext
 from aitune.torch.backend.tensorrt.tensorrt_engine_info import TensorRTEngineInfo
 from aitune.torch.backend.tensorrt.torch_output_allocator import TorchOutputAllocator
 from aitune.utils.monitoring import annotate
@@ -92,19 +93,41 @@ class PythonTRTLogger(trt.ILogger):
 class SharedActivationMemory:
     """One fixed enqueue buffer for mutually exclusive contexts on one device."""
 
-    def __init__(self) -> None:
+    def __init__(self, device: torch.device) -> None:
         """Allocate only after every participating engine reports its size."""
+        self._device = device
+        self._pending: list[tuple[Any, torch.cuda.Stream]] = []
         self.lock = threading.Lock()
         self._buffer: torch.Tensor | None = None
 
-    @staticmethod
-    def supported() -> bool:
-        """Check for the size-aware TensorRT allocation and binding APIs."""
-        return (
+    @classmethod
+    def for_backend(
+        cls, context: ActivationContext | None, backend_type: type, device: torch.device
+    ) -> "SharedActivationMemory | None":
+        """Use TensorRT-owned allocations for standalone calls and older bindings."""
+        if context is None or not (
             hasattr(trt.ICudaEngine, "device_memory_size_v2")
             and hasattr(trt.IExecutionContext, "set_device_memory")
             and hasattr(getattr(trt, "ExecutionContextAllocationStrategy", None), "USER_MANAGED")
-        )
+        ):
+            return None
+        # Match cuda_set_device(), which resolves an unspecified CUDA index to zero.
+        if device == torch.device("cuda"):
+            device = torch.device("cuda:0")
+        return context.resource(backend_type, device, cls)
+
+    def register(self, context: Any, stream: torch.cuda.Stream) -> None:
+        """Record a base context and the stream that will use its allocation."""
+        self._pending.append((context, stream))
+
+    def finalize(self) -> None:
+        """Allocate once and let each runner release its context independently afterwards."""
+        pending, self._pending = self._pending, []
+        with torch.cuda.device(self._device):
+            self.allocate([context for context, _ in pending], self._device)
+            # The caching allocator can return storage still in use on the allocating stream.
+            for _, stream in pending:
+                stream.wait_stream(torch.cuda.current_stream())
 
     def allocate(self, contexts: list[Any], device: torch.device) -> None:
         """Bind all base contexts before inference so capture never sees a moving pointer."""

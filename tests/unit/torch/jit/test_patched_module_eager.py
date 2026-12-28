@@ -274,7 +274,7 @@ def test_jit_eager_records_inspection_once_from_top_module_before_child_fallback
             tune_calls.append((module.__class__.__name__, cache_dir))
             if module.__class__.__name__ == "ParentWithChild":
                 raise RuntimeError("parent tune failed")
-            return DummyBackend()
+            return DummyBackend().build(module, graph_spec, data, device, cache_dir)
 
     report_path = tmp_path / "report.json"
     mock_config = mocker.patch("aitune.torch.tune_data.reporting.config")

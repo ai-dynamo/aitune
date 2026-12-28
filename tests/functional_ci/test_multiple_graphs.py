@@ -159,11 +159,11 @@ def _fail_second_graph(backend: Backend, phase: str, monkeypatch: pytest.MonkeyP
         built.append(runner)
         return runner
 
-    def activate_graph(self):
+    def activate_graph(self, *, context=None):
         if phase == "reactivate" and len(built) == 3 and self is built[1]:
             active_at_failure.extend(runner.is_active for runner in built)
             raise torch.OutOfMemoryError("second graph reload")
-        activate(self)
+        activate(self, context=context)
 
     monkeypatch.setattr(backend_type, "build", build_graph)
     monkeypatch.setattr(backend_type, "activate", activate_graph)

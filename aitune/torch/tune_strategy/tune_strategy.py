@@ -404,4 +404,4 @@ class DummyTuneStrategy(TuneStrategy):
         cache_dir: Path,
     ):
         """Tune a torch module with the provided graph specification and samples."""
-        return DummyBackend()
+        return DummyBackend().build(module, graph_spec, samples, device, cache_dir)

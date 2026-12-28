@@ -16,6 +16,7 @@ import torch
 import torch.nn as nn
 
 from aitune.records import DeploymentArtifact
+from aitune.torch.backend.activation import ActivationContext
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.module.sample_store import SampleStore
@@ -221,6 +222,7 @@ class Backend(ABC, Generic[ConfigType]):
         """Initialize the backend."""
         self.state = BackendState.INIT
         self._device: torch.device | None = None
+        self._activation_context: ActivationContext | None = None
         self._config: ConfigType = config
         self._build_results = []
 
@@ -289,10 +291,12 @@ class Backend(ABC, Generic[ConfigType]):
             raise RuntimeError(f"Backend {self.name} does not support {execution_mode.value} execution")
 
     @annotate(color="cyan")
-    def activate(self):
-        """Activates backend.
+    def activate(self, *, context: ActivationContext | None = None):
+        """Activate this runner or keep its existing resources when already active.
 
-        After activating, the backend should be ready to do inference.
+        Args:
+            context: Resources shared within the module. The caller finalizes the context
+                after loading all runners. Standalone activation needs no context.
         """
         if self.state == BackendState.INIT:
             raise RuntimeError(f"Cannot activate backend {self.name}, backend should be built first")
@@ -302,7 +306,7 @@ class Backend(ABC, Generic[ConfigType]):
             raise RuntimeError(f"Cannot activate backend {self.name}, deployed backend has been released")
 
         if self.state == BackendState.INACTIVE or self.state == BackendState.CHECKPOINT_LOADED:
-            with self._initialize_runner(BackendState.ACTIVE):
+            with self._initialize_runner(BackendState.ACTIVE, context):
                 self._activate()
 
     @annotate(color="red")
@@ -324,19 +328,20 @@ class Backend(ABC, Generic[ConfigType]):
             self._clean_memory()
 
     @annotate(color="cyan")
-    def deploy(self, device: torch.device | None):
+    def deploy(self, device: torch.device | None, *, context: ActivationContext | None = None):
         """Deploys the backend.
 
         After deploying, the backend is ready to do inference. Deactivation permanently releases it.
 
         Args:
             device: The device to deploy the backend on.
+            context: Resources shared by the module's runners on their deployment devices.
         """
         if self.state != BackendState.CHECKPOINT_LOADED:
             raise RuntimeError(f"Cannot deploy backend {self.name}, backend should be loaded from a checkpoint")
 
         self._set_device(device)
-        with self._initialize_runner(BackendState.DEPLOYED):
+        with self._initialize_runner(BackendState.DEPLOYED, context):
             self._deploy()
 
     @annotate(color="green")
@@ -533,14 +538,18 @@ class Backend(ABC, Generic[ConfigType]):
         return logging.getLogger(f"{self.__class__.__module__}")
 
     @contextlib.contextmanager
-    def _initialize_runner(self, target_state: BackendState) -> Generator[None, None, None]:
+    def _initialize_runner(
+        self, target_state: BackendState, context: ActivationContext | None = None
+    ) -> Generator[None, None, None]:
         """Release partial runners if startup or memory cleanup fails.
 
         Public deactivate() cannot release a runner in its initial state.
 
         Args:
             target_state: State to publish only after startup and cleanup succeed.
+            context: Expose module resources only during setup, keeping existing hook signatures.
         """
+        self._activation_context = context
         try:
             with release_transient_memory():
                 yield
@@ -550,6 +559,8 @@ class Backend(ABC, Generic[ConfigType]):
             except Exception:
                 self._logger.warning("Failed to clean up partial %s", type(self).__name__, exc_info=True)
             raise
+        finally:
+            self._activation_context = None
         self.state = target_state
 
     def _clean_memory(self):

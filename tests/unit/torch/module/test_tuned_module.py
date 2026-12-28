@@ -8,7 +8,8 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-from aitune.torch.backend.backend import Backend
+from aitune.torch.backend.activation import ActivationContext
+from aitune.torch.backend.backend import Backend, BackendState, BuildMode, ExecutionMode
 from aitune.torch.backend.torch_inductor_aot_backend import TorchInductorAotBackend
 from aitune.torch.backend.torch_inductor_jit_backend import TorchInductorJitBackend
 from aitune.torch.config import AITuneConfig
@@ -16,6 +17,7 @@ from aitune.torch.module.forward_signature import ForwardSignature
 from aitune.torch.module.sample_metadata import SampleMetadata
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.module.tuned_module import TunedModule
+from tests.toy_backends import SleepBackend
 from tests.utilities.helpers import make_graph_spec
 
 
@@ -138,6 +140,107 @@ def test_equivalent_call_layouts_use_same_backend(check_graph):
     backend.infer.assert_called_with(y=2, x=1)
 
     assert backend.infer.call_count == 4
+
+
+class RunnerGroup:
+    """Make the complete set of runners visible to each member after activation."""
+
+    def __init__(self, device):
+        self.runners = []
+        self.ready = False
+
+    def finalize(self):
+        assert all(runner.state in (BackendState.ACTIVE, BackendState.DEPLOYED) for runner in self.runners)
+        self.ready = True
+        self.runners.clear()
+
+
+class CustomBackend(SleepBackend):
+    """Share a resource using the existing backend implementation hooks."""
+
+    _build_mode = BuildMode.AHEAD_OF_TIME
+    _execution_modes = frozenset({ExecutionMode.SINGLE_GPU})
+    group: RunnerGroup | None = None
+
+    def _activate(self):
+        context = self._activation_context
+        if context is None:
+            return
+        self.group = context.resource(type(self), self.device, RunnerGroup)
+        assert not self.group.ready
+        self.group.runners.append(self)
+
+    def _deploy(self):
+        self._activate()
+
+    def _deactivate(self):
+        self.group = None
+
+
+def _custom_module(state):
+    _, _, module = get_tuned_module()
+    runners = (CustomBackend(), CustomBackend())
+    for metadata, runner in zip(module.backends, runners, strict=True):
+        runner._device = torch.device("cpu")
+        runner.state = state
+        module.backends[metadata] = runner
+    return module, runners
+
+
+def test_activation_resources_are_local_to_a_module_and_activation():
+    module, (first, second) = _custom_module(BackendState.INACTIVE)
+    other, others = _custom_module(BackendState.INACTIVE)
+    module.activate()
+    other.activate()
+    original = first.group
+    assert original is not None and original.ready and second.group is original
+    assert all(runner.group is not original for runner in others)
+    module.activate()
+    assert first.group is original
+    module.deactivate()
+    module.activate()
+    assert first.group is not None and first.group is second.group and first.group is not original
+
+
+def test_checkpoint_uses_deployment_device_for_shared_resources():
+    module, (first, second) = _custom_module(BackendState.CHECKPOINT_LOADED)
+    second._device = torch.device("cuda:1")
+    module.deploy(torch.device("cpu"))
+    assert first.group is not None and first.group is second.group and first.group.ready
+
+
+def test_standalone_activation_does_not_reuse_module_resources():
+    module, (first, _) = _custom_module(BackendState.INACTIVE)
+    module.activate()
+    module.deactivate()
+    first.activate()
+    assert first.is_active and first.group is None
+
+
+def test_module_passes_same_context_to_active_and_inactive_runners():
+    first, last, module = get_tuned_module()
+    first.is_active = False
+    last.is_active = True
+    module.activate()
+    context = first.activate.call_args.kwargs["context"]
+    assert isinstance(context, ActivationContext)
+    last.activate.assert_called_once_with(context=context)
+
+
+def test_activation_resources_are_isolated_by_device_and_backend():
+    context = ActivationContext()
+    cpu = torch.device("cpu")
+    group = context.resource(CustomBackend, cpu, RunnerGroup)
+    assert group is not context.resource(SleepBackend, cpu, RunnerGroup)
+    assert group is not context.resource(CustomBackend, torch.device("cuda:1"), RunnerGroup)
+
+
+def test_finalization_failure_releases_all_deployed_runners(mocker):
+    module, runners = _custom_module(BackendState.CHECKPOINT_LOADED)
+    mocker.patch.object(RunnerGroup, "finalize", side_effect=RuntimeError("shared resource failed"))
+    with pytest.raises(RuntimeError, match="shared resource failed"):
+        module.deploy(torch.device("cpu"))
+    assert all(runner.state == BackendState.RELEASED and runner.group is None for runner in runners)
 
 
 def test_activation_failure_releases_previously_loaded_graphs():

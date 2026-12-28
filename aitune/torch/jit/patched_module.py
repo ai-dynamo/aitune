@@ -199,8 +199,7 @@ class PatchedModule:
                             module_name=current.fq_name,
                             forward_signature=recording.forward_signature,
                         )
-                        if len(backends) > 1:
-                            tuned.activate()
+                        tuned.activate()
                         current._wrapper = tuned
                         current._extra_state_info = ", ".join([backend.name for backend in backends.values()])
                     else:

@@ -94,6 +94,17 @@ AITune calls the public lifecycle methods, and the backend implements the corres
 backend from `_build()`. Give different backend configurations distinct cache keys. If rebuilding or restoring
 execution requires the original PyTorch module, declare the backend as just-in-time so AITune retains that module.
 
+AITune passes one `ActivationContext` per module to `activate(context=...)` or `deploy(device, context=...)`.
+If you override either public method, accept and forward the optional `context` keyword. The signatures
+of `_activate()` and `_deploy()` stay unchanged. These hooks can read `self._activation_context` during
+setup. Standalone calls without a context receive `None`.
+
+To share a resource, call `context.resource(type(self), self.device, ResourceType)` during setup.
+AITune constructs it with the target device and calls its `finalize()` once all runners have loaded.
+A runner still active after tuning receives `activate(context=...)` too. The base method keeps it active
+without calling `_activate()` again. Override `activate()` if an active runner needs to join a shared
+allocation. Prevent overlapping uses of shared buffers and release references in `_deactivate()`.
+
 Set `_uses_native_weights = True` only if every graph runner uses the original module's parameter storage directly.
 The default is `False`. The example above creates its own copy of the weights, so it keeps the default.
 Automatic selection checks this capability when a separate copy per graph would exceed GPU capacity.
