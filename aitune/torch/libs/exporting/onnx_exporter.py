@@ -6,6 +6,7 @@ import logging
 import threading
 from collections import defaultdict
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
 
@@ -187,7 +188,7 @@ class ONNXExporter:
         """Export the prepared adapter with the legacy ONNX tracer."""
         # Torch's annotation separates list and dict forms; our mapping can contain both.
         dynamic_axes = cast(dict[str, list[int]] | dict[str, dict[int, str]], self._create_dynamic_axes(graph_spec))
-        with _legacy_export_lock, register_legacy_symbolics():
+        with _legacy_export_lock, nullcontext() if torch.onnx.is_in_onnx_export() else register_legacy_symbolics():
             try:
                 torch.onnx.export(
                     preparation.adapter,

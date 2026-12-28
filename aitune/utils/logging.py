@@ -253,21 +253,18 @@ def log_to_file(log_file: str | Path | None, message: str, exception: Exception 
         f.write(f"Full traceback:\n{''.join(traceback.format_exception(exception))}")
 
 
+@contextlib.contextmanager
 def _redirect_low_level_output(target_fd):
-    """Redirect low-level file descriptors to target and return cleanup info."""
-    save_fds = [os.dup(1), os.dup(2)]
-    os.dup2(target_fd, 1)
-    os.dup2(target_fd, 2)
-    return save_fds
-
-
-def _restore_low_level_output(save_fds):
-    """Restore low-level file descriptors."""
-    if save_fds:
-        os.dup2(save_fds[0], 1)
-        os.dup2(save_fds[1], 2)
-        for fd in save_fds:
-            os.close(fd)
+    """Redirect both descriptors and restore any changed descriptor on exit."""
+    with contextlib.ExitStack() as cleanup:
+        saved_fds = []
+        for fd in (1, 2):
+            saved = os.dup(fd)
+            cleanup.callback(os.close, saved)
+            saved_fds.append(saved)
+            os.dup2(target_fd, fd)
+            cleanup.callback(os.dup2, saved, fd)
+        yield saved_fds
 
 
 def _console_stream(stream: TextIO, saved_fds: list[int], stack: contextlib.ExitStack) -> TextIO:
@@ -385,8 +382,7 @@ def control_output(log_file: str | Path | None = None) -> Generator[None, None, 
     with open(target, "a" if log_file else "w", encoding="utf-8", buffering=1) as output:
         sys.stdout.flush()
         sys.stderr.flush()
-        saved_fds = _redirect_low_level_output(output.fileno())
-        try:
+        with _redirect_low_level_output(output.fileno()) as saved_fds:
             with contextlib.ExitStack() as stack:
                 # Keep the streams distinct so handlers installed during a build can be
                 # rebound to the correct console stream before the temporary files close.
@@ -395,5 +391,3 @@ def control_output(log_file: str | Path | None = None) -> Generator[None, None, 
                 _redirect_logging_handlers(output, saved_fds, stack)
                 with contextlib.redirect_stdout(output), contextlib.redirect_stderr(stderr):
                     yield
-        finally:
-            _restore_low_level_output(saved_fds)

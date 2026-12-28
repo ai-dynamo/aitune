@@ -3,7 +3,8 @@
 """Tuned module."""
 
 from collections import OrderedDict
-from contextlib import ExitStack
+from collections.abc import Generator
+from contextlib import ExitStack, contextmanager
 from typing import Any
 
 import torch
@@ -117,16 +118,11 @@ class TunedModule:
 
     def activate(self):
         """Activate all graphs or release their runners if any graph fails."""
-        with ExitStack() as rollback:
-            # The last graph can still be active when reloading the first one fails.
-            for backend in self._backends.values():
-                if backend.is_active:
-                    rollback.callback(backend.deactivate)
+        with self._load_runners() as rollback:
             for backend in self._backends.values():
                 if not backend.is_active:
                     backend.activate()
                     rollback.callback(backend.deactivate)
-            rollback.pop_all()
 
     def deactivate(self):
         """Deactivates the module backends."""
@@ -151,8 +147,10 @@ class TunedModule:
 
     def deploy(self, device: torch.device | None):
         """Deploys the module backends."""
-        for backend in self._backends.values():
-            backend.deploy(device=device)
+        with self._load_runners(device) as rollback:
+            for backend in self._backends.values():
+                backend.deploy(device=device)
+                rollback.callback(backend.deactivate)
 
     @staticmethod
     def from_dict(module: torch.nn.Module, state_dict: dict):
@@ -196,3 +194,17 @@ class TunedModule:
             self.MODULE_NAME_KEY: self._module_name,
             self.FORWARD_SIGNATURE_KEY: self._forward_signature.to_dict(),
         }
+
+    @contextmanager
+    def _load_runners(self, device: torch.device | None = None) -> Generator[ExitStack, None, None]:
+        """Roll back every runner if engine loading or shared memory allocation fails."""
+        from aitune.torch.backend.tensorrt.tensorrt_backend import share_activation_memory
+
+        with ExitStack() as rollback:
+            # The last graph can still be active when reloading the first one fails.
+            for backend in self._backends.values():
+                if backend.is_active:
+                    rollback.callback(backend.deactivate)
+            with share_activation_memory(self._backends.values(), device):
+                yield rollback
+            rollback.pop_all()

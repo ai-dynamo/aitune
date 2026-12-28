@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import torch
 
-from aitune.torch.backend.tensorrt.tensorrt_runtime import execute_engine
+from aitune.torch.backend.tensorrt.tensorrt_runtime import SharedActivationMemory, execute_engine
 from aitune.torch.backend.tensorrt.torch_output_allocator import TorchOutputAllocator
 
 logger = logging.getLogger(__name__)
@@ -76,7 +76,12 @@ class TensorRTCudaGraphCache:
         return not self.capture_failed and index in self.static_profile_indices
 
     def select(
-        self, index: int, engine, stream, create_output_allocator: Callable[[Any], TorchOutputAllocator]
+        self,
+        index: int,
+        engine,
+        stream,
+        create_output_allocator: Callable[[Any], TorchOutputAllocator],
+        activation_memory: SharedActivationMemory | None = None,
     ) -> CudaGraphProfile | None:
         """Return a cached profile or None to run on the engine's base context."""
         self.active = None
@@ -85,7 +90,7 @@ class TensorRTCudaGraphCache:
         if index not in self.profiles:
             if not self._admit(index, stream):
                 return None
-            context = self._create_graph_context(index, engine, stream)
+            context = self._create_graph_context(index, engine, stream, activation_memory)
             if context is None:
                 return None
             if not context.set_optimization_profile_async(index, stream.cuda_stream):
@@ -130,10 +135,14 @@ class TensorRTCudaGraphCache:
         self._frequencies.clear()
         self._requests_since_decay = 0
 
-    def _create_graph_context(self, index: int, engine, stream):
+    def _create_graph_context(self, index: int, engine, stream, activation_memory: SharedActivationMemory | None):
         """Disable capture for this instance if TensorRT cannot allocate the extra context."""
         try:
-            context = engine.create_execution_context()
+            context = (
+                engine.create_execution_context()
+                if activation_memory is None
+                else activation_memory.create_context(engine)
+            )
         except (RuntimeError, MemoryError) as error:
             reason = str(error)
         else:

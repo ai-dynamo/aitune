@@ -18,6 +18,7 @@ from aitune.torch.backend import (
     TorchInductorJitBackend,
 )
 from aitune.torch.backend.backend import BackendState
+from aitune.torch.distributed import DistributedOutcome
 from aitune.torch.dynamic_shapes import DynamicShapes
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
@@ -263,7 +264,10 @@ def test_automatic_selection_filters_oversized_graphs(workflow, device: torch.de
 
     reference = make_mlp(device)
     weight_bytes = sum(p.numel() * p.element_size() for p in reference.parameters())
-    mocker.patch("aitune.torch.tune_strategy.resolver.coordinator").collect.return_value = [2 * weight_bytes]
+    mocker.patch("aitune.torch.tune_strategy.resolver.coordinator").collect_results.return_value = (
+        DistributedOutcome((None,)),
+        [(3, (weight_bytes, 2 * weight_bytes))],
+    )
     measured = []
 
     def measure(self, backend, *args, **kwargs):

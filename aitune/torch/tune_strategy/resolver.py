@@ -191,27 +191,52 @@ def resolve_strategy(
 
 
 def requires_native_weights(
-    module: nn.Module, strategies: Sequence[StrategyOption], graph_count: int, device: torch.device | None
+    module: nn.Module,
+    strategies: Sequence[StrategyOption],
+    graph_count: int,
+    device: torch.device | None,
+    *,
+    synchronize: bool,
 ) -> bool:
-    """Check whether per-graph copies of local parameters exceed GPU capacity on any rank."""
-    if graph_count < 2 or device is None or device.type != "cuda":
-        return False
-    if not any(isinstance(strategy, DynamicTuneStrategy) for strategy in strategies):
-        return False
+    """Check whether per-graph parameter copies exceed GPU capacity.
 
-    # TODO: Have inspection provide the graph count and weight estimate before recording.
-    # Total capacity gives an upper bound independent of other runners currently on the GPU.
-    weight_bytes = local_parameter_bytes(module)
-    capacity = torch.cuda.get_device_properties(device).total_memory
-    # Keep each shard paired with its own GPU so all ranks agree even when shard sizes differ.
-    for rank, (rank_bytes, rank_capacity) in enumerate(coordinator.collect((weight_bytes, capacity))):
+    All tuning ranks must participate even when their local estimate is absent.
+    A standalone configuration lookup uses only the calling device.
+    """
+    estimate: tuple[int, int] | None = None
+    local_error = None
+    try:
+        if (
+            graph_count >= 2
+            and device is not None
+            and device.type == "cuda"
+            and any(isinstance(strategy, DynamicTuneStrategy) for strategy in strategies)
+        ):
+            estimate = (local_parameter_bytes(module), torch.cuda.get_device_properties(device).total_memory)
+    except Exception as error:
+        if not synchronize:
+            raise
+        local_error = error
+    if synchronize:
+        outcome, ranks = coordinator.collect_results((graph_count, estimate), local_error)
+        outcome.raise_if_failed("estimate per-graph weight capacity", local_error)
+        counts = [count for count, _ in ranks]
+        if any(count != graph_count for count in counts):
+            raise RuntimeError(f"Distributed graph counts differ across ranks: {counts}")
+    else:
+        ranks = [(graph_count, estimate)]
+
+    for rank, (_, rank_estimate) in enumerate(ranks):
+        if rank_estimate is None:
+            continue
+        rank_bytes, rank_capacity = rank_estimate
         if graph_count * rank_bytes <= rank_capacity:
             continue
         logger.warning(
             "Limiting automatic selection for %s to backends that use native weights. "
-            "On rank %d, %d graphs at %.2f GiB per copy would exceed the GPU capacity of %.2f GiB.",
+            "On %s, %d graphs at %.2f GiB per copy would exceed the GPU capacity of %.2f GiB.",
             type(module).__qualname__,
-            rank,
+            f"rank {rank}" if synchronize else device,
             graph_count,
             rank_bytes / 2**30,
             rank_capacity / 2**30,

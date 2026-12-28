@@ -10,16 +10,16 @@ import torch
 from torch import nn
 
 import aitune.torch as ait
-from aitune.torch.backend import Backend, TorchTensorRTJitBackend
+from aitune.torch.backend import Backend, TensorRTBackend, TorchTensorRTJitBackend
 from aitune.torch.jit.config import JITMode
 from aitune.torch.jit.config import config as jit_config
 from aitune.torch.jit.patched_module import ModuleState, PatchedModule
 from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.tuned_module import TunedModule
 from aitune.torch.module.wrapper_module import ModuleState as AOTModuleState
-from tests.functional_ci.backends import BackendCase, with_backends
+from tests.functional_ci.backends import BackendCase, tensorrt_backend, with_backends
 from tests.functional_ci.known_failures import TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL
-from tests.functional_ci.lifecycle import assert_matches_eager, pinned_strategy
+from tests.functional_ci.lifecycle import TENSORRT_FP32, assert_matches_eager, pinned_strategy
 from tests.functional_ci.models import make_input, make_mlp
 
 
@@ -58,9 +58,46 @@ def _assert_backends(module: TunedModule, backend: Backend) -> None:
     assert all(selected is not backend for selected in backends)
 
 
+def _record_active_runners_before_build(backend: Backend, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    backend_type = type(backend)
+    build = backend_type.build
+    runners: list[Backend] = []
+    active_counts: list[int] = []
+
+    def build_graph(self, *args, **kwargs):
+        active_counts.append(sum(runner.is_active for runner in runners))
+        runner = build(self, *args, **kwargs)
+        runners.append(runner)
+        return runner
+
+    monkeypatch.setattr(backend_type, "build", build_graph)
+    return active_counts
+
+
+@pytest.mark.matrix("aot_tuning.models.multiple-graphs/tensorrt")
+def test_tensorrt_shared_memory_replay(device: torch.device):
+    """Alternate three static graphs and check outputs across replays."""
+    model = MultipleGraphsMLP(device)
+    reference = MultipleGraphsMLP(device)
+    backend = tensorrt_backend(use_cuda_graphs=True)
+    assert isinstance(model.encoder, nn.Module)
+    model.encoder = ait.Module(model.encoder, "encoder", strategy=pinned_strategy(backend))
+    value = make_input(device)
+    ait.tune(model, list(value.unbind()), batch_sizes=[value.shape[0]], device=device)
+    tuned = model.encoder.module
+    assert isinstance(tuned, TunedModule)
+    _assert_backends(tuned, backend)
+    runners = [runner for runner in tuned.backends.values() if isinstance(runner, TensorRTBackend)]
+    assert len(runners) == 3
+    assert runners[0]._activation_memory is not None
+    assert all(runner._activation_memory is runners[0]._activation_memory for runner in runners)
+    assert_matches_eager(model, reference, device, TENSORRT_FP32, batch_sizes=(value.shape[0],), seeds=(6, 7, 8))
+    assert all(runner._cuda_graphs.profiles for runner in runners)
+
+
 @pytest.mark.matrix("aot_tuning.models.multiple-graphs")
 @with_backends("base")
-def test_multiple_graphs_aot_tunning(case: BackendCase, device: torch.device, tmp_path):
+def test_multiple_graphs_aot_tunning(case: BackendCase, device: torch.device, tmp_path, monkeypatch):
     """AOT tuning makes one graph per signature of the shared child; all graphs survive save and load."""
     backend = case.factory()
     reference = MultipleGraphsMLP(device)
@@ -68,8 +105,10 @@ def test_multiple_graphs_aot_tunning(case: BackendCase, device: torch.device, tm
     assert isinstance(model.encoder, nn.Module)
     model.encoder = ait.Module(model.encoder, "encoder", strategy=pinned_strategy(backend))
     value = make_input(device)
+    active_counts = _record_active_runners_before_build(backend, monkeypatch)
     ait.tune(model, list(value.unbind(0)), batch_sizes=[value.shape[0]], device=device)
 
+    assert active_counts == [0, 0, 0]
     assert len(model.encoder.graph_specs) == 3
     assert isinstance(model.encoder.module, TunedModule)
     _assert_backends(model.encoder.module, backend)
@@ -86,6 +125,7 @@ def test_multiple_graphs_aot_tunning(case: BackendCase, device: torch.device, tm
     ait.save(model, checkpoint)
     model.encoder.deactivate()
     restored = ait.load(MultipleGraphsMLP(device, seed=1), checkpoint)
+    assert isinstance(restored, MultipleGraphsMLP)
     assert isinstance(restored.encoder, ait.Module)
     assert isinstance(restored.encoder.module, TunedModule)
     _assert_backends(restored.encoder.module, backend)
@@ -202,7 +242,7 @@ def test_multiple_graphs_jit_fallback(case: BackendCase, phase: str, device: tor
 
 @pytest.mark.matrix("jit_tuning.models.multiple-graphs")
 @with_backends("base", marks={"torch-tensorrt-jit": TORCH_TENSORRT_UNBOUNDED_RANGE_FALLBACK_XFAIL})
-def test_multiple_graphs_jit_tunning(case: BackendCase, device: torch.device):
+def test_multiple_graphs_jit_tunning(case: BackendCase, device: torch.device, monkeypatch):
     """JIT tuning records every signature, then tunes one graph per signature."""
     backend = case.factory()
     if isinstance(backend, TorchTensorRTJitBackend):
@@ -221,11 +261,13 @@ def test_multiple_graphs_jit_tunning(case: BackendCase, device: torch.device):
     with prepare_for_jit_tuning():
         model = SingleGraphsMLP(device)
 
+    active_counts = _record_active_runners_before_build(backend, monkeypatch)
     with torch.no_grad():
         for batch_size in (1, 4):
             for args in _split_input_for_multiple_graphs(make_input(device, batch_size=batch_size)):
                 model(*args)
 
+    assert active_counts == [0, 0, 0]
     (head,) = PatchedModule.heads
     assert head._name.split(" ")[0] == "SingleGraphsMLP"
     assert head._state == ModuleState.TUNED

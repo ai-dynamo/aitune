@@ -3,9 +3,11 @@
 """TensorRT Runtime module for running TensorRT engines."""
 
 import logging
+import threading
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
+import torch
 from wrapt import lazy_import
 
 from aitune.global_context import LIBRARY_LOGGING_KEY, global_context
@@ -13,7 +15,10 @@ from aitune.torch.backend.tensorrt.tensorrt_engine_info import TensorRTEngineInf
 from aitune.torch.backend.tensorrt.torch_output_allocator import TorchOutputAllocator
 from aitune.utils.monitoring import annotate
 
-trt = lazy_import("tensorrt")
+if TYPE_CHECKING:
+    import tensorrt as trt
+else:
+    trt = lazy_import("tensorrt")
 
 TRT_ENGINE_FILE_EXTENSION = ".plan"
 LOGGING_PREFIX = "[TRT]"
@@ -84,6 +89,44 @@ class PythonTRTLogger(trt.ILogger):
             self.python_logger.debug("%s %s", LOGGING_PREFIX, msg)
 
 
+class SharedActivationMemory:
+    """One fixed enqueue buffer for mutually exclusive contexts on one device."""
+
+    def __init__(self) -> None:
+        """Allocate only after every participating engine reports its size."""
+        self.lock = threading.Lock()
+        self._buffer: torch.Tensor | None = None
+
+    @staticmethod
+    def supported() -> bool:
+        """Check for the size-aware TensorRT allocation and binding APIs."""
+        return (
+            hasattr(trt.ICudaEngine, "device_memory_size_v2")
+            and hasattr(trt.IExecutionContext, "set_device_memory")
+            and hasattr(getattr(trt, "ExecutionContextAllocationStrategy", None), "USER_MANAGED")
+        )
+
+    def allocate(self, contexts: list[Any], device: torch.device) -> None:
+        """Bind all base contexts before inference so capture never sees a moving pointer."""
+        size = max(1, *(context.engine.device_memory_size_v2 for context in contexts))
+        # TensorRT requires a 256-byte aligned address, including with custom PyTorch allocators.
+        storage = torch.empty(size + 255, dtype=torch.uint8, device=device)
+        offset = -storage.data_ptr() % 256
+        self._buffer = storage.narrow(0, offset, size)
+        for context in contexts:
+            context.set_device_memory(self._buffer.data_ptr(), size)
+        logger.info(
+            "Sharing %d bytes of TensorRT activation memory across %d graphs on %s", size, len(contexts), device
+        )
+
+    def create_context(self, engine: Any) -> Any:
+        """Base contexts are bound together. Later CUDA graph contexts reuse their allocation."""
+        context = engine.create_execution_context(trt.ExecutionContextAllocationStrategy.USER_MANAGED)
+        if context is not None and self._buffer is not None:
+            context.set_device_memory(self._buffer.data_ptr(), self._buffer.numel())
+        return context
+
+
 class TensorRTRuntime:
     """Class for running TensorRT engines."""
 
@@ -132,11 +175,14 @@ class TensorRTRuntime:
                 logger.debug("Failed to load TensorRT engine: %s", e)
                 raise e
 
-    def create_execution_context(self, engine_bytes: bytes) -> tuple[Any, dict, list, list, TensorRTEngineInfo]:
+    def create_execution_context(
+        self, engine_bytes: bytes, *, activation_memory: SharedActivationMemory | None = None
+    ) -> tuple[Any, dict, list, list, TensorRTEngineInfo]:
         """Create an execution context from a serialized engine.
 
         Args:
             engine_bytes: Serialized TensorRT engine
+            activation_memory: Module allocation shared by multiple TensorRT graphs.
 
         Returns:
             Tuple containing (context, io_tensors, input_names, output_names, engine_info)
@@ -159,7 +205,11 @@ class TensorRTRuntime:
                     raise RuntimeError("Failed to deserialize engine")
 
                 # Create execution context
-                context = engine.create_execution_context()
+                context = (
+                    engine.create_execution_context()
+                    if activation_memory is None
+                    else activation_memory.create_context(engine)
+                )
                 if not context:
                     raise RuntimeError("Failed to create execution context")
 

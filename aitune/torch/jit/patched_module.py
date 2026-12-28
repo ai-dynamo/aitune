@@ -6,6 +6,7 @@ import hashlib
 import logging
 import random
 from collections import Counter, OrderedDict, deque
+from contextlib import ExitStack
 from enum import Enum
 from pathlib import Path
 from time import perf_counter
@@ -37,6 +38,7 @@ from aitune.torch.tune_data.reporting import (
     report_tune_run_end,
 )
 from aitune.torch.tune_strategy.mixin import FindMaxBatchSizeMixin
+from aitune.torch.tune_strategy.resolver import materialize_strategy, requires_native_weights
 from aitune.torch.tune_strategy.tune_strategy import TuneStrategy
 from aitune.torch.utils.graph_break_detector import GraphBreakDetector
 from aitune.torch.utils.memory import release_failed_tuning_memory
@@ -164,10 +166,11 @@ class PatchedModule:
             if module has already defined strategy/strategies those will take precedence over the provided one.
         """
         PatchedModule.attempted_tuning = True
-        self._set_original_forward_for_hierarchy()
-        device = resolve_tuning_device(config.device, self.__wrapped__)
-        if self._should_report_inspection():
-            report_inspection_details(self.inspection_subtree_reports(), replace=False)
+        with coordinator.raise_if_any_rank_fails("Validating JIT tuning inputs"):
+            self._set_original_forward_for_hierarchy()
+            device = resolve_tuning_device(config.device, self.__wrapped__)
+            if self._should_report_inspection():
+                report_inspection_details(self.inspection_subtree_reports(), replace=False)
 
         todo = [self]
         while todo:
@@ -177,15 +180,18 @@ class PatchedModule:
             try:
                 with (
                     coordinator.raise_if_any_rank_fails(f"JIT tuning for {current.fq_name}"),
-                    report_module_tune(
-                        module_name=current.__wrapped__.__class__.__name__,
-                        num_parameters=count_parameters(current.__wrapped__),
-                        module_id=current._id,
-                    ),
+                    ExitStack() as stack,
                 ):
-                    strategy = _build_strategy(
-                        current.__wrapped__, graph_count=len(recording.graph_specs), device=device
-                    )
+                    with coordinator.raise_if_any_rank_fails("Validating JIT graph strategies"):
+                        stack.enter_context(
+                            report_module_tune(
+                                module_name=current.__wrapped__.__class__.__name__,
+                                num_parameters=count_parameters(current.__wrapped__),
+                                module_id=current._id,
+                            )
+                        )
+                        graph_count = len(recording.graph_specs)
+                    strategy = _build_strategy(current.__wrapped__, graph_count=graph_count, device=device)
                     backends = self._tune_recorded_graphs(strategy, current, recording, device)
                     if backends:
                         tuned = TunedModule(
@@ -275,20 +281,28 @@ class PatchedModule:
         backends: OrderedDict[SampleMetadata, Backend] = OrderedDict()
         graph_specs = recording.graph_specs
         for index, graph_spec in enumerate(graph_specs, start=1):
-            cache_dir = module._create_graph_cache_dir(graph_spec.name)
-            samples = recording.samples_for_graph_spec(graph_spec)
-            try:
+            with coordinator.raise_if_any_rank_fails(f"Tuning graph {index}"), ExitStack() as stack:
+                # Graph break detection and tuning both require all peers to finish local setup.
+                with coordinator.raise_if_any_rank_fails(f"Preparing graph {index}"):
+                    cache_dir = module._create_graph_cache_dir(graph_spec.name)
+                    samples = recording.samples_for_graph_spec(graph_spec)
+                    stack.callback(samples.evict_page_cache)
+                    graph_result = (
+                        {} if config.dry_run else stack.enter_context(report_graph_tune(graph_spec, strategy))
+                    )
                 if config.dry_run:
                     self._simulate_dry_run(strategy, module, graph_spec, samples, device, cache_dir)
                     continue
-                with global_context:
-                    global_context.set(MODULE_CONTEXT_KEY, module.fq_name)
-                    backend = self._tune(strategy, module, graph_spec, samples, device, cache_dir)
+                try:
+                    with global_context:
+                        global_context.set(MODULE_CONTEXT_KEY, module.fq_name)
+                        backend = self._tune(strategy, module, graph_spec, samples, device, cache_dir)
+                    graph_result["selected_backend"] = backend.describe()
+                finally:
+                    graph_result["strategy_results"] = strategy.backend_results
                 backends[graph_spec.input_spec] = backend
                 if index < len(graph_specs):
                     backend.deactivate()
-            finally:
-                samples.evict_page_cache()
         return backends
 
     def _module_dtypes(self) -> list[str]:
@@ -341,23 +355,15 @@ class PatchedModule:
         cache_dir: Path,
     ):
         """Tune the module with optional graph break detection and timing."""
-        with report_graph_tune(graph_spec, strategy) as graph_result:
-            try:
-                if config.detect_graph_breaks:
-                    with coordinator.raise_if_any_rank_fails(
-                        "Graph break detection",
-                        error_type=GraphBreakException,
-                    ):
-                        self._throw_if_has_graph_break(module, samples)
+        if config.detect_graph_breaks:
+            with coordinator.raise_if_any_rank_fails("Graph break detection", error_type=GraphBreakException):
+                self._throw_if_has_graph_break(module, samples)
 
-                start = perf_counter()
-                backend = strategy.tune(module.__wrapped__, module._name, graph_spec, samples, device, cache_dir)
-                duration = perf_counter() - start
-                _to_hist(f"Tuning {module._name} took {duration:.2f}s")
-                graph_result["selected_backend"] = backend.describe()
-                return backend
-            finally:
-                graph_result["strategy_results"] = strategy.backend_results
+        start = perf_counter()
+        backend = strategy.tune(module.__wrapped__, module._name, graph_spec, samples, device, cache_dir)
+        duration = perf_counter() - start
+        _to_hist(f"Tuning {module._name} took {duration:.2f}s")
+        return backend
 
     def _should_be_skipped(self):
         """Check if the module should be skipped.
@@ -822,9 +828,10 @@ def _build_strategy(
     Find-max-batch-size profiling is disabled because in JIT we cannot run the original
     module separately; the strategy must work from the recorded samples alone.
     """
-    strategy = config.resolve_strategy(module, graph_count=graph_count, device=device).clone()
-
-    if isinstance(strategy, FindMaxBatchSizeMixin):
-        strategy.enable_find_max_batch_size(False)
+    native_weights_only = requires_native_weights(module, [config.strategy], graph_count, device, synchronize=True)
+    with coordinator.raise_if_any_rank_fails("Preparing JIT strategy"):
+        strategy = materialize_strategy(config.strategy, module, native_weights_only=native_weights_only).clone()
+        if isinstance(strategy, FindMaxBatchSizeMixin):
+            strategy.enable_find_max_batch_size(False)
 
     return strategy

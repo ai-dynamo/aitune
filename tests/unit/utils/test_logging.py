@@ -200,3 +200,36 @@ def test_control_output_restores_descriptors_when_handler_cleanup_fails(tmp_path
 
     descriptors_after = [os.fstat(fd) for fd in (1, 2)]
     assert [(s.st_dev, s.st_ino) for s in descriptors_after] == [(s.st_dev, s.st_ino) for s in descriptors_before]
+
+
+@pytest.mark.parametrize("operation", ["dup", "dup2"])
+def test_control_output_rolls_back_partial_descriptor_setup(tmp_path, monkeypatch, operation):
+    dup = os.dup
+    dup2 = os.dup2
+    saved_fds = []
+    descriptors = [os.fstat(fd) for fd in (1, 2)]
+
+    def save(fd):
+        if operation == "dup" and fd == 2:
+            raise OSError("descriptor setup failed")
+        result = dup(fd)
+        saved_fds.append(result)
+        return result
+
+    def redirect(source, target):
+        if target == 2:
+            raise OSError("descriptor setup failed")
+        return dup2(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "dup", save)
+        if operation == "dup2":
+            patch.setattr(os, "dup2", redirect)
+        with pytest.raises(OSError, match="descriptor setup failed"), control_output(tmp_path / "capture.log"):
+            pytest.fail("Capture must not start after descriptor setup fails")
+
+    assert [os.fstat(fd) for fd in (1, 2)] == descriptors
+    assert saved_fds
+    for fd in saved_fds:
+        with pytest.raises(OSError):
+            os.fstat(fd)

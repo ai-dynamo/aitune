@@ -13,6 +13,7 @@ import torch
 
 from aitune.torch.backend import Backend
 from aitune.torch.backend.backend import DummyBackend
+from aitune.torch.distributed import DistributedOutcome, coordinator
 from aitune.torch.jit.config import JITMode, config
 from aitune.torch.jit.patched_module import (
     PRINT_HIERARCHY_HEADER,
@@ -25,6 +26,7 @@ from aitune.torch.jit.patcher import prepare_for_jit_tuning
 from aitune.torch.module.sample_store import SampleStore
 from aitune.torch.tune_data.reporting import report_tune_run_end
 from aitune.torch.tune_strategy.first_wins_strategy import FirstWinsStrategy
+from aitune.torch.tune_strategy.resolver import DynamicTuneStrategy
 from aitune.torch.tune_strategy.tune_strategy import DummyTuneStrategy, TuneStrategy
 from aitune.utils.disk_space import DiskSpaceError
 from tests.toy_models.torch_models import OUTPUT_SIZE, ToyComplexPipeline
@@ -113,6 +115,44 @@ def test_jit_dry_run_failure(mock_trt_backend, torch_device):
     PatchedModule.print_hierarchy(sink=sink.write)
     assert PRINT_HIERARCHY_HEADER in sink.output[0]
     assert re.match(r".*ToyTorchModel.*state=eager.*(no better tuned version).*call_count=1", sink.output[1])
+
+
+def test_remote_graph_cache_failure_stops_jit_before_tuning(monkeypatch, tmp_path):
+    """A peer that cannot prepare its graph must cause eager fallback before the first trial."""
+    config.device = torch.device("cpu")
+    config.cache_dir = tmp_path
+    config.batch_axis_required = False
+    config.dry_run = True
+    config.dry_run_failure_probability = 0.0
+    prepared = False
+    create_cache = PatchedModule._create_graph_cache_dir
+    outcome = coordinator.outcome
+
+    def prepare_cache(module, name):
+        """Record when local graph setup succeeds."""
+        nonlocal prepared
+        path = create_cache(module, name)
+        prepared = True
+        return path
+
+    def peer_failure(error):
+        """Simulate a peer with a read-only cache at the next collective."""
+        nonlocal prepared
+        if prepared:
+            prepared = False
+            return DistributedOutcome((None, "PermissionError"))
+        return outcome(error)
+
+    monkeypatch.setattr(PatchedModule, "_create_graph_cache_dir", prepare_cache)
+    monkeypatch.setattr(coordinator, "outcome", peer_failure)
+    with prepare_for_jit_tuning():
+        model = torch.nn.Linear(4, 4)
+    value = torch.ones(1, 4)
+    expected = model(value)
+    (head,) = PatchedModule.heads
+    assert head._state == ModuleState.EAGER
+    assert "Preparing graph" in (head.cache_dir / "error.log").read_text()
+    torch.testing.assert_close(model(value), expected)
 
 
 def test_jit_eager_records_inspection_details_for_tuned_module_subtree(mocker, tmp_path):
@@ -284,17 +324,19 @@ def test_jit_strategy_resolution_failure_falls_back_and_tunes_child(mocker, tmp_
         def forward(self, x):
             return self.child(x)
 
-    def resolve_for_module(module, *, graph_count, device):
-        if isinstance(module, ParentWithChild):
-            raise RuntimeError("No default backends support parent")
-        return DummyTuneStrategy()
+    class ChildOnlyStrategy(DynamicTuneStrategy):
+        def materialize(self, module):
+            """Reject the parent during resolution and allow its child."""
+            if isinstance(module, ParentWithChild):
+                raise RuntimeError("No default backends support parent")
+            return DummyTuneStrategy()
 
     config.mode = JITMode.TUNE_EAGER
     config.device = torch.device("cpu")
     config.detect_graph_breaks = False
     config.max_depth_level = 2
     config.cache_dir = tmp_path / "jit-cache"
-    resolve_strategy = mocker.patch.object(config, "resolve_strategy", side_effect=resolve_for_module)
+    config.strategy = ChildOnlyStrategy(objective="throughput")
     mocker.patch("aitune.torch.jit.patched_module.offload_after_tuning")
 
     with prepare_for_jit_tuning():
@@ -306,9 +348,6 @@ def test_jit_strategy_resolution_failure_falls_back_and_tunes_child(mocker, tmp_
     child = parent._children[0]
     assert parent._state == ModuleState.EAGER
     assert child._state == ModuleState.TUNED
-    assert resolve_strategy.call_count == 2
-    assert isinstance(resolve_strategy.call_args_list[0].args[0], ParentWithChild)
-    assert isinstance(resolve_strategy.call_args_list[1].args[0], torch.nn.Linear)
     assert "No default backends support parent" in next(config.cache_dir.glob("*/error.log")).read_text()
 
 

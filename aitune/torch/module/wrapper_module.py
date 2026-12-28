@@ -4,6 +4,7 @@
 
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import ExitStack
 from enum import Enum
 from logging import getLogger
 from pathlib import Path
@@ -347,49 +348,54 @@ class Module(wrapt.CallableObjectProxy):
         Note:
             if module has already defined strategy/strategies those will take precedence over the provided one.
         """
-        if self._self_state == ModuleState.TUNED:
-            raise ValueError(f"Module: '{self._self_name}' has already been tuned. Reset it to do it again.")
-        if self._self_state == ModuleState.INIT or self._self_state == ModuleState.PASSTHROUGH:
-            raise ValueError(f"Module: '{self._self_name}' has not recorded any samples. Cannot tune it.")
+        with ExitStack() as stack:
+            with coordinator.raise_if_any_rank_fails("Validating module tuning inputs"):
+                if self._self_state == ModuleState.TUNED:
+                    raise ValueError(f"Module: '{self._self_name}' has already been tuned. Reset it to do it again.")
+                if self._self_state in (ModuleState.INIT, ModuleState.PASSTHROUGH):
+                    raise ValueError(f"Module: '{self._self_name}' has not recorded any samples. Cannot tune it.")
 
-        with report_module_tune(
-            module_name=self._self_name,
-            num_parameters=count_parameters(self.__wrapped__),
-        ):
-            device = resolve_tuning_device(device, self.__wrapped__)
-
-            recording = cast(RecordingModule, self._self_wrapper)
-            recording.validate_dynamic_shape_paths_recorded()
+                stack.enter_context(
+                    report_module_tune(
+                        module_name=self._self_name,
+                        num_parameters=count_parameters(self.__wrapped__),
+                    )
+                )
+                device = resolve_tuning_device(device, self.__wrapped__)
+                recording = cast(RecordingModule, self._self_wrapper)
+                recording.validate_dynamic_shape_paths_recorded()
+                graph_specs = recording.graph_specs
             backends: OrderedDict[SampleMetadata, Backend] = OrderedDict()
-            graph_specs = recording.graph_specs
             strategies = self._get_strategies_for_graph_specs(strategy, graph_specs, dry_run, device=device)
 
             for index, (strategy, graph_spec) in enumerate(zip(strategies, graph_specs, strict=True), start=1):
-                cache_dir = self._create_graph_cache_dir(graph_spec)
-                samples = recording.samples_for_graph_spec(graph_spec)
-
-                try:
-                    strategy._configure_for_module(self.__wrapped__)
+                with coordinator.raise_if_any_rank_fails(f"Tuning graph {index}"), ExitStack() as graph_stack:
+                    # No rank may enter the strategy's collectives if a peer failed local setup.
+                    with coordinator.raise_if_any_rank_fails(f"Preparing graph {index}"):
+                        cache_dir = self._create_graph_cache_dir(graph_spec)
+                        samples = recording.samples_for_graph_spec(graph_spec)
+                        graph_stack.callback(samples.evict_page_cache)
+                        strategy._configure_for_module(self.__wrapped__)
+                        graph_result = (
+                            {} if dry_run else graph_stack.enter_context(report_graph_tune(graph_spec, strategy))
+                        )
                     if dry_run:
                         strategy.tune_dry_run(self.__wrapped__, self._self_name, graph_spec, samples, device, cache_dir)
                         continue
 
-                    with report_graph_tune(graph_spec, strategy) as graph_result:
-                        try:
-                            self._restore_original_forward()
-                            backend = strategy.tune(
-                                self.__wrapped__, self._self_name, graph_spec, samples, device, cache_dir
-                            )
-                            self._handle_backend_added_hooks()
-                            backends[graph_spec.input_spec] = backend
-                            graph_result["selected_backend"] = backend.describe()
-                        finally:
-                            self._proxy_forward()
-                            graph_result["strategy_results"] = strategy.backend_results
+                    try:
+                        self._restore_original_forward()
+                        backend = strategy.tune(
+                            self.__wrapped__, self._self_name, graph_spec, samples, device, cache_dir
+                        )
+                        self._handle_backend_added_hooks()
+                        backends[graph_spec.input_spec] = backend
+                        graph_result["selected_backend"] = backend.describe()
+                    finally:
+                        self._proxy_forward()
+                        graph_result["strategy_results"] = strategy.backend_results
                     if index < len(graph_specs):
                         backend.deactivate()
-                finally:
-                    samples.evict_page_cache()
 
             if not dry_run:
                 tuned = TunedModule(
@@ -566,6 +572,23 @@ class Module(wrapt.CallableObjectProxy):
         Module level strategies (list/dict) take precedence over provided strategy.
         The function checks if there is sufficient strategies (list/dict).
         """
+        with coordinator.raise_if_any_rank_fails("Validating graph strategies"):
+            options = self._get_strategy_options(strategy, graph_specs, dry_run)
+
+        native_weights_only = requires_native_weights(
+            self.__wrapped__, options, len(graph_specs), device, synchronize=True
+        )
+        with coordinator.raise_if_any_rank_fails("Resolving graph strategies"):
+            strategies = [
+                materialize_strategy(option, self.__wrapped__, native_weights_only=native_weights_only)
+                for option in options
+            ]
+        return strategies
+
+    def _get_strategy_options(
+        self, strategy: StrategyOption | None, graph_specs: list[GraphSpec], dry_run: bool
+    ) -> StrategyList:
+        """Validate local overrides before any rank enters the weight capacity check."""
         if strategy is not None:
             options: StrategyList = [strategy] * len(graph_specs)
         elif self._self_strategy_list:
@@ -596,11 +619,7 @@ class Module(wrapt.CallableObjectProxy):
         else:
             raise RuntimeError("No strategy provided. Cannot tune module.")
 
-        native_weights_only = requires_native_weights(self.__wrapped__, options, len(graph_specs), device)
-        return [
-            materialize_strategy(option, self.__wrapped__, native_weights_only=native_weights_only)
-            for option in options
-        ]
+        return options
 
 
 def get_object_name(obj: Any) -> str:

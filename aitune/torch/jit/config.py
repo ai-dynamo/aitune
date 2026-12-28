@@ -64,8 +64,9 @@ class Config:
     def resolve_strategy(
         self, module: nn.Module, *, graph_count: int = 1, device: torch.device | None = None
     ) -> "TuneStrategy":
-        """Return the tune strategy to use for JIT tuning.
+        """Resolve the JIT strategy locally without synchronizing with other ranks.
 
+        During tuning, all ranks also check that the weights fit on every device.
         When ``strategy`` is set explicitly it is returned as-is. Otherwise the dynamic
         resolver selects JIT backends from the module's execution properties and builds a
         ``MaxThroughputStrategy``.
@@ -77,7 +78,7 @@ class Config:
         """
         from aitune.torch.tune_strategy.resolver import materialize_strategy, requires_native_weights
 
-        native_weights_only = requires_native_weights(module, [self.strategy], graph_count, device)
+        native_weights_only = requires_native_weights(module, [self.strategy], graph_count, device, synchronize=False)
         return materialize_strategy(self.strategy, module, native_weights_only=native_weights_only)
 
     def reset_to_defaults(self) -> None:

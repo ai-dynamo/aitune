@@ -8,7 +8,7 @@ import gc
 import logging
 import os
 import traceback
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 
 import torch
 
@@ -35,9 +35,7 @@ def release_failed_tuning_memory(error: BaseException | None) -> None:
     Args:
         error: Local tuning failure, or None if only another rank failed.
     """
-    with release_transient_memory(release_host=True):
-        if error is not None:
-            _clear_traceback_frames(error)
+    _release_memory(release_host=True, primary_error=error, recovering=True)
 
 
 def gc_collect() -> None:
@@ -55,20 +53,51 @@ def release_transient_memory(*, release_host: bool = False) -> Generator[None, N
     """
     try:
         yield
-    except Exception as error:
-        # Clear completed export frames before collection. For other operations
-        # keep locals for debugging until tuning handles the failure.
-        if release_host:
-            _clear_traceback_frames(error)
+    except BaseException as error:
+        _release_memory(release_host=release_host, primary_error=error, recovering=True)
         raise
-    finally:
-        if release_host:
-            cpu_cleanup()
-        else:
-            gc_collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+    else:
+        _release_memory(release_host=release_host)
+
+
+def sample_memory() -> None:
+    """Keep optional hardware diagnostics from interrupting tuning or recovery."""
+    try:
         get_default_collector().sample_now()
+    except Exception:
+        logger.warning("Could not sample memory after cleanup", exc_info=True)
+
+
+def _release_memory(
+    *, release_host: bool, primary_error: BaseException | None = None, recovering: bool = False
+) -> None:
+    """Run all cleanup steps, preserving the original failure during recovery."""
+    steps: list[Callable[[], None]] = []
+    if release_host and primary_error is not None:
+        steps.append(lambda: _clear_traceback_frames(primary_error))
+    steps.extend((cpu_cleanup if release_host else gc_collect, _empty_cuda_cache))
+    first_error: Exception | None = None
+    for cleanup in steps:
+        try:
+            cleanup()
+        except Exception as error:
+            if recovering:
+                if primary_error is not None:
+                    primary_error.add_note(f"Memory cleanup failed: {error}")
+                logger.warning("Could not complete a memory cleanup step", exc_info=True)
+            elif first_error is None:
+                first_error = error
+            else:
+                first_error.add_note(f"Additional memory cleanup failure: {error}")
+    sample_memory()
+    if first_error is not None:
+        raise first_error
+
+
+def _empty_cuda_cache() -> None:
+    """Release unused CUDA allocator blocks if CUDA is available."""
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def cleanup_memory() -> None:

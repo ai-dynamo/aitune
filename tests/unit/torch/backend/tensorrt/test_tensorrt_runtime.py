@@ -2,13 +2,22 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for TensorRTRuntime."""
 
+import weakref
+from collections import OrderedDict
+
 import pytest
 import torch
 
+from aitune.torch.backend import TensorRTBackend
+from aitune.torch.backend.backend import Backend, BackendState
 from aitune.torch.backend.tensorrt.tensorrt_engine_info import TensorRTEngineInfo
 from aitune.torch.backend.tensorrt.tensorrt_runtime import (
+    SharedActivationMemory,
     TensorRTRuntime,
 )
+from aitune.torch.module.forward_signature import ForwardSignature
+from aitune.torch.module.sample_metadata import SampleMetadata
+from aitune.torch.module.tuned_module import TunedModule
 
 
 @pytest.fixture
@@ -53,6 +62,114 @@ def mock_trt(mocker):
     mock_context.get_tensor_shape.return_value = [1, 3, 224, 224]  # Example shape
 
     return mock_trt, mock_engine, mock_context
+
+
+@pytest.fixture
+def decoder(mock_trt, mocker):
+    """Load two real backend runners against CPU stand-ins for TensorRT engines."""
+    trt, _, _ = mock_trt
+    engines = [mocker.MagicMock(device_memory_size_v2=size, num_io_tensors=0) for size in (512, 2048)]
+    for engine in engines:
+        engine.create_execution_context.side_effect = lambda *args, engine=engine: mocker.MagicMock(engine=engine)
+    trt.Runtime.return_value.deserialize_cuda_engine.side_effect = engines
+    mocker.patch("aitune.torch.backend.tensorrt.tensorrt_runtime.TensorRTEngineInfo")
+    mocker.patch("aitune.torch.backend.tensorrt.tensorrt_backend.cuda_set_device")
+    mocker.patch("torch.cuda.device")
+    mocker.patch("torch.cuda.current_stream")
+    mocker.patch("torch.cuda.Stream", side_effect=lambda: mocker.Mock())
+    mocker.patch("torch.cuda.Event")
+    mocker.patch.object(TensorRTRuntime, "load_engine", return_value=b"plan")
+    mocker.patch.object(TensorRTBackend, "_load_trt_optimization_profiles", return_value=[])
+    mocker.patch.object(TensorRTBackend, "_create_output_allocator")
+    signature = ForwardSignature.from_callable(lambda x: x)
+    backends: OrderedDict[SampleMetadata, Backend] = OrderedDict()
+    for value in (1, 2):
+        backend = TensorRTBackend()
+        backend.state = BackendState.INACTIVE
+        backend._device = torch.device("cpu")
+        backend._engine_artifact = backend._trt_optimization_profiles_artifact = mocker.Mock()
+        backends[SampleMetadata.from_inputs(signature.normalize((value,), {}).arguments, strict=True)] = backend
+    return TunedModule(backends, "decoder", signature)
+
+
+def test_module_shares_largest_buffer_with_captured_profiles(decoder, mock_trt):
+    """The base contexts and later CUDA graph contexts must see the same stable address."""
+    trt, _, _ = mock_trt
+    decoder.activate()
+    first, second = decoder.backends.values()
+    pointer, size = first._base_context.set_device_memory.call_args.args
+    assert pointer % 256 == 0
+    assert size == 2048
+    for backend in (first, second):
+        backend._base_context.engine.create_execution_context.assert_called_once_with(
+            trt.ExecutionContextAllocationStrategy.USER_MANAGED
+        )
+        backend._base_context.set_device_memory.assert_called_once_with(pointer, size)
+    first._cuda_graphs.static_profile_indices.add(0)
+    first._set_optimization_profiles({"x": torch.ones(1)})
+    assert first._context is not first._base_context
+    first._context.set_device_memory.assert_called_once_with(pointer, size)
+    memory = weakref.ref(first._activation_memory)
+    first.deactivate()
+    assert memory() is not None
+    decoder.deactivate()
+    assert memory() is None
+
+
+def test_last_tuned_engine_joins_without_reloading_or_changing_config(decoder):
+    first, last = decoder.backends.values()
+    last.activate()
+    original = last._base_context
+    config = last._config.to_dict()
+    decoder.activate()
+    assert last._config.to_dict() == config
+    assert last._base_context is not original
+    assert last._base_context.engine is original.engine
+    assert last._base_context.set_device_memory.call_args == first._base_context.set_device_memory.call_args
+    last._base_context.set_device_memory.assert_called_once()
+
+
+def test_single_engine_keeps_private_context(decoder):
+    decoder.backends.popitem()
+    decoder.activate()
+    (runner,) = decoder.backends.values()
+    runner._base_context.engine.create_execution_context.assert_called_once_with()
+    runner._base_context.set_device_memory.assert_not_called()
+
+
+def test_shared_allocation_failure_rolls_back_all_graphs(decoder, mocker):
+    mocker.patch.object(SharedActivationMemory, "allocate", side_effect=torch.OutOfMemoryError("decoder activations"))
+    with pytest.raises(torch.OutOfMemoryError, match="decoder activations"):
+        decoder.activate()
+    assert all(backend.state == BackendState.INACTIVE for backend in decoder.backends.values())
+
+
+def test_legacy_bindings_keep_independent_contexts(decoder, mock_trt):
+    trt, _, _ = mock_trt
+    del trt.IExecutionContext.set_device_memory
+    decoder.activate()
+    for backend in decoder.backends.values():
+        backend._base_context.engine.create_execution_context.assert_called_once_with()
+        backend._base_context.set_device_memory.assert_not_called()
+
+
+def test_shared_buffer_is_exclusive_through_stream_completion(decoder, mocker):
+    decoder.activate()
+    first, second = decoder.backends.values()
+    mocker.patch("torch.cuda.stream")
+    first._graph_spec = mocker.Mock()
+    first._cuda_graphs.clear()
+    mocker.patch.object(first, "_prepare_inputs", return_value={"x": torch.ones(1)})
+    mocker.patch.object(first, "_set_input_tensors")
+    mocker.patch.object(first, "_prepare_outputs_for_return")
+
+    def synchronize():
+        assert not second._activation_memory.lock.acquire(blocking=False)
+
+    first._cuda_stream.synchronize.side_effect = synchronize
+    first.infer()
+    first._cuda_stream.synchronize.assert_called_once()
+    assert not second._activation_memory.lock.locked()
 
 
 def test_create_execution_context(mock_trt, mocker):

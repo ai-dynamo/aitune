@@ -16,9 +16,8 @@ from aitune.global_context import MODULE_CONTEXT_KEY, global_context
 from aitune.torch.distributed import has_distributed_placement
 from aitune.torch.module.locator import Locator
 from aitune.torch.module.onnx_module import OnnxModule
-from aitune.torch.utils.memory import cleanup_memory, cpu_cleanup
+from aitune.torch.utils.memory import cleanup_memory, cpu_cleanup, sample_memory
 from aitune.utils.monitoring import annotate
-from aitune.utils.monitoring.setup_hardware_metrics import get_default_collector
 
 if TYPE_CHECKING:
     from aitune.torch.backend.backend import Backend
@@ -98,7 +97,7 @@ def move_module_to_device(module: nn.Module, device: str | torch.device) -> None
     # Module.to uses blocking transfers by default. No device-wide barrier is needed.
     with annotate("Releasing CPU memory after transfer"):
         cpu_cleanup()
-        get_default_collector().sample_now()
+        sample_memory()
 
 
 def move_tensors_to_device(value: Any, device: str | torch.device) -> Any:
@@ -176,17 +175,16 @@ def offload(model: nn.Module, device: str | torch.device = "meta") -> None:
         model: Model to offload, including any nested ONNX Runtime sessions.
         device: Device to offload to. ONNX modules use CPU for meta.
     """
-    name = global_context.get(MODULE_CONTEXT_KEY) or type(model).__name__
     if has_distributed_placement(model):
-        logger.info("Skipping offload of %s to %s because the application manages distributed placement", name, device)
         return
 
     with annotate("Offloading module"):
-        # Keep only device identifiers so diagnostics do not retain the original CUDA storage.
+        # Retaining tensor references here would keep the original CUDA storage alive.
         sources: set[torch.device] = set()
-        if logger.isEnabledFor(logging.WARNING):
+        if logger.isEnabledFor(logging.INFO):
             sources = {t.device for t in chain(model.parameters(), model.buffers()) if t.is_cuda}
-        before = {source: _log_offload_memory("Before", model, name, source, device) for source in sources}
+        for source in sources:
+            _log_offload_memory("Before", model, source, device)
 
         kept = {id(t) for t in (*model.parameters(), *model.buffers()) if is_kept_on_device(t)}
         if kept:
@@ -204,20 +202,8 @@ def offload(model: nn.Module, device: str | torch.device = "meta") -> None:
                     module.offload(device)
             cleanup_memory()
 
-        for source, previous in before.items():
-            current = _log_offload_memory("After", model, name, source, device)
-            if previous is None or current is None:
-                continue
-            old_parameters, old_allocated = previous
-            parameters, allocated = current
-            if parameters < old_parameters and allocated >= old_allocated:
-                logger.warning(
-                    "Offloaded %.3f GiB of %s parameters from %s but PyTorch allocated memory did not decrease. "
-                    "Check for tensors retaining the original storage or concurrent allocations.",
-                    (old_parameters - parameters) / 2**30,
-                    name,
-                    source,
-                )
+        for source in sources:
+            _log_offload_memory("After", model, source, device)
 
 
 def offload_before_activation(model: nn.Module, backend: "Backend") -> None:
@@ -234,9 +220,7 @@ def offload_before_activation(model: nn.Module, backend: "Backend") -> None:
 
     if backend.build_mode != BuildMode.AHEAD_OF_TIME:
         return
-    if not any(parameter.is_cuda for parameter in model.parameters()):
-        name = global_context.get(MODULE_CONTEXT_KEY) or type(model).__name__
-        logger.info("Skipping offload of %s before activation because it has no CUDA parameters", name)
+    if not any(tensor.is_cuda for tensor in chain(model.parameters(), model.buffers())):
         return
     offload(model, device="cpu")
 
@@ -263,41 +247,37 @@ def get_default_backend_for_module(module: nn.Module) -> "Backend":
     return ONNXRuntimeBackend() if isinstance(module, OnnxModule) else TorchEagerBackend()
 
 
-def _log_offload_memory(
-    phase: str, model: nn.Module, name: str, source: torch.device, target: str | torch.device
-) -> tuple[int, int] | None:
-    """Compare module parameters, PyTorch allocator usage and device-wide free memory.
+def _log_offload_memory(phase: str, model: nn.Module, source: torch.device, target: str | torch.device) -> None:
+    """Report module state separately from process and device memory.
 
     Args:
-        phase: Whether this sample precedes or follows the transfer and cleanup.
+        phase: Before the transfer or after cleanup.
         model: Module being offloaded.
-        name: Module name in the tuning workflow.
         source: Original CUDA device, also sampled after the move.
         target: Requested offload destination.
-
-    Returns:
-        Parameter and PyTorch allocation sizes in bytes, or None if the query failed.
     """
+    name = global_context.get(MODULE_CONTEXT_KEY) or type(model).__name__
     try:
         parameters = sum(p.numel() * p.element_size() for p in model.parameters() if p.device == source)
+        buffers = sum(b.numel() * b.element_size() for b in model.buffers() if b.device == source)
         allocated = torch.cuda.memory_allocated(source)
         reserved = torch.cuda.memory_reserved(source)
         free, _ = torch.cuda.mem_get_info(source)
     except RuntimeError as error:
         logger.warning("%s offloading %s to %s, could not read memory on %s (%s)", phase, name, target, source, error)
-        return None
+        return
 
     gib = 1024**3
     logger.info(
-        "%s offloading %s to %s (source %s), CUDA parameters %.3f GiB, PyTorch allocated %.3f GiB, "
-        "PyTorch reserved %.3f GiB, GPU free %.3f GiB",
+        "%s offloading %s to %s (source %s), CUDA parameters %.3f GiB, CUDA buffers %.3f GiB, "
+        "PyTorch allocated %.3f GiB, PyTorch reserved %.3f GiB, GPU free %.3f GiB",
         phase,
         name,
         target,
         source,
         parameters / gib,
+        buffers / gib,
         allocated / gib,
         reserved / gib,
         free / gib,
     )
-    return parameters, allocated

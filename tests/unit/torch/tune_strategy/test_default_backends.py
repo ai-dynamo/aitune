@@ -5,6 +5,7 @@
 import os
 import socket
 import sys
+from datetime import timedelta
 from unittest.mock import Mock, patch
 
 import pytest
@@ -22,7 +23,9 @@ from aitune.torch.backend import (
     TorchInductorAotBackend,
     TorchInductorJitBackend,
 )
+from aitune.torch.distributed import DistributedCoordinator
 from aitune.torch.jit.config import Config
+from aitune.torch.jit.patched_module import _build_strategy
 from aitune.torch.module.graph_spec import GraphSpec
 from aitune.torch.module.onnx_module import OnnxModule
 from aitune.torch.module.wrapper_module import Module
@@ -263,12 +266,32 @@ def test_multi_graph_resolution_counts_replicated_distributed_parameters(mocker)
 def test_replicated_weights_must_fit_on_the_smallest_gpu(mocker, caplog):
     module = torch.nn.Linear(4, 4, bias=False, dtype=torch.float32)
     mocker.patch.object(torch.cuda, "get_device_properties", return_value=Mock(total_memory=256))
-    mocker.patch("aitune.torch.tune_strategy.resolver.coordinator.collect", return_value=[(64, 256), (64, 128)])
+    mocker.patch("aitune.torch.tune_strategy.resolver.coordinator", new=DistributedCoordinator())
+    mocker.patch(
+        "aitune.torch.tune_strategy.resolver.coordinator.collect",
+        return_value=[(None, (3, (64, 256))), (None, (3, (64, 128)))],
+    )
 
-    strategy = Config().resolve_strategy(module, graph_count=3, device=torch.device("cuda:0"))
+    strategy = _build_strategy(module, graph_count=3, device=torch.device("cuda:0"))
 
     assert strategy.to_json_dict()["backends"] == [TorchInductorJitBackend().describe()]
     assert "rank 1" in caplog.text
+
+
+@pytest.mark.parametrize("graph_count, estimate", [(1, None), (3, (64, 128))])
+def test_graph_count_mismatch_reaches_the_same_collective_on_each_rank(mocker, graph_count, estimate):
+    module = torch.nn.Linear(4, 4, bias=False, dtype=torch.float32)
+    mocker.patch.object(torch.cuda, "get_device_properties", return_value=Mock(total_memory=128))
+    mocker.patch("aitune.torch.tune_strategy.resolver.coordinator", new=DistributedCoordinator())
+    collect = mocker.patch(
+        "aitune.torch.tune_strategy.resolver.coordinator.collect",
+        return_value=[(None, (1, None)), (None, (3, (64, 128)))],
+    )
+
+    with pytest.raises(RuntimeError, match=r"Distributed graph counts differ across ranks: \[1, 3\]"):
+        _build_strategy(module, graph_count=graph_count, device=torch.device("cuda:0"))
+
+    collect.assert_called_once_with((None, (graph_count, estimate)))
 
 
 @pytest.mark.skipif(
@@ -279,22 +302,74 @@ def test_uneven_shards_use_each_ranks_own_capacity(tmp_path):
     mp.spawn(_resolve_uneven_shards, args=(str(tmp_path / "rendezvous"),), nprocs=2, join=True)
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin" or not dist.is_available() or not dist.is_gloo_available(),
+    reason="Requires multiprocess Gloo support on Linux",
+)
+def test_asymmetric_strategy_validation_fails_before_admission(tmp_path, monkeypatch):
+    interfaces = {name for _, name in socket.if_nameindex()}
+    monkeypatch.setenv("GLOO_SOCKET_IFNAME", "lo" if "lo" in interfaces else "lo0")
+    mp.spawn(_validate_asymmetric_strategies, args=(str(tmp_path / "rendezvous"),), nprocs=2, join=True)
+
+
+def _validate_asymmetric_strategies(rank, rendezvous):
+    dist.init_process_group(
+        "gloo", init_method=f"file://{rendezvous}", rank=rank, world_size=2, timeout=timedelta(seconds=10)
+    )
+    try:
+        model = Module(torch.nn.Linear(4, 4), "projection", strategies=[resolve_strategy()] * (2 - rank))
+        model.enable_recording()
+        model(torch.ones(1, 4))
+        model(torch.ones(1, 1, 4))
+        assert len(model.graph_specs) == 2
+
+        message = "Validating graph strategies failed on ranks" if rank == 0 else "Not enough strategies"
+        with (
+            patch("aitune.torch.module.wrapper_module.requires_native_weights") as admission,
+            pytest.raises(RuntimeError, match=message),
+        ):
+            model.tune(device="cpu", dry_run=True)
+        admission.assert_not_called()
+
+        # A local filesystem error must reach peers before any graph starts tuning.
+        projection = Module(torch.nn.Linear(4, 4), "other", strategy=resolve_strategy())
+        projection.enable_recording()
+        projection(torch.ones(1, 4))
+        if rank == 1:
+            with patch.object(Module, "_create_graph_cache_dir", side_effect=PermissionError("read-only cache")):
+                with pytest.raises(PermissionError, match="read-only cache"):
+                    projection.tune(device="cpu", dry_run=True)
+        else:
+            with pytest.raises(RuntimeError, match="Preparing graph.*failed on ranks"):
+                projection.tune(device="cpu", dry_run=True)
+        dist.barrier()
+    finally:
+        dist.destroy_process_group()
+
+
 def _resolve_uneven_shards(rank, rendezvous):
     interfaces = {name for _, name in socket.if_nameindex()}
     os.environ["GLOO_SOCKET_IFNAME"] = "lo" if "lo" in interfaces else "lo0"
-    dist.init_process_group("gloo", init_method=f"file://{rendezvous}", rank=rank, world_size=2)
+    dist.init_process_group(
+        "gloo", init_method=f"file://{rendezvous}", rank=rank, world_size=2, timeout=timedelta(seconds=30)
+    )
     try:
         mesh = init_device_mesh("cpu", (2,))
         model = torch.nn.Linear(4, 3, dtype=torch.float32)
         model.weight = torch.nn.Parameter(distribute_tensor(model.weight.detach(), mesh, [Shard(0)]))
         model.bias = torch.nn.Parameter(distribute_tensor(model.bias.detach(), mesh, [Replicate()]))
         # Two graphs need 2 * (32 + 12) bytes on rank 0 and 2 * (16 + 12) on rank 1.
-        config = Config()
         device = torch.device("cuda", rank)
+        # Inspecting the configuration on rank zero must not involve other ranks.
+        if rank == 0:
+            with patch.object(torch.cuda, "get_device_properties", return_value=Mock(total_memory=87)):
+                local = Config().resolve_strategy(model, graph_count=2, device=device)
+            assert local.to_json_dict()["backends"] == [TorchInductorJitBackend().describe()]
+        dist.barrier()
         with patch.object(torch.cuda, "get_device_properties", return_value=Mock(total_memory=(88, 56)[rank])):
-            fits = config.resolve_strategy(model, graph_count=2, device=device)
+            fits = _build_strategy(model, graph_count=2, device=device)
         with patch.object(torch.cuda, "get_device_properties", return_value=Mock(total_memory=(88, 55)[rank])):
-            limited = config.resolve_strategy(model, graph_count=2, device=device)
+            limited = _build_strategy(model, graph_count=2, device=device)
 
         assert fits.to_json_dict()["backends"] == [
             TorchInductorAotBackend().describe(),

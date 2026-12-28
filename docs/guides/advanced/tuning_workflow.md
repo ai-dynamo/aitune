@@ -176,17 +176,20 @@ parameters against its own GPU capacity. If any rank exceeds its capacity, all r
 the same restriction. The estimate excludes activations, workspaces and other modules,
 so passing this check does not guarantee that all runners will fit.
 
+Calling `ait.jit_config.resolve_strategy(module)` for inspection is local, so rank zero can
+inspect the configuration independently. During AOT and JIT tuning, ranks must agree on
+the graph count and finish local graph setup before any rank starts evaluating candidates.
+
 Profiling a JIT candidate can move the original weights back to CUDA. If an AOT backend wins,
 AITune moves eligible weights to CPU before reloading its runner. This avoids holding both copies
 on the GPU and keeps the original weights available for fallback. Application-managed distributed
 placements and tensors marked with `keep_on_device` are preserved.
 
 At INFO level, AITune logs memory in GiB on each source GPU before offloading and after cleanup.
-`CUDA parameters` counts the module's parameters on that GPU. `PyTorch allocated` and `PyTorch reserved`
-cover the process's PyTorch allocator on that GPU. `GPU free` covers the whole device.
-Compare the two entries for the same module and GPU to see how much memory became available for the runner.
-If parameter memory falls while PyTorch allocation stays flat or increases, AITune warns about possible
-retained storage or concurrent allocations. It still attempts to load the runner.
+CUDA parameter and buffer sizes describe the module. PyTorch allocated and reserved memory cover
+the process, and free GPU memory covers the device. Concurrent allocations can hide a successful
+offload in the process totals. A failed memory query logs a warning and the transfer continues.
+Enable [hardware metrics](profiling_and_hardware_metrics.md#hardware-metrics) to track usage over time.
 
 #### Export memory
 

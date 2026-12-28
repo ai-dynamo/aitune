@@ -17,7 +17,7 @@ from aitune.global_context import MODULE_CONTEXT_KEY, global_context
 from aitune.torch.backend.backend import BuildMode
 from aitune.torch.distributed import has_distributed_placement, is_distributed_module
 from aitune.torch.module.locator import Locator
-from aitune.torch.utils.memory import cpu_cleanup
+from aitune.torch.utils.memory import cpu_cleanup, release_failed_tuning_memory, release_transient_memory
 from aitune.torch.utils.module import (
     count_parameters,
     format_num_parameters,
@@ -123,6 +123,20 @@ def test_restore_to_cuda_releases_cyclic_host_references(monkeypatch, device, bu
     finally:
         if was_enabled:
             gc.enable()
+
+
+@requires_cuda
+def test_restore_to_cuda_survives_metrics_failure(device, mocker, caplog):
+    """A failed diagnostic must leave the transferred module ready for inference."""
+    module = nn.Linear(4, 4)
+    value = torch.ones(1, 4)
+    expected = module(value).detach()
+    mocker.patch("aitune.torch.utils.memory.get_default_collector", side_effect=RuntimeError("collector offline"))
+
+    move_module_to_device(module, device)
+
+    torch.testing.assert_close(module(value.to(device)).cpu(), expected)
+    assert "Could not sample memory" in caplog.text
 
 
 def test_ordinary_module_is_not_distributed():
@@ -391,23 +405,6 @@ def test_offload_logs_retained_cuda_weights_before_activation(device, mocker, ca
 
 
 @requires_cuda
-def test_offload_warns_when_cuda_storage_remains_live(device, caplog):
-    """A detached alias can keep CUDA storage alive after a successful transfer.
-
-    Args:
-        device: CUDA device for the original weight.
-        caplog: Capture the allocation warning.
-    """
-    model = nn.Linear(512, 512, bias=False, device=device)
-    retained = model.weight.detach()
-    with caplog.at_level(logging.WARNING, logger="aitune.torch.utils.module"):
-        offload(model, device="cpu")
-
-    assert model.weight.device.type == "cpu" and retained.is_cuda
-    assert "PyTorch allocated memory did not decrease" in caplog.text
-
-
-@requires_cuda
 def test_offload_continues_when_memory_query_fails(device, mocker, caplog):
     """A failed diagnostic must not block a weight transfer.
 
@@ -419,23 +416,89 @@ def test_offload_continues_when_memory_query_fails(device, mocker, caplog):
     model = nn.Linear(2, 2, device=device)
     mocker.patch("torch.cuda.mem_get_info", side_effect=RuntimeError("memory query failed"))
 
-    offload(model, device="cpu")
+    with caplog.at_level(logging.INFO, logger="aitune.torch.utils.module"):
+        offload(model, device="cpu")
 
     assert model.weight.device.type == "cpu"
     assert "memory query failed" in caplog.text
 
 
-def test_offload_before_activation_reports_no_cuda_parameters(mocker, caplog):
-    """Explain why an AOT winner needs no additional CPU offload.
+@requires_cuda
+def test_offload_before_activation_releases_only_movable_cuda_state(device, mocker, caplog):
+    """Report buffers on the source GPU even when the module has no parameters."""
+    model = nn.Module()
+    model.register_buffer("movable", torch.ones(256 * 1024, device=device))
+    model.register_buffer("shared", torch.ones(256 * 1024, device=device))
+    keep_on_device([model.get_buffer("shared")], owner=model)
+    expected = model.get_buffer("movable").cpu()
+    before = torch.cuda.memory_allocated(device)
+    try:
+        with caplog.at_level(logging.INFO, logger="aitune.torch.utils.module"):
+            offload_before_activation(model, mocker.Mock(build_mode=BuildMode.AHEAD_OF_TIME))
 
-    Args:
-        mocker: Supply the selected backend's build mode.
-        caplog: Capture the reason for skipping offload.
-    """
-    with caplog.at_level(logging.INFO, logger="aitune.torch.utils.module"):
-        offload_before_activation(nn.Linear(2, 2), mocker.Mock(build_mode=BuildMode.AHEAD_OF_TIME))
+        before_log, after_log = (message for message in caplog.messages if "offloading Module to cpu" in message)
+        assert "CUDA buffers 0.002 GiB" in before_log and "CUDA buffers 0.001 GiB" in after_log
+        assert model.get_buffer("movable").device.type == "cpu"
+        assert model.get_buffer("shared").device == device
+        assert before - torch.cuda.memory_allocated(device) == expected.untyped_storage().nbytes()
+        torch.testing.assert_close(model.movable, expected)
+    finally:
+        release_kept_on_device(model)
 
-    assert "Skipping offload of Linear" in caplog.text and "no CUDA parameters" in caplog.text
+
+def test_offload_before_activation_skips_module_without_cuda_state(mocker):
+    offload_mock = mocker.patch("aitune.torch.utils.module.offload")
+
+    offload_before_activation(nn.Linear(2, 2), mocker.Mock(build_mode=BuildMode.AHEAD_OF_TIME))
+
+    offload_mock.assert_not_called()
+
+
+def test_transient_cleanup_failure_preserves_primary_error(mocker, caplog):
+    original_error = ValueError("export failed")
+    mocker.patch("aitune.torch.utils.memory.cpu_cleanup", side_effect=RuntimeError("host cleanup"))
+    mocker.patch("aitune.torch.utils.memory._empty_cuda_cache", side_effect=RuntimeError("CUDA cleanup"))
+    sample = mocker.patch("aitune.torch.utils.memory.get_default_collector").return_value.sample_now
+    sample.side_effect = RuntimeError("metrics")
+    mocker.patch("aitune.torch.utils.memory._clear_traceback_frames", side_effect=RuntimeError("frames"))
+
+    with pytest.raises(ValueError) as caught:
+        with release_transient_memory(release_host=True):
+            raise original_error
+
+    assert caught.value is original_error
+    assert any("CUDA cleanup" in note for note in caught.value.__notes__)
+    sample.assert_called_once()
+    assert caplog.text.count("Could not complete a memory cleanup step") == 3
+    assert "Could not sample memory" in caplog.text
+
+
+def test_transient_cleanup_surfaces_cuda_error_after_success(mocker):
+    cuda_error = RuntimeError("CUDA cleanup")
+    mocker.patch("aitune.torch.utils.memory._empty_cuda_cache", side_effect=cuda_error)
+    sample = mocker.patch("aitune.torch.utils.memory.get_default_collector").return_value.sample_now
+    with pytest.raises(RuntimeError) as caught, release_transient_memory():
+        pass
+
+    assert caught.value is cuda_error
+    sample.assert_called_once()
+
+
+@pytest.mark.parametrize("local_failure", [False, True])
+def test_failed_tuning_recovery_does_not_raise(mocker, caplog, local_failure):
+    error = ValueError("tuning failed") if local_failure else None
+    frames = mocker.patch("aitune.torch.utils.memory._clear_traceback_frames", side_effect=RuntimeError("frames"))
+    mocker.patch("aitune.torch.utils.memory.cpu_cleanup")
+    mocker.patch("aitune.torch.utils.memory._empty_cuda_cache", side_effect=RuntimeError("CUDA cleanup"))
+
+    release_failed_tuning_memory(error)
+
+    if error is not None:
+        frames.assert_called_once_with(error)
+        assert any("frames" in note for note in error.__notes__)
+    else:
+        frames.assert_not_called()
+    assert "Could not complete a memory cleanup step" in caplog.text
 
 
 def test_offload_after_tuning_offloads_aot_module(mocker):
@@ -458,21 +521,18 @@ def test_offload_after_tuning_skips_jit_module(mocker):
     offload_mock.assert_not_called()
 
 
-def test_offload_preserves_distributed_module_placement(mocker, caplog):
-    """Explain why AITune preserves the application's placement.
+def test_offload_preserves_distributed_module_placement(mocker):
+    """Leave the application's placement unchanged.
 
     Args:
         mocker: Simulate distributed placement and track cleanup.
-        caplog: Capture the reason for skipping offload.
     """
     model = mocker.Mock(spec=nn.Module)
     mocker.patch("aitune.torch.utils.module.has_distributed_placement", return_value=True)
     cleanup = mocker.patch("aitune.torch.utils.module.cleanup_memory")
 
-    with caplog.at_level(logging.INFO, logger="aitune.torch.utils.module"):
-        offload(model, device="meta")
+    offload(model, device="meta")
 
-    assert "application manages distributed placement" in caplog.text
     model.to.assert_not_called()
     cleanup.assert_not_called()
 

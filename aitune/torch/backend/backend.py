@@ -256,26 +256,23 @@ class Backend(ABC, Generic[ConfigType]):
 
         from aitune.torch.tune_data.reporting import report_backend_build
 
-        with release_transient_memory():
-            with report_backend_build(self, log_file=log_file):
-                try:
-                    self._assert_supported_modules(module)
-                    self._assert_device(device)
-                    self._assert_execution_mode(module)
-                    self._set_device(device)
-                    self._save_config(cache_dir)
-                    with self._release_on_failure():
-                        ready_backend = self._build(module, graph_spec, samples, cache_dir)
-                    self.state = BackendState.ACTIVE
-                    return ready_backend
-                except Exception as e:
-                    self._logger.error(
-                        "Failed to build backend(%s): %s",
-                        self.__class__.__name__,
-                        e,
-                        exc_info=True,
-                    )
-                    raise
+        with report_backend_build(self, log_file=log_file):
+            try:
+                self._assert_supported_modules(module)
+                self._assert_device(device)
+                self._assert_execution_mode(module)
+                self._set_device(device)
+                self._save_config(cache_dir)
+                with self._initialize_runner(BackendState.ACTIVE):
+                    return self._build(module, graph_spec, samples, cache_dir)
+            except Exception as e:
+                self._logger.error(
+                    "Failed to build backend(%s): %s",
+                    self.__class__.__name__,
+                    e,
+                    exc_info=True,
+                )
+                raise
 
     def _assert_supported_modules(self, module: nn.Module) -> None:
         """Reject source module formats that the backend does not support."""
@@ -305,9 +302,8 @@ class Backend(ABC, Generic[ConfigType]):
             raise RuntimeError(f"Cannot activate backend {self.name}, deployed backend has been released")
 
         if self.state == BackendState.INACTIVE or self.state == BackendState.CHECKPOINT_LOADED:
-            with release_transient_memory(), self._release_on_failure():
+            with self._initialize_runner(BackendState.ACTIVE):
                 self._activate()
-                self.state = BackendState.ACTIVE
 
     @annotate(color="red")
     def deactivate(self):
@@ -340,9 +336,8 @@ class Backend(ABC, Generic[ConfigType]):
             raise RuntimeError(f"Cannot deploy backend {self.name}, backend should be loaded from a checkpoint")
 
         self._set_device(device)
-        with release_transient_memory():
+        with self._initialize_runner(BackendState.DEPLOYED):
             self._deploy()
-            self.state = BackendState.DEPLOYED
 
     @annotate(color="green")
     def infer(self, *args: Any, **kwargs: Any) -> Any:
@@ -474,7 +469,7 @@ class Backend(ABC, Generic[ConfigType]):
     def _deactivate(self):
         """Deactivates backend.
 
-        Also called for partial resources after a failed build or activation.
+        Also called for partial resources after a failed build, activation or deployment.
         Release only initialized resources. After deactivation the backend cannot run inference.
         """
         ...
@@ -538,20 +533,24 @@ class Backend(ABC, Generic[ConfigType]):
         return logging.getLogger(f"{self.__class__.__module__}")
 
     @contextlib.contextmanager
-    def _release_on_failure(self) -> Generator[None, None, None]:
-        """Discard partial runners before the backend reaches ACTIVE.
+    def _initialize_runner(self, target_state: BackendState) -> Generator[None, None, None]:
+        """Release partial runners if startup or memory cleanup fails.
 
-        Public deactivate() only handles active backends. Preserve the original
-        build or activation error if a backend cannot clean up partial state.
+        Public deactivate() cannot release a runner in its initial state.
+
+        Args:
+            target_state: State to publish only after startup and cleanup succeed.
         """
         try:
-            yield
+            with release_transient_memory():
+                yield
         except Exception:
             try:
                 self._deactivate()
             except Exception:
                 self._logger.warning("Failed to clean up partial %s", type(self).__name__, exc_info=True)
             raise
+        self.state = target_state
 
     def _clean_memory(self):
         """Clean up memory."""

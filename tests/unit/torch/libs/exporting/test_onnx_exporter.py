@@ -332,6 +332,22 @@ def test_trace_cleanup_failure_preserves_export_error(tmp_path, mocker, caplog):
     assert "cleanup failed" in caplog.text
 
 
+def test_nested_legacy_export_does_not_modify_outer_symbolics(tmp_path, mocker):
+    model = Add().eval()
+    sample = ((torch.ones(2), torch.ones(2)), {})
+    graph_spec = make_graph_spec(model.forward, sample, model(*sample[0]))
+    mocker.patch("torch.onnx.is_in_onnx_export", return_value=True)
+    mocker.patch("torch.onnx.export", side_effect=RuntimeError("nested export rejected"))
+    register = mocker.patch("torch.onnx.register_custom_op_symbolic")
+    unregister = mocker.patch("torch.onnx.unregister_custom_op_symbolic")
+
+    with pytest.raises(RuntimeError, match="nested export rejected"):
+        ONNXExporter(tmp_path / "model.onnx").export(model, sample, graph_spec)
+
+    register.assert_not_called()
+    unregister.assert_not_called()
+
+
 def test_trace_export_uses_explicit_dynamic_axis_names(tmp_path):
     model = Add().eval()
     sample = ((torch.ones(2, 4), torch.ones(2, 4)), {})

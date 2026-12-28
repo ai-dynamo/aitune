@@ -6,7 +6,7 @@ import contextlib
 import json
 import logging
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Generator, Iterable, Sequence
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -35,7 +35,7 @@ from aitune.torch.backend.tensorrt.onnx_autocast import ONNXAutoCast, ONNXAutoCa
 from aitune.torch.backend.tensorrt.onnx_quantization import ONNXQuantizationConfig, ONNXQuantizer
 from aitune.torch.backend.tensorrt.tensorrt_builder import TensorRTBuilder
 from aitune.torch.backend.tensorrt.tensorrt_profile import TensorRTProfile
-from aitune.torch.backend.tensorrt.tensorrt_runtime import TensorRTRuntime, execute_engine
+from aitune.torch.backend.tensorrt.tensorrt_runtime import SharedActivationMemory, TensorRTRuntime, execute_engine
 from aitune.torch.backend.tensorrt.torch_output_allocator import TorchOutputAllocator
 from aitune.torch.backend.tensorrt.torch_quantization import TorchQuantizationConfig, TorchQuantizer
 from aitune.torch.checkpoint.artifact import ArtifactPath
@@ -711,7 +711,10 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         Returns:
             Model outputs
         """
-        with torch.no_grad():
+        # Each runner has its own stream. Hold the module buffer until that stream finishes,
+        # including CUDA graph capture, replay and error cleanup.
+        guard = self._activation_memory.lock if self._activation_memory is not None else contextlib.nullcontext()
+        with guard, torch.no_grad():
             try:
                 if self._context is None or self._cuda_stream is None:
                     raise RuntimeError("Engine not loaded. Call build() first.")
@@ -779,7 +782,7 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
                 error.add_note(f"GPU memory on {self._device} before cleanup: {free} bytes free of {total} bytes.")
 
         try:
-            torch.cuda.synchronize()
+            torch.cuda.synchronize(self._device)
             torch.cuda.empty_cache()
         except Exception as cleanup_error:
             error.add_note(f"CUDA cleanup also failed: {cleanup_error}")
@@ -796,7 +799,9 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         engine_bytes = self._trt_runtime.load_engine(engine_path=engine_artifact.path)
 
         self._context, self._io_tensors, self._input_names, self._output_names, self._engine_info = (
-            self._trt_runtime.create_execution_context(engine_bytes=engine_bytes)
+            self._trt_runtime.create_execution_context(
+                engine_bytes=engine_bytes, activation_memory=self._activation_memory
+            )
         )
         self._base_context = self._context
 
@@ -816,14 +821,36 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
 
         # Load optimization profiles and classify graph eligibility from all inputs.
         self._trt_optimization_profiles = self._load_trt_optimization_profiles(optimization_profiles_artifact.path)
+        self._configure_cuda_graphs(self._base_context.engine)
+
+    def _configure_cuda_graphs(self, engine: Any) -> None:
         self._cuda_graphs.configure(
-            self._base_context.engine,
+            engine,
             self._io_tensors,
             self._input_names,
             self._trt_optimization_profiles,
             max_graphs=self._config.max_cuda_graphs,
             policy=self._config.cuda_graph_cache_policy,
         )
+
+    def _prepare_shared_memory(self, memory: SharedActivationMemory) -> None:
+        """Release private contexts left over from profiling while retaining the loaded engine."""
+        self._activation_memory = memory
+        if not self.is_active:
+            return
+
+        # The last graph from tuning still owns its base context and possibly captures.
+        if self._cuda_stream is None or self._base_context is None:
+            raise RuntimeError("Cannot share activation memory without an active TensorRT stream and context")
+        cuda_set_device(self.device)
+        self._cuda_stream.synchronize()
+        engine = self._base_context.engine
+        self._cuda_graphs.clear()
+        self._context = self._base_context = memory.create_context(engine)
+        if self._context is None:
+            raise RuntimeError("Failed to create a TensorRT execution context for shared activation memory")
+        self._output_allocator = self._base_output_allocator = self._create_output_allocator(self._context)
+        self._configure_cuda_graphs(engine)
 
     def _create_output_allocator(self, context):
         """Attach an independent output allocator to an execution context."""
@@ -983,14 +1010,17 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         self._aliased_outputs: dict[str, torch.Tensor] = {}
         self._empty_input_buffers: dict[str, torch.Tensor] = {}
         self._trt_runtime = None
+        self._activation_memory: SharedActivationMemory | None = None
 
     def _deactivate(self):
         """Deactivate the TensorRT engine."""
         logger.debug("Deactivating TensorRT backend")
         try:
-            if self._cuda_stream is not None:
-                self._cuda_stream.synchronize()
-            self._cuda_graphs.clear()
+            try:
+                if self._cuda_stream is not None:
+                    self._cuda_stream.synchronize()
+            finally:
+                self._cuda_graphs.clear()
             with contextlib.ExitStack() as stack:
                 if self._context is not None:
                     stack.enter_context(self._context)
@@ -1201,7 +1231,11 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
         # Capture warmup and replay would apply in-place state updates more than once.
         if self._config.use_cuda_graphs and not self._output_input_aliases and self._cuda_graphs.is_eligible(index):
             profile = self._cuda_graphs.select(
-                index, self._base_context.engine, self._cuda_stream, self._create_output_allocator
+                index,
+                self._base_context.engine,
+                self._cuda_stream,
+                self._create_output_allocator,
+                self._activation_memory,
             )
             if profile is not None:
                 self._context = profile.context
@@ -1412,3 +1446,62 @@ class TensorRTBackend(Backend[TensorRTBackendConfig]):
             # CUDA graph state will be None initially, triggering re-capture
 
         return backend
+
+
+def _activation_groups(
+    backends: Iterable[Backend], device: torch.device | None
+) -> dict[torch.device, list[TensorRTBackend]]:
+    groups: dict[torch.device, list[TensorRTBackend]] = {}
+    for backend in backends:
+        if isinstance(backend, TensorRTBackend) and backend.state in (
+            BackendState.INACTIVE,
+            BackendState.ACTIVE,
+            BackendState.CHECKPOINT_LOADED,
+        ):
+            target = device or backend.device
+            # Match cuda_set_device(), which resolves an unspecified CUDA index to zero.
+            if target == torch.device("cuda"):
+                target = torch.device("cuda:0")
+            groups.setdefault(target, []).append(backend)
+    return {
+        target: runners
+        for target, runners in groups.items()
+        if len(runners) > 1 and not all(runner.is_active for runner in runners)
+    }
+
+
+@contextlib.contextmanager
+def share_activation_memory(backends: Iterable[Backend], device: torch.device | None) -> Generator[None, None, None]:
+    """Share TensorRT enqueue memory within one module, independently on each device.
+
+    Args:
+        backends: Selected runners for this module's recorded graphs.
+        device: Checkpoint deployment override, or None to use each runner's device.
+
+    Yields:
+        Load the engines before allocating the largest required buffer.
+    """
+    groups = _activation_groups(backends, device)
+    if not groups or not SharedActivationMemory.supported():
+        yield
+        return
+    pending = []
+    try:
+        for target, runners in groups.items():
+            memory = SharedActivationMemory()
+            pending.append((target, runners, memory))
+            for runner in runners:
+                runner._prepare_shared_memory(memory)
+        yield
+        for target, runners, memory in pending:
+            with torch.cuda.device(target):
+                memory.allocate([runner._base_context for runner in runners], target)
+                # The caching allocator can return storage still in use on the allocating stream.
+                for runner in runners:
+                    runner._cuda_stream.wait_stream(torch.cuda.current_stream())
+    finally:
+        # Activation can fail before the caller reaches the remaining runners.
+        for _, runners, _ in pending:
+            for runner in runners:
+                if runner.state in (BackendState.INACTIVE, BackendState.CHECKPOINT_LOADED):
+                    runner._activation_memory = None

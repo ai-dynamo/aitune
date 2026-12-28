@@ -379,6 +379,12 @@ Results are copied out of reusable CUDA graph buffers, including outputs used to
 mutable input state. This keeps independent caches isolated when they use the same backend,
 at the cost of copying those state outputs on each call.
 
+When a module selects TensorRT for multiple execution graphs on one GPU, AITune shares one
+activation and scratch buffer sized for the largest engine on that GPU. Calls that share the
+buffer run serially, including CUDA graph replay. Engines, persistent context state, inputs and
+outputs remain separate. This applies with or without CUDA graphs. Single-graph modules and
+TensorRT versions without the size-aware memory APIs keep TensorRT's default allocation.
+
 Set `use_cuda_graphs=False` to disable capture explicitly:
 
 ```python

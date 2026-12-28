@@ -795,6 +795,18 @@ def test_backend_handle_args_kwargs(tmp_path, use_dynamo):
     assert res_y.equal(torch.tensor([[3, 3]], device=device))
 
 
+def test_tensorrt_backend_deactivate_clears_graphs_when_sync_fails(mocker):
+    backend = TensorRTBackend()
+    backend._cuda_stream = mocker.Mock()
+    backend._cuda_stream.synchronize.side_effect = RuntimeError("CUDA stream failed")
+    backend._cuda_graphs.static_profile_indices.add(0)
+
+    backend._deactivate()
+
+    assert not backend._cuda_graphs.static_profile_indices
+    assert backend._cuda_stream is None
+
+
 @requires_cuda
 def test_tensorrt_backend_deactivate(tmp_path):
     """Test the deactivate method."""

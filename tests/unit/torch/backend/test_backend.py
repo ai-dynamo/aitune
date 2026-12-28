@@ -234,6 +234,50 @@ def test_backend_build_releases_unused_memory(mocker, tmp_path):
     assert not (tmp_path / "config.json").exists()
 
 
+@pytest.mark.parametrize("operation", ["build", "activate", "deploy"])
+def test_runner_startup_survives_metrics_failure(mocker, tmp_path, caplog, operation):
+    """A broken metrics collector must not discard a usable runner."""
+    backend = DummyBackend()
+    collector = mocker.patch("aitune.torch.utils.memory.get_default_collector").return_value
+    collector.sample_now.side_effect = RuntimeError("metrics unavailable")
+    device = torch.device("cpu")
+
+    if operation == "build":
+        backend.build(nn.Identity(), Mock(), make_sample_store([], tmp_path), device, tmp_path)
+    elif operation == "activate":
+        backend.state = BackendState.INACTIVE
+        backend.activate()
+    else:
+        backend.state = BackendState.CHECKPOINT_LOADED
+        backend.deploy(device)
+
+    assert backend.state == (BackendState.DEPLOYED if operation == "deploy" else BackendState.ACTIVE)
+    assert "Could not sample memory" in caplog.text
+
+
+@pytest.mark.parametrize("operation", ["build", "activate", "deploy"])
+def test_startup_cleanup_failure_releases_runner(mocker, tmp_path, operation):
+    """A failed CUDA cleanup must release the runner before publishing its new state."""
+    backend = DummyBackend()
+    initial = {"build": BackendState.INIT, "activate": BackendState.INACTIVE, "deploy": BackendState.CHECKPOINT_LOADED}
+    backend.state = initial[operation]
+    release = mocker.spy(backend, "_deactivate")
+    cuda_error = RuntimeError("CUDA cleanup failed")
+    mocker.patch("aitune.torch.utils.memory._empty_cuda_cache", side_effect=cuda_error)
+
+    with pytest.raises(RuntimeError) as caught:
+        if operation == "build":
+            backend.build(nn.Identity(), Mock(), make_sample_store([], tmp_path), torch.device("cpu"), tmp_path)
+        elif operation == "activate":
+            backend.activate()
+        else:
+            backend.deploy(torch.device("cpu"))
+
+    assert caught.value is cuda_error
+    assert backend.state == initial[operation]
+    release.assert_called_once()
+
+
 def test_backend_build_saves_available_config(tmp_path):
     config = BackendTestConfig(name="saved-backend", enabled=False)
     backend = DummyBackend()
